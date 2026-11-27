@@ -1,0 +1,233 @@
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pandas as pd
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROCESSED_LAPS_PATH = PROJECT_ROOT / "data" / "processed" / "monza_2024_laps.csv"
+RESULTS_PATH = PROJECT_ROOT / "data" / "raw" / "monza_2024_race_results.csv"
+OUTPUTS_DIR = PROJECT_ROOT / "outputs"
+
+RUNNING = "RUNNING"
+FINISHED = "FINISHED"
+RETIRED = "RETIRED"
+
+SNAPSHOT_COLUMNS = [
+    "scenario_id",
+    "lap",
+    "sector",
+    "driver",
+    "position",
+    "total_time",
+    "gap_to_leader",
+    "interval_to_ahead",
+    "laps_down",
+    "compound",
+    "tyre_age",
+    "status",
+    "safety_car",
+]
+
+
+@dataclass
+class CarState:
+    driver: str
+    team: str
+    lap: int = 0
+    # last completed sector of the current lap; the simulation is lap based for now
+    sector: int = 0
+    total_time: float = 0.0
+    # measured in laps
+    distance_completed: float = 0.0
+    compound: str = ""
+    tyre_age: int = 0
+    pit_stops: int = 0
+    status: str = RUNNING
+    position: int = 0
+    gap_to_leader: float = 0.0
+    interval_to_ahead: float = 0.0
+    laps_down: int = 0
+    # total_time at the end of each completed lap, used to compare cars on the same line
+    lap_end_times: list = field(default_factory=list)
+
+
+@dataclass
+class RaceState:
+    circuit_name: str
+    total_laps: int
+    cars: list
+    current_lap: int = 0
+    track_status: str = "GREEN"
+    safety_car: bool = False
+
+
+def create_cars(results, start_compounds, start_tyre_age=None):
+    # a grid position of 0 means a pit-lane start, so those cars start at the back
+    grid = results[["Abbreviation", "TeamName", "GridPosition"]].copy()
+    grid["GridOrder"] = grid["GridPosition"].where(grid["GridPosition"] > 0, float("inf"))
+    grid = grid.sort_values(["GridOrder", "Abbreviation"])
+
+    start_tyre_age = start_tyre_age or {}
+    cars = []
+    for position, row in enumerate(grid.itertuples(index=False), start=1):
+        cars.append(CarState(
+            driver=row.Abbreviation,
+            team=row.TeamName,
+            compound=start_compounds[row.Abbreviation],
+            tyre_age=start_tyre_age.get(row.Abbreviation, 0),
+            position=position,
+        ))
+    return cars
+
+
+def complete_lap(car, lap_time):
+    car.total_time += lap_time
+    car.lap += 1
+    car.sector = 3
+    car.distance_completed = float(car.lap)
+    car.tyre_age += 1
+    car.lap_end_times.append(car.total_time)
+
+
+def time_behind(car, other):
+    # time between `other` and `car` crossing the line of the lap `car` last finished
+    return car.total_time - other.lap_end_times[car.lap - 1]
+
+
+def update_timing(race):
+    # retired cars go to the back; others by distance, then by who got there first
+    race.cars.sort(key=lambda car: (
+        car.status == RETIRED,
+        -car.distance_completed,
+        car.total_time,
+    ))
+
+    leader = race.cars[0]
+    leader_lap_time = (
+        leader.lap_end_times[-1] - leader.lap_end_times[-2]
+        if leader.lap >= 2 else leader.total_time
+    )
+
+    for index, car in enumerate(race.cars):
+        car.position = index + 1
+
+        if car.status == RETIRED or car.lap == 0:
+            car.gap_to_leader = float("nan") if car.status == RETIRED else 0.0
+            car.interval_to_ahead = car.gap_to_leader
+            car.laps_down = 0
+            continue
+
+        car.gap_to_leader = time_behind(car, leader) if index > 0 else 0.0
+        car.interval_to_ahead = time_behind(car, race.cars[index - 1]) if index > 0 else 0.0
+        # a car is a lap down when it is a full leader lap behind on the same line
+        car.laps_down = int(car.gap_to_leader // leader_lap_time)
+
+
+def format_gap(gap, laps_down, status=RUNNING):
+    if status == RETIRED:
+        return "DNF"
+    if laps_down > 0:
+        return f"+{laps_down} LAP" + ("S" if laps_down > 1 else "")
+    if gap == 0:
+        return "LEADER"
+    return f"+{gap:.3f}"
+
+
+def timing_snapshot(race, scenario_id):
+    return [
+        {
+            "scenario_id": scenario_id,
+            "lap": race.current_lap,
+            "sector": car.sector,
+            "driver": car.driver,
+            "position": car.position,
+            "total_time": round(car.total_time, 3),
+            "gap_to_leader": round(car.gap_to_leader, 3),
+            "interval_to_ahead": round(car.interval_to_ahead, 3),
+            "laps_down": car.laps_down,
+            "compound": car.compound,
+            "tyre_age": car.tyre_age,
+            "status": car.status,
+            "safety_car": race.safety_car,
+        }
+        for car in race.cars
+    ]
+
+
+def replay_race(laps, results, circuit_name, total_laps, scenario_id="replay"):
+    # feed real lap times into the timing system to check ordering and gaps
+    first_laps = laps[laps["LapNumber"] == 1].set_index("Driver")
+    cars = create_cars(results, first_laps["Compound"].to_dict())
+    race = RaceState(circuit_name=circuit_name, total_laps=total_laps, cars=cars)
+
+    retired = set(results.loc[results["Status"] == "Retired", "Abbreviation"])
+    last_lap = laps.groupby("Driver")["LapNumber"].max().to_dict()
+    laps_by_key = laps.set_index(["Driver", "LapNumber"])
+
+    snapshots = []
+    for lap_number in range(1, total_laps + 1):
+        race.current_lap = lap_number
+        race.safety_car = bool(
+            laps.loc[laps["LapNumber"] == lap_number, "IsSafetyCarLap"].any()
+        )
+        race.track_status = "SC" if race.safety_car else "GREEN"
+
+        for car in race.cars:
+            if (car.driver, lap_number) not in laps_by_key.index:
+                continue
+            lap = laps_by_key.loc[(car.driver, lap_number)]
+            complete_lap(car, lap["LapTimeSeconds"])
+            car.compound = lap["Compound"]
+            car.tyre_age = int(lap["TyreLife"])
+            car.pit_stops = int(lap["StintNumber"]) - 1
+            if car.driver in retired and lap_number == last_lap[car.driver]:
+                car.status = RETIRED
+
+        if lap_number == total_laps:
+            for car in race.cars:
+                if car.status == RUNNING:
+                    car.status = FINISHED
+
+        update_timing(race)
+        snapshots.extend(timing_snapshot(race, scenario_id))
+
+    return race, pd.DataFrame(snapshots, columns=SNAPSHOT_COLUMNS)
+
+
+def main():
+    from src.pace_model import load_circuit
+
+    circuit = load_circuit("monza")
+    laps = pd.read_csv(PROCESSED_LAPS_PATH)
+    results = pd.read_csv(RESULTS_PATH)
+
+    race, snapshots = replay_race(
+        laps, results, circuit["circuit_name"], circuit["total_laps"]
+    )
+
+    official = results.set_index("Abbreviation")["Position"].astype(int)
+    print(f"{race.circuit_name} - final timing after lap {race.current_lap}\n")
+    print(f"{'POS':>3}  {'DRV':<4} {'TEAM':<16} {'GAP':>10} {'INT':>10}  OFFICIAL")
+    for index, car in enumerate(race.cars):
+        interval = ""
+        if index > 0:
+            ahead = race.cars[index - 1]
+            interval = format_gap(
+                car.interval_to_ahead, car.laps_down - ahead.laps_down, car.status
+            )
+        print(
+            f"P{car.position:<2}  {car.driver:<4} {car.team:<16} "
+            f"{format_gap(car.gap_to_leader, car.laps_down, car.status):>10} "
+            f"{interval:>10}  P{official[car.driver]}"
+        )
+
+    matches = sum(car.position == official[car.driver] for car in race.cars)
+    print(f"\nPositions matching the official result: {matches}/{len(race.cars)}")
+
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    snapshots.to_csv(OUTPUTS_DIR / "timing_snapshots.csv", index=False)
+
+
+if __name__ == "__main__":
+    main()

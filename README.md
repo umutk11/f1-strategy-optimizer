@@ -134,6 +134,17 @@ predicted_lap_time = driver_base_pace
 - **No traffic model yet:** laps behind other cars count as clean-air laps; traffic is added in a later phase.
 - **Result (Monza 2024):** in-sample MAE 0.40 s on 921 laps. Hard degrades 0.049 s/lap, Medium 0.034 s/lap, and Medium is 0.39 s slower than Hard (graining on the Medium was reported in this race). The worst predictions are all slower-than-predicted laps in traffic or at the end of the race.
 
+## Race State and Timing
+
+`src/models.py` holds the race state (`CarState`, `RaceState`) and the timing rules:
+
+- Cars are ordered by `distance_completed` (laps), then by `total_time`; retired cars are placed last.
+- `gap_to_leader` and `interval_to_ahead` compare cars when they cross the same line, so they are never negative.
+- A car is shown as `+1 LAP` when it is at least one leader lap behind.
+- A timing snapshot is saved after every lap to `outputs/timing_snapshots.csv`.
+
+Check: `python -m src.models` replays the real Monza 2024 lap times through the timing system. Gaps match the official result for every car except MAG and RIC, which differ by exactly their 10 s and 15 s time penalties (penalties are not in the lap data).
+
 ## Tech Stack
 
 - Python 3.11+

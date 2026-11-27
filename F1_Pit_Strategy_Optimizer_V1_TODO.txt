@@ -153,36 +153,36 @@ Kontrol noktası:
 FAZ 4 — YARIŞ STATE VE TIMING SİSTEMİ
 ======================================
 
-[] src/models.py oluştur.
-[] CarState veri sınıfını yaz.
-[] RaceState veri sınıfını yaz.
-[] CarState alanlarını ekle:
+[x] src/models.py oluştur.
+[x] CarState veri sınıfını yaz.
+[x] RaceState veri sınıfını yaz.
+[x] CarState alanlarını ekle:
     driver, team, lap, sector, total_time, distance_completed,
     compound, tyre_age, pit_stops, status, position.
-[] RaceState alanlarını ekle:
+[x] RaceState alanlarını ekle:
     current_lap, track_status, safety_car, total_laps, circuit_name.
-[] Yarış başlangıcında 20 CarState oluştur.
-[] Grid pozisyonuna göre başlangıç sırasını ata.
-[] Her tur sonunda distance_completed değerini güncelle.
-[] Araçları distance_completed ile sırala.
-[] Aynı mesafedeki araçlarda total_time ile sıralama yap.
-[] Position alanını güncelle.
-[] Her araç için gap_to_leader hesapla.
-[] Her araç için interval_to_ahead hesapla.
-[] Tur yiyen araç için +1 LAP gösterim kuralı ekle.
-[] Her tur sonunda timing snapshot kaydet.
+[x] Yarış başlangıcında 20 CarState oluştur.
+[x] Grid pozisyonuna göre başlangıç sırasını ata.
+[x] Her tur sonunda distance_completed değerini güncelle.
+[x] Araçları distance_completed ile sırala.
+[x] Aynı mesafedeki araçlarda total_time ile sıralama yap.
+[x] Position alanını güncelle.
+[x] Her araç için gap_to_leader hesapla.
+[x] Her araç için interval_to_ahead hesapla.
+[x] Tur yiyen araç için +1 LAP gösterim kuralı ekle.
+[x] Her tur sonunda timing snapshot kaydet.
 
 Timing snapshot şeması
 ----------------------
-[] Şu alanları içeren bir DataFrame oluştur:
+[x] Şu alanları içeren bir DataFrame oluştur:
     scenario_id, lap, sector, driver, position, total_time,
     gap_to_leader, interval_to_ahead, compound, tyre_age,
     status, safety_car.
-[] Snapshot'ı CSV olarak outputs/ altına yaz.
-[] Bir yarışta P1–P20 sıralamasını yazdırarak kontrol et.
+[x] Snapshot'ı CSV olarak outputs/ altına yaz.
+[x] Bir yarışta P1–P20 sıralamasını yazdırarak kontrol et.
 
 Kontrol noktası:
-[] Her tur sonunda 20 araçlık sıralama, lider farkı ve interval üretilebiliyor.
+[x] Her tur sonunda 20 araçlık sıralama, lider farkı ve interval üretilebiliyor.
 
 
 FAZ 5 — PIT-STOP VE LASTİK STINT SİMÜLASYONU
