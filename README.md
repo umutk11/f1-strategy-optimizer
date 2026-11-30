@@ -115,6 +115,16 @@ The project uses historical Formula 1 timing data, including:
 
 The primary data source will be [FastF1](https://github.com/theOehrly/Fast-F1), a Python package for accessing Formula 1 timing, telemetry, and session data.
 
+## EDA Findings (Monza 2024)
+
+From `notebooks/01_eda.ipynb`:
+
+- **Clean, dry race:** no rainfall, no Safety Car, VSC or yellow-flag laps (all 1,008 laps have track status 1), and no zero, negative or unrealistic lap times. The only missing values are `PitInTime` / `PitOutTime`, which are expected to be empty outside pit laps. One driver retired (TSU); the other 19 were classified.
+- **Hard-dominated race:** 686 clean Hard laps and 240 Medium laps, but only one Soft lap. Soft is therefore too small a sample to model for this race.
+- **Medium was slower than Hard:** the average clean Medium lap was about 0.6 s slower than the average Hard lap (85.25 s vs 84.66 s), which supports a one-stop Medium → Hard strategy at Monza.
+- **Fuel burn hides tyre degradation:** raw median lap times barely rise with tyre age, and Hard laps after 30+ laps are even faster. Lap times must be fuel-corrected before degradation can be measured.
+- **Pace order:** by median clean lap, McLaren (PIA 83.47 s, NOR 83.59 s) was fastest, then VER, HAM and LEC. Leclerc won while being only the fifth fastest on median pace, but with the most consistent laps among the front-runners (std 0.63 s). This suggests that strategy and track position mattered more than raw pace.
+
 ## Pace Model Assumptions
 
 `src/pace_model.py` is an explainable baseline without machine learning:

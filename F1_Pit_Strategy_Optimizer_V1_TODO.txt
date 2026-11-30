@@ -90,7 +90,7 @@ EDA mikro adımları
 [x] Lastik yaşı arttıkça tur süresinin değişimini çiz.
 [x] Sürücü bazlı ortalama pace tablosu çıkar.
 [x] Safety Car turlarını normal turlardan ayır.
-[] EDA bulgularını README'ye 3–5 madde olarak ekle.
+[x] EDA bulgularını README'ye 3–5 madde olarak ekle.
 
 Kontrol noktası:
 [x] Her araç için tur zamanı, lastik bilgisi ve pit olayları okunabiliyor.
