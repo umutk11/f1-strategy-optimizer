@@ -144,6 +144,26 @@ predicted_lap_time = driver_base_pace
 - **No traffic model yet:** laps behind other cars count as clean-air laps; traffic is added in a later phase.
 - **Result (Monza 2024):** in-sample MAE 0.40 s on 921 laps. Hard degrades 0.049 s/lap, Medium 0.034 s/lap, and Medium is 0.39 s slower than Hard (graining on the Medium was reported in this race). The worst predictions are all slower-than-predicted laps in traffic or at the end of the race.
 
+## ML Pace Model Check
+
+`src/ml_pace_model.py` compares the baseline with scikit-learn's `HistGradientBoostingRegressor` (no new dependency, unlike XGBoost).
+
+- **Time-based split:** train on laps 2–42 (first 80% of the race), test on laps 43–53. Random splits would leak future laps into training.
+- **Features:** driver, team, compound, tyre life, lap number and circuit. Circuit has a single value until more races are added.
+- **Result (Monza 2024, clean laps):**
+
+| Model | Train MAE | Test MAE |
+|---|---|---|
+| Baseline | 0.371 s | **0.517 s** |
+| HistGradientBoosting | 0.184 s | 0.687 s |
+
+- **Decision: keep the baseline.** The ML model fits the training laps better but is worse on future laps, so no model file is saved. There are two reasons:
+  - Tree models cannot extrapolate. Lap number and tyre life in the test laps go beyond the training range, so the model's prediction stays the same after lap 42 and misses the fuel burn-off. On average it predicts the test laps 0.44 s too slow, while the baseline's bias is 0.01 s.
+  - With about 720 training laps from a single race, the model overfits (train 0.18 s vs test 0.69 s).
+- Reconsider ML when several races are available and the target is fuel-corrected.
+
+Run: `python -m src.ml_pace_model`
+
 ## Race State and Timing
 
 `src/models.py` holds the race state (`CarState`, `RaceState`) and the timing rules:

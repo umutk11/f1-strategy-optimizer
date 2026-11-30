@@ -139,12 +139,13 @@ Amaç: Önce ML kullanmadan açıklanabilir bir baseline oluştur.
 
 Opsiyonel ML iyileştirmesi
 --------------------------
-[] Train/test ayrımını zaman bazlı yap.
-[] XGBoost veya HistGradientBoostingRegressor eğit.
-[] Özellikleri ekle: sürücü, takım, hamur, tyre_age, tur numarası, pist.
-[] Baseline ve ML MAE sonuçlarını karşılaştır.
-[] Daha iyi model varsa model dosyasını kaydet.
-[] Daha kötü model varsa baseline ile devam et ve sebebini not et.
+[x] Train/test ayrımını zaman bazlı yap.
+[x] XGBoost veya HistGradientBoostingRegressor eğit.
+[x] Özellikleri ekle: sürücü, takım, hamur, tyre_age, tur numarası, pist.
+[x] Baseline ve ML MAE sonuçlarını karşılaştır.
+[x] Daha iyi model varsa model dosyasını kaydet.
+    (ML modeli daha kötü çıktı; kaydedilecek model yok.)
+[x] Daha kötü model varsa baseline ile devam et ve sebebini not et.
 
 Kontrol noktası:
 [x] Bir araca, lastiğe ve tyre_age değerine göre temiz hava tur süresi tahmin edilebiliyor.
