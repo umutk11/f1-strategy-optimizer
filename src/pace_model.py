@@ -15,6 +15,10 @@ REFERENCE_COMPOUND = "HARD"
 MIN_COMPOUND_LAPS = 20
 MIN_COMPOUND_DRIVERS = 3
 SLOW_LAP_RATIO = 1.07
+# a lap started closer than this to the car ahead is run in dirty air
+DIRTY_AIR_GAP_S = 1.0
+# drivers with few laps borrow strength from the grid-wide noise level
+NOISE_SHRINKAGE_LAPS = 10
 
 
 @dataclass
@@ -25,11 +29,40 @@ class PaceModel:
     fuel_s_per_kg: float
     start_fuel_kg: float
     total_laps: int
+    dirty_air_penalty: float = 0.0
+
+
+@dataclass
+class NoiseModel:
+    # lap time noise: e[t] = autocorrelation * e[t-1] + innovation
+    driver_std: dict
+    default_std: float
+    autocorrelation: float
+    # how far a driver's average pace over the coming laps can drift from the
+    # fitted pace (form, tyre set, pace management); drawn once per scenario
+    pace_offset_std: float = 0.0
 
 
 def load_circuit(name, path=CIRCUITS_PATH):
     with open(path, encoding="utf-8") as file:
         return json.load(file)[name]
+
+
+def add_gap_ahead(laps):
+    # gap to the car directly ahead on the road when the lap starts;
+    # the car leading that lap has no car ahead, so its gap is NaN
+    laps = laps.copy()
+    laps["LapStartSeconds"] = pd.to_timedelta(laps["LapStartTime"]).dt.total_seconds()
+    ordered = laps.sort_values(["LapNumber", "LapStartSeconds"])
+    # diff keeps the original index, so it aligns back onto laps
+    laps["GapAhead"] = ordered.groupby("LapNumber")["LapStartSeconds"].diff()
+    return laps
+
+
+def in_dirty_air(laps):
+    if "GapAhead" not in laps:
+        return pd.Series(False, index=laps.index)
+    return laps["GapAhead"].lt(DIRTY_AIR_GAP_S)
 
 
 def select_clean_laps(laps):
@@ -83,9 +116,14 @@ def fit_pace_model(clean_laps, circuit):
     columns += [
         (clean_laps["Compound"] == c) * clean_laps["TyreLife"] for c in compounds
     ]
+    dirty_air = in_dirty_air(clean_laps)
+    fit_dirty_air = dirty_air.any()
+    if fit_dirty_air:
+        columns.append(dirty_air.astype(float))
     design = np.column_stack(columns)
     coefficients, *_ = np.linalg.lstsq(design, target.to_numpy(), rcond=None)
     coefficients = coefficients.tolist()
+    dirty_air_penalty = coefficients.pop() if fit_dirty_air else 0.0
 
     driver_values = coefficients[: len(drivers)]
     offset_values = coefficients[len(drivers): len(drivers) + len(offset_compounds)]
@@ -101,15 +139,18 @@ def fit_pace_model(clean_laps, circuit):
         fuel_s_per_kg=circuit["fuel_s_per_kg"],
         start_fuel_kg=circuit["start_fuel_kg"],
         total_laps=circuit["total_laps"],
+        dirty_air_penalty=dirty_air_penalty,
     )
 
 
-def predict_lap_time(model, driver, compound, tyre_life, lap_number):
+def predict_lap_time(model, driver, compound, tyre_life, lap_number, gap_ahead=None):
+    # gap_ahead=None means clean air
     if driver not in model.driver_base_pace:
         raise ValueError(f"No pace data for driver {driver}.")
     if compound not in model.compound_offset:
         raise ValueError(f"No pace data for compound {compound}.")
 
+    dirty_air = gap_ahead is not None and gap_ahead < DIRTY_AIR_GAP_S
     return (
         model.driver_base_pace[driver]
         + model.compound_offset[compound]
@@ -120,21 +161,111 @@ def predict_lap_time(model, driver, compound, tyre_life, lap_number):
             model.start_fuel_kg,
             model.total_laps,
         )
+        + (model.dirty_air_penalty if dirty_air else 0.0)
     )
 
 
 def predict_lap_times(model, laps):
     laps = laps.copy()
+    gaps = laps["GapAhead"] if "GapAhead" in laps else pd.Series(np.nan, index=laps.index)
     laps["PredictedLapTimeSeconds"] = [
-        predict_lap_time(model, driver, compound, tyre_life, lap_number)
-        for driver, compound, tyre_life, lap_number in zip(
-            laps["Driver"], laps["Compound"], laps["TyreLife"], laps["LapNumber"]
+        predict_lap_time(
+            model, driver, compound, tyre_life, lap_number,
+            None if pd.isna(gap) else gap,
+        )
+        for driver, compound, tyre_life, lap_number, gap in zip(
+            laps["Driver"], laps["Compound"], laps["TyreLife"], laps["LapNumber"], gaps
         )
     ]
     laps["PredictionError"] = (
         laps["PredictedLapTimeSeconds"] - laps["LapTimeSeconds"]
     )
     return laps
+
+
+def fit_noise_model(predicted_laps, pace_offset_std=0.0):
+    residuals = predicted_laps.sort_values(["Driver", "LapNumber"]).copy()
+    residuals["Residual"] = -residuals["PredictionError"]
+    default_std = residuals["Residual"].std()
+
+    # shrink each driver's spread toward the grid-wide spread
+    stats = residuals.groupby("Driver")["Residual"].agg(["var", "count"])
+    k = NOISE_SHRINKAGE_LAPS
+    shrunk_var = (stats["count"] * stats["var"].fillna(0) + k * default_std**2) / (stats["count"] + k)
+
+    # lap-to-lap correlation inside a stint, only for consecutive laps
+    stint_column = "StintNumber" if "StintNumber" in residuals else "Compound"
+    group = residuals.groupby(["Driver", stint_column])
+    previous = group["Residual"].shift()
+    consecutive = group["LapNumber"].diff().eq(1)
+    pairs = residuals.loc[consecutive, "Residual"]
+    autocorrelation = float(np.corrcoef(pairs, previous[consecutive])[0, 1]) if len(pairs) > 2 else 0.0
+    autocorrelation = max(0.0, autocorrelation)
+
+    return NoiseModel(
+        driver_std=np.sqrt(shrunk_var).to_dict(),
+        default_std=float(default_std),
+        autocorrelation=autocorrelation,
+        pace_offset_std=pace_offset_std,
+    )
+
+
+def estimate_pace_offset_std(clean_laps, circuit, window=8, n_splits=3, min_train_laps=15):
+    # In-sample residuals cannot show this drift: the driver term absorbs it.
+    # So refit on earlier laps, predict the next `window` laps, and measure how
+    # far each driver's mean error is beyond what lap noise alone explains.
+    last_lap = int(clean_laps["LapNumber"].max())
+    excess_variances = []
+    for i in range(1, n_splits + 1):
+        split = last_lap - i * window
+        if split < min_train_laps:
+            break
+        train = clean_laps[clean_laps["LapNumber"] <= split]
+        test = clean_laps[
+            (clean_laps["LapNumber"] > split)
+            & (clean_laps["LapNumber"] <= split + window)
+            & clean_laps["Driver"].isin(train["Driver"])
+            & clean_laps["Compound"].isin(train["Compound"])
+        ]
+        model = fit_pace_model(train, circuit)
+        noise = fit_noise_model(predict_lap_times(model, train))
+        for driver, group in predict_lap_times(model, test).groupby("Driver"):
+            n = len(group)
+            mean_error = group["PredictionError"].mean()
+            lap_noise_std = sum_std(noise.driver_std[driver], n, noise.autocorrelation) / n
+            excess_variances.append(mean_error**2 - lap_noise_std**2)
+
+    if not excess_variances:
+        return 0.0
+    return float(np.sqrt(max(0.0, np.mean(excess_variances))))
+
+
+def sample_lap_noise(noise_model, driver, n_laps, rng):
+    # noise for a driver's next n laps: one pace offset plus AR(1) lap noise
+    std = noise_model.driver_std.get(driver, noise_model.default_std)
+    phi = noise_model.autocorrelation
+    innovations = rng.normal(0.0, std * np.sqrt(1 - phi**2), n_laps)
+    noise = np.empty(n_laps)
+    previous = rng.normal(0.0, std)
+    for i in range(n_laps):
+        previous = phi * previous + innovations[i]
+        noise[i] = previous
+    return noise + rng.normal(0.0, noise_model.pace_offset_std)
+
+
+def total_time_std(noise_model, driver, n_laps):
+    # std of a driver's summed time over the next n laps
+    std = noise_model.driver_std.get(driver, noise_model.default_std)
+    lap_part = sum_std(std, n_laps, noise_model.autocorrelation)
+    return float(np.sqrt(lap_part**2 + (n_laps * noise_model.pace_offset_std) ** 2))
+
+
+def sum_std(std, n_laps, autocorrelation):
+    # std of the sum of n AR(1) laps
+    phi = autocorrelation
+    lags = np.arange(1, n_laps)
+    variance = n_laps + 2 * np.sum((n_laps - lags) * phi**lags)
+    return std * np.sqrt(variance)
 
 
 def mean_absolute_error(predicted_laps):
@@ -169,10 +300,12 @@ def estimate_fuel_effect_from_data(clean_laps):
 
 def main():
     circuit = load_circuit("monza")
-    laps = pd.read_csv(PROCESSED_LAPS_PATH)
+    # gaps need every car on the lap, so add them before filtering
+    laps = add_gap_ahead(pd.read_csv(PROCESSED_LAPS_PATH))
     clean_laps = select_clean_laps(laps)
     model = fit_pace_model(clean_laps, circuit)
     predicted = predict_lap_times(model, clean_laps)
+    noise = fit_noise_model(predicted, estimate_pace_offset_std(clean_laps, circuit))
 
     config_fuel_per_lap = (
         circuit["fuel_s_per_kg"] * circuit["start_fuel_kg"] / circuit["total_laps"]
@@ -186,6 +319,10 @@ def main():
     print("Degradation rate (s/lap):", {k: round(v, 4) for k, v in model.degradation_rate.items()})
     print(f"\nFuel effect from config: {config_fuel_per_lap:.4f} s/lap")
     print(f"Fuel effect from data:   {estimate_fuel_effect_from_data(clean_laps):.4f} s/lap")
+    print(f"Dirty-air penalty (gap < {DIRTY_AIR_GAP_S} s): {model.dirty_air_penalty:.3f} s")
+    print(f"\nNoise: grid std {noise.default_std:.3f} s, lap-to-lap autocorrelation {noise.autocorrelation:.3f}")
+    print(f"Pace offset std for future laps: {noise.pace_offset_std:.3f} s/lap")
+    print("Driver noise std (s):", {k: round(v, 2) for k, v in sorted(noise.driver_std.items(), key=lambda x: x[1])})
     print(f"\nMAE: {mean_absolute_error(predicted):.3f} s")
     print("\nWorst 10 predictions:")
     print(

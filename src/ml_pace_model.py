@@ -5,6 +5,7 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from src.pace_model import (
     OUTPUTS_DIR,
     PROCESSED_LAPS_PATH,
+    add_gap_ahead,
     fit_pace_model,
     load_circuit,
     mean_absolute_error,
@@ -73,7 +74,7 @@ def compare_models(clean_laps, circuit):
 
 def main():
     circuit = load_circuit("monza")
-    laps = pd.read_csv(PROCESSED_LAPS_PATH)
+    laps = add_gap_ahead(pd.read_csv(PROCESSED_LAPS_PATH))
     clean_laps = select_clean_laps(laps)
     clean_laps["Circuit"] = "monza"
 

@@ -141,8 +141,37 @@ predicted_lap_time = driver_base_pace
 - **Joint fit:** driver pace, compound offset and per-compound degradation are estimated together with least squares after fuel correction. Hard is the reference compound.
 - **Tyre life** uses FastF1 `TyreLife`, which includes use before the race.
 - **Soft is not modelled:** Monza 2024 has only one clean Soft lap.
-- **No traffic model yet:** laps behind other cars count as clean-air laps; traffic is added in a later phase.
-- **Result (Monza 2024):** in-sample MAE 0.40 s on 921 laps. Hard degrades 0.049 s/lap, Medium 0.034 s/lap, and Medium is 0.39 s slower than Hard (graining on the Medium was reported in this race). The worst predictions are all slower-than-predicted laps in traffic or at the end of the race.
+- **Dirty air:** `GapAhead` is the gap to the car directly ahead on the road when the lap starts, taken from `LapStartTime`. A lap started less than 1.0 s behind another car gets a fitted `dirty_air_penalty`. At Monza this is +0.23 s, so dirty air outweighs the DRS gain. `predict_lap_time(..., gap_ahead=None)` means clean air.
+- **Result (Monza 2024):** in-sample MAE 0.40 s on 921 laps. Hard degrades 0.052 s/lap and Medium 0.045 s/lap, and Medium is 0.29 s slower than Hard (graining on the Medium was reported in this race). Without the dirty-air term, the Medium gap was 0.39 s: 33% of Medium laps were in dirty air against 17% of Hard laps, so part of the "slow Medium" was really traffic. The worst predictions are all slower-than-predicted laps in traffic or at the end of the race.
+
+### Pace Uncertainty
+
+The simulator needs a spread of lap times, not only a mean. Residuals from the pace model are modelled in three parts:
+
+```text
+lap_noise[t] = pace_offset + ar1[t]
+ar1[t]       = autocorrelation × ar1[t-1] + innovation
+```
+
+- **Driver lap noise:** std per driver, shrunk toward the grid value for drivers with few laps. It ranges from 0.38 s (LEC) to 0.77 s (HUL).
+- **Lap-to-lap correlation:** 0.30 inside a stint, so a slow lap is often followed by another slow lap.
+- **Pace offset:** a driver's average pace over the coming laps drifts from the fitted pace by 0.33 s/lap (std). This drift cannot be seen in-sample, because the driver term absorbs it. It is measured by refitting on earlier laps and predicting later ones, and it is drawn once per driver per scenario.
+
+`sample_lap_noise(noise_model, driver, n_laps, rng)` draws this noise for the Monte Carlo runs, with a seeded `numpy` generator.
+
+**Validation** (`python -m src.pace_validation`): rolling-origin splits after laps 30, 35, 40 and 45. Each split trains on the laps before it and tests on the next 8 laps.
+
+| Check | Result |
+|---|---|
+| Lap MAE, without / with dirty-air term | 0.474 s / 0.473 s |
+| 80% interval coverage, single laps | 76.5% |
+| 80% interval coverage, 8-lap total, independent laps | 32.9% |
+| 80% interval coverage, 8-lap total, + AR(1) | 50.0% |
+| 80% interval coverage, 8-lap total, + AR(1) + pace offset | **75.0%** |
+
+- The mean lap time is close to the noise limit. The white-noise part of the residual has a std of about 0.45 s. Weighting recent laps, quadratic degradation, team-level degradation, team or driver compound offsets and robust fitting were all tried, and none of them improved the rolling-origin MAE.
+- **The main gain is the uncertainty:** with independent lap noise, an 8-lap total would fall outside the 80% range two times out of three. This would make risky strategies look safe. The full noise model is close to the target.
+- The dirty-air term barely changes out-of-sample MAE. It is kept because it corrects the compound estimates and gives the traffic model in Phase 6 a measured value.
 
 ## ML Pace Model Check
 
@@ -154,11 +183,11 @@ predicted_lap_time = driver_base_pace
 
 | Model | Train MAE | Test MAE |
 |---|---|---|
-| Baseline | 0.371 s | **0.517 s** |
+| Baseline | 0.368 s | **0.507 s** |
 | HistGradientBoosting | 0.184 s | 0.687 s |
 
 - **Decision: keep the baseline.** The ML model fits the training laps better but is worse on future laps, so no model file is saved. There are two reasons:
-  - Tree models cannot extrapolate. Lap number and tyre life in the test laps go beyond the training range, so the model's prediction stays the same after lap 42 and misses the fuel burn-off. On average it predicts the test laps 0.44 s too slow, while the baseline's bias is 0.01 s.
+  - Tree models cannot extrapolate. Lap number and tyre life in the test laps go beyond the training range, so the model's prediction stays the same after lap 42 and misses the fuel burn-off. On average it predicts the test laps 0.44 s too slow, while the baseline's bias is -0.01 s.
   - With about 720 training laps from a single race, the model overfits (train 0.18 s vs test 0.69 s).
 - Reconsider ML when several races are available and the target is fuel-corrected.
 
