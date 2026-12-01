@@ -219,6 +219,20 @@ pit_loss = (in_lap_time + out_lap_time)
 - **Sanity check:** the median time between `PitInTime` and `PitOutTime` is 24.78 s, close to the measured loss.
 - **Config:** `config/circuits.json` stores `"pit_loss_s": 25.0` for Monza, and the simulator reads it from there.
 
+**Stationary-time randomness.** `sample_pit_loss(circuit, rng)` draws the loss for one stop:
+
+```text
+pit_loss = pit_loss_s + (stationary - 2.5 s)
+stationary = max(Normal(2.5 s, 0.3 s), 1.8 s) + slow-stop delay
+slow-stop delay = Uniform(5, 15) s with probability 10%, else 0
+```
+
+- Only the stationary part is random; pit-lane travel is fixed. `pit_loss_s` already contains a typical 2.5 s stop, so only the deviation from it is added and the median stays at 25.0 s.
+- The parameters are module constants in `src/pit_model.py`, not in `circuits.json`: stationary time depends on the crew, not the circuit.
+- **Rationale:** normal stops are ~2–3 s (1.8 s is about the fastest ever). In the Monza data 4 of 30 stops lost 7–14 s more than the median (HUL x2, RUS, RIC); STR's 33.0 s came from out-lap traffic, so 10% slow stops with a 5–15 s delay is used.
+- **Check (10k draws, seed 0):** median 25.04 s, mean 26.05 s (measured mean 26.46 s), 10.3% of stops above 30 s.
+- Randomness comes from a passed-in seeded `numpy.random.Generator`, so the same seed gives the same stops.
+
 Run: `python -m src.pit_model`
 
 ## Tech Stack

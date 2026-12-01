@@ -191,7 +191,7 @@ FAZ 5 — PIT-STOP VE LASTİK STINT SİMÜLASYONU
 
 [x] src/pit_model.py oluştur.
 [x] Pist için normal pit-loss sabiti belirle.
-[] Stationary pit-stop süresi için küçük rastgelelik ekle.
+[x] Stationary pit-stop süresi için küçük rastgelelik ekle.
 [] Pit-in turunu işaretle.
 [] Pit-stop sırasında aracın ilerlemesini durdur.
 [] Pit-loss değerini total_time değerine ekle.

@@ -1,3 +1,4 @@
+import numpy as np
 import pandas as pd
 
 from src.pace_model import (
@@ -8,6 +9,17 @@ from src.pace_model import (
     predict_lap_time,
     select_clean_laps,
 )
+
+# Stationary time is crew work, not circuit-specific, so it lives here rather
+# than in circuits.json. pit_loss_s already contains a typical stop of
+# STATIONARY_MEDIAN_S; only the deviation from it is added.
+STATIONARY_MEDIAN_S = 2.5
+STATIONARY_STD_S = 0.3
+STATIONARY_MIN_S = 1.8
+# slow stops (wheel-gun problem, unsafe-release hold); Monza 2024 had
+# 4 of 30 stops 7-14 s above the median loss
+SLOW_STOP_PROB = 0.1
+SLOW_STOP_EXTRA_S = (5.0, 15.0)
 
 
 def measure_pit_losses(laps, model):
@@ -49,6 +61,17 @@ def measure_pit_losses(laps, model):
     return pd.DataFrame(rows)
 
 
+def sample_stationary_time(rng):
+    stationary = max(rng.normal(STATIONARY_MEDIAN_S, STATIONARY_STD_S), STATIONARY_MIN_S)
+    if rng.random() < SLOW_STOP_PROB:
+        stationary += rng.uniform(*SLOW_STOP_EXTRA_S)
+    return stationary
+
+
+def sample_pit_loss(circuit, rng):
+    return circuit["pit_loss_s"] + sample_stationary_time(rng) - STATIONARY_MEDIAN_S
+
+
 def main():
     circuit = load_circuit("monza")
     laps = add_gap_ahead(pd.read_csv(PROCESSED_LAPS_PATH))
@@ -62,6 +85,14 @@ def main():
     print(f"Pit loss IQR: {loss.quantile(0.25):.2f} - {loss.quantile(0.75):.2f} s, std {loss.std():.2f} s")
     print(f"Pit lane time (PitIn -> PitOut) median: {losses['PitLaneSeconds'].median():.2f} s")
     print(f"Config pit_loss_s: {circuit.get('pit_loss_s')}")
+
+    rng = np.random.default_rng(0)
+    sampled = np.array([sample_pit_loss(circuit, rng) for _ in range(10_000)])
+    print(
+        f"\nSampled pit loss (10k stops): median {np.median(sampled):.2f} s, "
+        f"mean {sampled.mean():.2f} s, IQR {np.quantile(sampled, 0.25):.2f} - "
+        f"{np.quantile(sampled, 0.75):.2f} s, slow (>30 s) {(sampled > 30).mean():.1%}"
+    )
 
 
 if __name__ == "__main__":

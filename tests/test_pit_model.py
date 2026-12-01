@@ -1,7 +1,16 @@
+import numpy as np
 import pytest
 
 from src.pace_model import fit_pace_model, predict_lap_time
-from src.pit_model import measure_pit_losses
+from src.pit_model import (
+    SLOW_STOP_EXTRA_S,
+    SLOW_STOP_PROB,
+    STATIONARY_MEDIAN_S,
+    STATIONARY_MIN_S,
+    measure_pit_losses,
+    sample_pit_loss,
+    sample_stationary_time,
+)
 from tests.test_pace_model import CIRCUIT, synthetic_laps
 
 
@@ -58,3 +67,37 @@ def test_pit_in_without_out_lap_is_ignored():
     laps = laps[~laps["IsPitOutLap"]]
 
     assert measure_pit_losses(laps, model).empty
+
+
+def test_sample_pit_loss_is_reproducible_with_seed():
+    circuit = {"pit_loss_s": 25.0}
+    rng_a, rng_b = np.random.default_rng(7), np.random.default_rng(7)
+
+    assert [sample_pit_loss(circuit, rng_a) for _ in range(50)] == [
+        sample_pit_loss(circuit, rng_b) for _ in range(50)
+    ]
+
+
+def test_stationary_time_never_below_minimum():
+    rng = np.random.default_rng(1)
+    stationary = [sample_stationary_time(rng) for _ in range(20_000)]
+
+    assert min(stationary) >= STATIONARY_MIN_S
+
+
+def test_sampled_pit_loss_median_matches_config():
+    rng = np.random.default_rng(2)
+    losses = np.array([sample_pit_loss({"pit_loss_s": 25.0}, rng) for _ in range(20_000)])
+
+    assert np.median(losses) == pytest.approx(25.0, abs=0.1)
+    # slow stops only add time, so the mean sits above the median
+    assert losses.mean() > np.median(losses)
+
+
+def test_slow_stops_occur_at_configured_rate():
+    rng = np.random.default_rng(3)
+    stationary = np.array([sample_stationary_time(rng) for _ in range(20_000)])
+    # a normal stop is never within reach of the smallest slow-stop delay
+    slow = stationary > STATIONARY_MEDIAN_S + SLOW_STOP_EXTRA_S[0] / 2
+
+    assert slow.mean() == pytest.approx(SLOW_STOP_PROB, abs=0.01)
