@@ -204,6 +204,23 @@ Run: `python -m src.ml_pace_model`
 
 Check: `python -m src.models` replays the real Monza 2024 lap times through the timing system. Gaps match the official result for every car except MAG and RIC, which differ by exactly their 10 s and 15 s time penalties (penalties are not in the lap data).
 
+## Pit Model
+
+`src/pit_model.py` measures the normal (green-flag) pit loss from the race data:
+
+```text
+pit_loss = (in_lap_time + out_lap_time)
+         - (predicted in-lap + predicted out-lap without stopping)
+```
+
+- **No-stop laps** come from the pace model: same driver, old compound, tyre one lap older on the out-lap, fuel for that lap, clean air. So tyre age and fuel burn are already removed from the loss.
+- **Stops used:** every green-flag stop of a classified driver. TSU retired and the race had no Safety Car, so 30 stops are used.
+- **Result (Monza 2024):** median **24.98 s**, IQR 24.26–25.88 s. The mean (26.46 s) and std (4.09 s) are pulled up by a few slow stops (HUL 39.3 s and 35.4 s, RUS 34.3 s, RIC 32.3 s, STR 33.0 s on lap 50), so the median is used.
+- **Sanity check:** the median time between `PitInTime` and `PitOutTime` is 24.78 s, close to the measured loss.
+- **Config:** `config/circuits.json` stores `"pit_loss_s": 25.0` for Monza, and the simulator reads it from there.
+
+Run: `python -m src.pit_model`
+
 ## Tech Stack
 
 - Python 3.11+

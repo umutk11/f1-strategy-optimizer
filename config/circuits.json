@@ -7,6 +7,7 @@
     "total_laps": 53,
     "race_distance_km": 306.72,
     "start_fuel_kg": 110,
-    "fuel_s_per_kg": 0.03
+    "fuel_s_per_kg": 0.03,
+    "pit_loss_s": 25.0
   }
 }

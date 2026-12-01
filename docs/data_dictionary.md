@@ -79,6 +79,7 @@ Circuit-level constants used by the simulation.
 | race_distance_km | Total race distance in kilometres. |
 | start_fuel_kg | Fuel on board at the race start (2024 maximum: 110 kg). |
 | fuel_s_per_kg | Lap time cost of each kilogram of fuel on board, in seconds. |
+| pit_loss_s | Green-flag time lost by a pit stop (in-lap + out-lap minus the same laps without stopping), in seconds. Measured by `src/pit_model.py`. |
 
 ## `data/processed/monza_2024_laps.csv`
 
