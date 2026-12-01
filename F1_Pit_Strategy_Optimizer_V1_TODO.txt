@@ -204,7 +204,7 @@ FAZ 5 — PIT-STOP VE LASTİK STINT SİMÜLASYONU
 [x] Pit stratejisi geçerlilik kontrolü yaz.
 
 Kontrol noktası:
-[] Araç pite girdiğinde zaman kaybediyor, yeni lastikle doğru konumda geri dönüyor.
+[x] Araç pite girdiğinde zaman kaybediyor, yeni lastikle doğru konumda geri dönüyor.
 
 
 FAZ 6 — TRAFİK, DRS VE BASİT GEÇİŞ MODELİ

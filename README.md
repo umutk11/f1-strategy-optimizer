@@ -317,6 +317,76 @@ Run: `python -m src.pit_decision` (fits, saves the JSON, prints CV, calibration,
 
 `pit_laps(strategy)` gives the in-laps for `CarState.pit_laps`. `strategy_from_pit_log(driver, start_compound, laps_completed, race.pit_log, start_tyre_age)` rebuilds a simulated car's stints so they can be checked.
 
+## Race Simulator
+
+`src/race_simulator.py` runs a full race lap by lap from the models above. `build_setup("monza")` fits the pace, noise and start models on Monza 2024 and loads the pit decision model with Monza's stint limits. `simulate_race(setup, rng, forced_strategies=None, retirements=None)` returns the final `RaceState`, the per-lap timing snapshots, the pit log, each classified car's strategy and any strategy-rule violations.
+
+**Inputs.** The grid comes from the official `GridPosition`, and pit-lane starters go to the back. Starting compounds and tyre age come from the real lap 1 (age = `TyreLife` − 1, so ALO, STR, BOT and ZHO start on used sets). `forced_strategies={driver: [Stint, ...]}` makes a car run fixed pit laps and compounds while the rest use the decision model. Phase 8 will use this to score a chosen strategy. `retirements={driver: lap}` retires a car at the end of that lap. TSU has no clean laps (he was out on lap 7), so he has no pace and is left out: 19 cars are simulated.
+
+**One lap** (all running cars, in step):
+
+```text
+lap_time = predict_lap_time(compound, tyre_age + 1, lap_number, gap_ahead)   # fuel and dirty air included
+         + lap noise                                                         # AR(1) + per-race pace offset, drawn up front
+```
+
+- `gap_ahead` is the interval to the car ahead at the start of the lap, the same way the pace model's `GapAhead` is measured. Below 1.0 s, the dirty-air penalty (+0.23 s) applies.
+- **Out-lap:** the base lap uses the old set, one lap older, plus the out-lap share of the pit loss. That is how the pit loss was measured (against staying out), so the new tyre's benefit is not counted twice.
+- `resolve_traffic(race, lap_times)` is the single place where Phase 6 will turn raw lap times into final ones. For now it returns them unchanged.
+- `complete_lap`, `update_timing`, `record_rejoins` (for cars that just did an out-lap), then the pit decisions, `apply_pit_stop`, `update_timing` again, and a `timing_snapshot`.
+- **Finish:** the race ends when the leader completes lap 53. A car whose last crossing came after that has finished one lap down, as in a real race.
+
+**Start model (lap 1).** The pace model excludes lap 1, so the start is fitted separately. FastF1 times lap 1 from the start for every car, so the lap-1 time already includes the standing start, the grid stagger and the first-lap bunching. The excess over the predicted lap 1 (fresh-fuel pace, same tyre) is regressed on the grid slot (0 = pole), using the 19 Monza 2024 drivers:
+
+```text
+lap_1 = predicted lap 1 + 3.27 s + 0.380 s × grid_slot + Normal(0, 1.00 s)
+```
+
+The grid term spreads P1 to P19 by 6.8 s, and pace differences add the rest. The real line-crossing spread after lap 1 was 9.1 s. The largest residuals are HUL (+2.5 s) and RUS (+2.1 s), who lost places on lap 1. The 1.0 s noise is the residual std (ddof 2).
+
+**Pit flow.** At the end of each lap, the running cars that are not forced get one vectorised `decide_pit` call. The features are built from the simulated state, the same way `pit_data` builds them for real races:
+
+- position, the cars ahead and behind, and `gap_behind` are taken at the start of the lap, in same-lap classification order;
+- `ahead/behind_pitted_lag1/lag2` and `teammate_pitted_last_lap` come from the stops made at the end of earlier laps;
+- `stops_so_far`, `dry_compounds_used` (including the current set) and `pit_loss_s` (25.0 s from the config) are read from the state and the config;
+- `track_status = "green"` and `neutral_lap_count = 0`. This is the hook for Phase 7.
+- **`pace_drop_s` is computed, not sampled.** It is the rolling 3-lap mean of the car's own simulated, fuel-corrected clean laps in this stint, minus its best value so far. It uses only earlier laps, which is the `pit_data.add_pace_drop` definition. The simulator has lap times, unlike the decision model's simulation check, so there is no need to draw this from its observed spread.
+- **Lapped cars:** `laps_remaining` counts to the car's own flag lap (one lap early when lapped), as in the dataset. This keeps the "two compounds before the flag" constraint in step with the finish rule.
+
+A car that pits gets a compound from `choose_compound`, a loss from `sample_pit_loss`, split by `split_pit_loss`, and `apply_pit_stop`. The pooled compound table can pick Softs, but the Monza 2024 pace model has no Soft data (one clean lap), so `restrict_compound_choice` gives Softs a weight of zero. A stop is forced at Monza's maximum stint (M 26, H 41) and to satisfy the two-compound rule. The circuit name used by the pit models is in `config/circuits.json` (`"pit_model_circuit": "Monza"`).
+
+**Timing fix.** At the flag, `update_timing` now counts laps down from lap counts (`leader.lap - car.lap`). Before, a finished car whose gap was more than one leader lap (after a stop on the last lap, for example) showed one lap too many: `+1 LAP` on the lead lap, or `+2 LAPS` when only one lap down. The replay output (`outputs/timing_snapshots.csv`) is unchanged.
+
+**Validation** (`python -m src.race_simulator`, 200 seeded races, 12.6 s; the real values are the real lap times run through the same timing code, so MAG's 10 s and RIC's 15 s time penalties are not included):
+
+| | Simulated (200 races) | Real Monza 2024 |
+|---|---|---|
+| Winner | PIA 34%, NOR 26%, LEC 24% | LEC |
+| Winner race time, median (p10–p90) | 4467.7 s (4448.9–4482.1) | 4480.7 s |
+| Race time bias per driver, official top 6 (sim median − real) | +1.4 s | — |
+| Race time bias per driver, all lead-lap drivers | −5.5 s (MAE 7.5 s) | — |
+| P1 → P10 gap, median (p10–p90) | 69.0 s (52.4–79.3) | 67.5 s |
+| Finishing order vs official: Spearman / mean abs. position error | 0.84 / 2.4 places | 1.00 / 0.2 (penalties) |
+| 1 / 2 / 3+ stops | 54 / 44 / 2% | 47 / 47 / 5% |
+| Mean stops | 1.48 | 1.58 |
+| First stop lap p25 / median / p75 | 15 / 19 / 24 | 13 / 15 / 19 |
+| Invalid strategies | 0% | 0% |
+
+- **Pace is unbiased where it matters.** Each front-runner's own median race time is within a few seconds of reality: LEC +2.9, PIA +0.1, NOR 0.0 and VER −0.1 s (100 races). The simulated winner is 13 s faster because it is the fastest of 19 noisy draws. The per-race pace offset (0.33 s/lap) gives each driver a race-time std of about 17 s. The single real race is one draw.
+- **Midfield is too fast** (ALO −19 s, RIC −23 s, COL −14 s). Without a traffic model, a faster car is never held up. This is the gap Phase 6 has to close.
+- **Stops:** the simulator gives 44% two-stoppers, against 47% in reality and 34% in the decision model's own check, where pace drop was sampled. It still stops later (median lap 19 vs 15). As noted above, the Medium target (16.9 laps) is partly learned from 2023, and Medium graining cut 2024 stints short. Nothing was tuned toward these numbers.
+- **Order:** McLaren usually win on pure pace. LEC's real win came from a one-stop and track position, which needs the Phase 6 overtaking model.
+
+**Limitations (Phase 5):**
+
+- There is no overtaking model: order follows time, and the dirty-air penalty is the only cost of following (Phase 6).
+- There are no Safety Car or VSC periods: the status is always green, and the hooks are `track_status` / `neutral_lap_count` (Phase 7).
+- One race at a time: Monte Carlo is a loop over seeds (Phase 9).
+- No penalties, damage or random retirements. A car more than one lap down is treated as finishing one lap down (rare: about 1 race in 200 here).
+- The out-lap and cold tyres are inside the pit loss. There is no separate warm-up model.
+
+Outputs: `outputs/simulated_race_snapshots.csv` and `outputs/simulated_pit_log.csv` (seed 0).
+
 ## Tech Stack
 
 - Python 3.11+

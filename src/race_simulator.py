@@ -1,0 +1,514 @@
+import time
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+from src.models import (
+    FINISHED,
+    OUTPUTS_DIR,
+    PROCESSED_LAPS_PATH,
+    RESULTS_PATH,
+    RETIRED,
+    RUNNING,
+    SNAPSHOT_COLUMNS,
+    RaceState,
+    apply_pit_stop,
+    complete_lap,
+    create_cars,
+    format_gap,
+    record_rejoins,
+    replay_race,
+    timing_snapshot,
+    update_timing,
+)
+from src.pace_model import (
+    NoiseModel,
+    PaceModel,
+    add_gap_ahead,
+    estimate_pace_offset_std,
+    fit_noise_model,
+    fit_pace_model,
+    load_circuit,
+    predict_lap_time,
+    predict_lap_times,
+    sample_lap_noise,
+    select_clean_laps,
+)
+from src.pit_data import FUEL_EFFECT_RACE_S, PACE_WINDOW_LAPS
+from src.pit_decision import choose_compound, decide_pit, load_model, target_laps, with_max_stint_limits
+from src.pit_model import sample_pit_loss, split_pit_loss
+from src.strategy import as_stints, pit_laps, strategy_from_pit_log, validate_strategy
+
+
+SEED = 0
+VALIDATION_RACES = 200
+
+
+@dataclass
+class StartModel:
+    # lap 1 from the grid: predicted lap + loss_s + grid_slot_s per slot + Normal(0, noise_std)
+    loss_s: float
+    grid_slot_s: float
+    noise_std: float
+
+
+@dataclass
+class RaceSetup:
+    circuit: dict
+    pace_model: PaceModel
+    noise_model: NoiseModel
+    start_model: StartModel
+    # pit decision model with the circuit's max-stint limits applied
+    pit_model: dict
+    # Abbreviation, TeamName, GridPosition (0 = pit-lane start)
+    grid: pd.DataFrame
+    start_compounds: dict
+    # laps already on the starting set (FastF1 TyreLife on lap 1 minus 1)
+    start_tyre_age: dict
+
+
+@dataclass
+class SimulatedRace:
+    race: RaceState
+    snapshots: pd.DataFrame
+    pit_log: pd.DataFrame
+    # driver -> list of Stint, for classified cars
+    strategies: dict
+    # driver -> rule violations, only for invalid strategies
+    invalid: dict
+
+
+def fit_start_model(first_laps, pace_model, grid_slot):
+    # Lap 1 is timed from the start for every car, so its time holds the
+    # standing start, the grid stagger and the first-lap bunching. Regress the
+    # excess over the predicted lap on the grid slot.
+    first_laps = first_laps[first_laps["Driver"].isin(grid_slot)]
+    excess = first_laps["LapTimeSeconds"].to_numpy() - np.array([
+        predict_lap_time(pace_model, driver, compound, tyre_life, 1)
+        for driver, compound, tyre_life in zip(
+            first_laps["Driver"], first_laps["Compound"], first_laps["TyreLife"]
+        )
+    ])
+    slots = first_laps["Driver"].map(grid_slot).to_numpy(dtype=float)
+    design = np.column_stack([np.ones(len(slots)), slots])
+    (loss, per_slot), *_ = np.linalg.lstsq(design, excess, rcond=None)
+    residuals = excess - design @ [loss, per_slot]
+    return StartModel(float(loss), float(per_slot), float(np.std(residuals, ddof=2)))
+
+
+def restrict_compound_choice(model, compounds):
+    # The pooled compound table can pick a compound the race's pace model has
+    # no data for (Soft at Monza 2024); give those a weight of zero.
+    choice = {
+        current: {
+            bucket: {c: (n if c in compounds else 0) for c, n in counts.items()}
+            for bucket, counts in buckets.items()
+        }
+        for current, buckets in model["compound_choice"].items()
+    }
+    return {**model, "compound_choice": choice}
+
+
+def build_setup(circuit_key="monza", laps=None, results=None):
+    circuit = load_circuit(circuit_key)
+    laps = add_gap_ahead(pd.read_csv(PROCESSED_LAPS_PATH) if laps is None else laps)
+    results = pd.read_csv(RESULTS_PATH) if results is None else results
+
+    clean = select_clean_laps(laps)
+    pace_model = fit_pace_model(clean, circuit)
+    noise_model = fit_noise_model(
+        predict_lap_times(pace_model, clean), estimate_pace_offset_std(clean, circuit)
+    )
+
+    # a driver without clean laps (TSU, out on lap 7) has no pace to simulate
+    grid = results[results["Abbreviation"].isin(pace_model.driver_base_pace)]
+    grid = grid[["Abbreviation", "TeamName", "GridPosition"]].reset_index(drop=True)
+    first_laps = laps[laps["LapNumber"] == 1]
+    start_compounds = first_laps.set_index("Driver")["Compound"].to_dict()
+    start_tyre_age = (first_laps.set_index("Driver")["TyreLife"] - 1).astype(int).to_dict()
+    grid_slot = {
+        car.driver: car.position - 1
+        for car in create_cars(grid, start_compounds)
+    }
+
+    pit_model = with_max_stint_limits(load_model(), circuit["pit_model_circuit"])
+    pit_model = restrict_compound_choice(pit_model, pace_model.compound_offset)
+    return RaceSetup(
+        circuit=circuit,
+        pace_model=pace_model,
+        noise_model=noise_model,
+        start_model=fit_start_model(first_laps, pace_model, grid_slot),
+        pit_model=pit_model,
+        grid=grid,
+        start_compounds={d: start_compounds[d] for d in grid["Abbreviation"]},
+        start_tyre_age={d: start_tyre_age[d] for d in grid["Abbreviation"]},
+    )
+
+
+# ---------------------------------------------------------------- one lap
+
+def start_of_lap_order(race):
+    # Order, neighbours and gaps as the lap starts, like the pit dataset: cars
+    # on the same lap number in classification order. Lap 1 starts from the
+    # grid, so it has no gaps (the dataset masks them too).
+    running = [car for car in race.cars if car.status == RUNNING]
+    order = {}
+    for index, car in enumerate(running):
+        ahead = running[index - 1] if index > 0 and car.lap > 0 else None
+        behind = running[index + 1] if index + 1 < len(running) and car.lap > 0 else None
+        order[car.driver] = {
+            "position": car.position,
+            "ahead": ahead.driver if ahead else None,
+            "behind": behind.driver if behind else None,
+            "gap_ahead": car.interval_to_ahead if ahead else None,
+            "gap_behind": behind.interval_to_ahead if behind else np.nan,
+        }
+    return order
+
+
+def raw_lap_time(setup, car, lap_number, gap_ahead, noise, grid_slot, rng):
+    compound, tyre_life = car.compound, car.tyre_age + 1
+    if car.pending_stop:
+        # out-lap: the measured pit loss is relative to staying out on the old
+        # set, so the base lap is the old set one lap older
+        compound = car.pending_stop["old_compound"]
+        tyre_life = car.pending_stop["old_tyre_age"] + 1
+    pace = predict_lap_time(setup.pace_model, car.driver, compound, tyre_life, lap_number, gap_ahead)
+    if lap_number == 1:
+        start = setup.start_model
+        return pace + start.loss_s + start.grid_slot_s * grid_slot + rng.normal(0.0, start.noise_std)
+    return pace + noise
+
+
+def resolve_traffic(race, lap_times):
+    # Phase 6 hook: traffic, DRS and overtaking turn raw lap times into final
+    # ones here. Until then order simply follows time.
+    return lap_times
+
+
+def pace_drop(stint_times):
+    # as pit_data.add_pace_drop: rolling mean of the last clean laps minus its
+    # best value so far in the stint, using laps before the current one
+    if len(stint_times) < PACE_WINDOW_LAPS:
+        return np.nan
+    recent = np.convolve(stint_times, np.ones(PACE_WINDOW_LAPS) / PACE_WINDOW_LAPS, mode="valid")
+    return recent[-1] - recent.min()
+
+
+def flag_lap(race, car):
+    # A lapped car takes the flag a lap early, as in the dataset. The finish
+    # rule in simulate_race only ends a race one lap early, so a car more than
+    # one lap down is treated as one lap down here too.
+    return race.total_laps - min(car.laps_down, 1)
+
+
+def pit_features(setup, race, cars, history, pitted, used, stint_times):
+    lap = race.current_lap
+    starts = history[lap]
+    last, before_last = pitted.get(lap - 1, set()), pitted.get(lap - 2, set())
+    previous, earlier = history.get(lap - 1, {}), history.get(lap - 2, {})
+    circuit = setup.circuit
+    total_laps = np.array([flag_lap(race, car) for car in cars])
+
+    def rival_pitted(order, side, stops):
+        return np.array([order.get(car.driver, {}).get(side) in stops for car in cars])
+
+    return {
+        "compound": np.array([car.compound for car in cars], dtype=object),
+        "tyre_life": np.array([car.tyre_age for car in cars], dtype=float),
+        "target_laps": np.array([
+            target_laps(setup.pit_model["target_stint_laps"], circuit["pit_model_circuit"], car.compound)
+            for car in cars
+        ]),
+        "laps_remaining": total_laps - lap,
+        "total_laps": total_laps,
+        # Phase 7 hook: SC/VSC status and laps under it
+        "track_status": race.track_status.lower(),
+        "neutral_lap_count": 0,
+        "behind_pitted_lag1": rival_pitted(previous, "behind", last),
+        "ahead_pitted_lag1": rival_pitted(previous, "ahead", last),
+        "behind_pitted_lag2": rival_pitted(earlier, "behind", before_last),
+        "ahead_pitted_lag2": rival_pitted(earlier, "ahead", before_last),
+        "teammate_pitted_last_lap": np.array([
+            any(other.team == car.team and other.driver in last for other in race.cars if other is not car)
+            for car in cars
+        ]),
+        "gap_behind": np.array([starts[car.driver]["gap_behind"] for car in cars], dtype=float),
+        "pit_loss_s": circuit["pit_loss_s"],
+        "position": np.array([starts[car.driver]["position"] for car in cars]),
+        "dry_compounds_used": np.array([len(used[car.driver]) for car in cars]),
+        "stops_so_far": np.array([car.pit_stops for car in cars]),
+        "pace_drop_s": np.array([pace_drop(stint_times[car.driver]) for car in cars], dtype=float),
+    }
+
+
+def choose_stops(setup, race, history, pitted, used, stint_times, forced, rng):
+    # {driver: (new compound, new tyre age)} for cars pitting at the end of this lap
+    lap = race.current_lap
+    running = [car for car in race.cars if car.status == RUNNING]
+    stops = {}
+    for car in running:
+        if car.driver in forced and car.pit_in:
+            stint = forced[car.driver][car.pit_stops + 1]
+            stops[car.driver] = (stint.compound, stint.start_age)
+
+    deciding = [car for car in running if car.driver not in forced]
+    if not deciding or lap >= race.total_laps:
+        return stops
+    features = pit_features(setup, race, deciding, history, pitted, used, stint_times)
+    for car, pit in zip(deciding, np.atleast_1d(decide_pit(features, setup.pit_model, rng))):
+        if pit:
+            laps_remaining = flag_lap(race, car) - lap
+            compound = choose_compound(car.compound, laps_remaining, len(used[car.driver]), setup.pit_model, rng)
+            stops[car.driver] = (compound, 0)
+    return stops
+
+
+# ---------------------------------------------------------------- race
+
+def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario_id="sim"):
+    # forced_strategies: {driver: [Stint, ...]} run as given (pit laps and
+    # compounds); everyone else uses the pit decision model.
+    # retirements: {driver: lap} retires the car at the end of that lap.
+    forced = {d: as_stints(s) for d, s in (forced_strategies or {}).items()}
+    retirements = retirements or {}
+    start_compounds = {**setup.start_compounds, **{d: s[0].compound for d, s in forced.items()}}
+    start_tyre_age = {**setup.start_tyre_age, **{d: s[0].start_age for d, s in forced.items()}}
+    cars = create_cars(setup.grid, start_compounds, start_tyre_age)
+    for car in cars:
+        if car.driver in forced:
+            car.pit_laps = pit_laps(forced[car.driver])
+
+    circuit = setup.circuit
+    race = RaceState(circuit_name=circuit["circuit_name"], total_laps=circuit["total_laps"], cars=cars)
+    total = race.total_laps
+    grid_slot = {car.driver: car.position - 1 for car in cars}
+    noise = {car.driver: sample_lap_noise(setup.noise_model, car.driver, total, rng) for car in cars}
+    used = {car.driver: {car.compound} for car in cars}
+    # fuel-corrected clean lap times of the current stint, for the pace drop
+    stint_times = {car.driver: [] for car in cars}
+    history, pitted, snapshots = {}, {}, []
+
+    for lap_number in range(1, total + 1):
+        race.current_lap = lap_number
+        history[lap_number] = start_of_lap_order(race)
+        running = [car for car in race.cars if car.status == RUNNING]
+        lap_times = resolve_traffic(race, {
+            car.driver: raw_lap_time(
+                setup, car, lap_number, history[lap_number][car.driver]["gap_ahead"],
+                noise[car.driver][lap_number - 1], grid_slot[car.driver], rng,
+            )
+            for car in running
+        })
+
+        # the race ends when the leader takes the flag; a lapped car whose
+        # last crossing came after that has already finished, a lap down
+        finish_time = min(
+            (car.total_time + car.out_lap_loss + lap_times[car.driver] for car in running),
+            default=np.inf,
+        ) if lap_number == total else np.inf
+        for car in running:
+            if car.total_time >= finish_time:
+                car.status = FINISHED
+                car.pit_in = car.pit_out = False
+                continue
+            was_out_lap = car.pending_stop is not None
+            complete_lap(car, lap_times[car.driver])
+            if lap_number > 1 and not was_out_lap:
+                fuel = FUEL_EFFECT_RACE_S * (total - lap_number + 1) / total
+                stint_times[car.driver].append(lap_times[car.driver] - fuel)
+            if retirements.get(car.driver) == lap_number:
+                car.status = RETIRED
+            elif lap_number == total:
+                car.status = FINISHED
+        update_timing(race)
+        # log out-laps before this lap's stops, so a car pitting again at the
+        # end of its out-lap keeps both stops
+        record_rejoins(race)
+
+        stops = choose_stops(setup, race, history, pitted, used, stint_times, forced, rng)
+        by_driver = {car.driver: car for car in race.cars}
+        for driver, (compound, tyre_age) in stops.items():
+            in_lap_loss, out_lap_loss = split_pit_loss(circuit, sample_pit_loss(circuit, rng))
+            apply_pit_stop(by_driver[driver], compound, in_lap_loss, out_lap_loss, tyre_age)
+            used[driver].add(compound)
+            stint_times[driver] = []
+        pitted[lap_number] = set(stops)
+
+        update_timing(race)
+        snapshots.extend(timing_snapshot(race, scenario_id))
+
+    max_stint = setup.pit_model["constraints"]["max_stint_laps"]
+    strategies, invalid = {}, {}
+    for car in race.cars:
+        if car.status != FINISHED:
+            continue
+        strategy = strategy_from_pit_log(
+            car.driver, start_compounds[car.driver], car.lap, race.pit_log, start_tyre_age[car.driver]
+        )
+        strategies[car.driver] = strategy
+        problems = validate_strategy(strategy, car.lap, max_stint)
+        if problems:
+            invalid[car.driver] = problems
+
+    return SimulatedRace(
+        race=race,
+        snapshots=pd.DataFrame(snapshots, columns=SNAPSHOT_COLUMNS),
+        pit_log=pd.DataFrame(race.pit_log),
+        strategies=strategies,
+        invalid=invalid,
+    )
+
+
+# ---------------------------------------------------------------- validation
+
+def spearman(a, b):
+    return float(np.corrcoef(pd.Series(a).rank(), pd.Series(b).rank())[0, 1])
+
+
+def race_summary(race, official):
+    # official: driver -> official finishing position (classified cars)
+    classified = [car for car in race.cars if car.status == FINISHED]
+    finish = {car.driver: car.position for car in classified}
+    drivers = [d for d in finish if d in official]
+    p10 = classified[9] if len(classified) >= 10 else None
+    return {
+        "winner": classified[0].driver,
+        "winner_time": classified[0].total_time,
+        "p10_gap": p10.gap_to_leader if p10 and p10.laps_down == 0 else np.nan,
+        "spearman": spearman([finish[d] for d in drivers], [official[d] for d in drivers]),
+        "position_mae": float(np.mean([abs(finish[d] - official[d]) for d in drivers])),
+    }
+
+
+def lead_lap_times(race):
+    return {car.driver: car.total_time for car in race.cars if car.status == FINISHED and car.laps_down == 0}
+
+
+def stop_stats(stop_counts, first_stop_laps):
+    counts = pd.Series(stop_counts).clip(upper=3)
+    first = pd.Series(first_stop_laps, dtype=float)
+    return {
+        "1 stop %": 100 * counts.eq(1).mean(),
+        "2 stops %": 100 * counts.eq(2).mean(),
+        "3+ stops %": 100 * counts.eq(3).mean(),
+        "mean stops": float(pd.Series(stop_counts).mean()),
+        "first stop lap p25": first.quantile(0.25),
+        "first stop lap median": first.median(),
+        "first stop lap p75": first.quantile(0.75),
+    }
+
+
+def real_reference(laps, results, circuit, drivers):
+    # the real race through the same timing code (lap times, no penalties)
+    race, _ = replay_race(laps, results, circuit["circuit_name"], circuit["total_laps"])
+    official = results.set_index("Abbreviation")["Position"].astype(int)
+    summary = race_summary(race, {d: official[d] for d in drivers})
+    summary["times"] = lead_lap_times(race)
+    pit_in = laps[laps["IsPitInLap"].astype(bool) & laps["Driver"].isin(drivers)]
+    stops = pit_in.groupby("Driver")["LapNumber"]
+    return {
+        **summary,
+        **stop_stats(stops.size().reindex(drivers, fill_value=0).tolist(), stops.min().tolist()),
+        "invalid strategies %": 0.0,
+    }
+
+
+def run_validation(setup, official, n_races=VALIDATION_RACES, seed=SEED):
+    rows, stop_counts, first_stops, invalid, winners, times = [], [], [], 0, [], []
+    for run in range(n_races):
+        result = simulate_race(setup, np.random.default_rng(seed + run), scenario_id=f"sim_{run}")
+        rows.append(race_summary(result.race, official))
+        for strategy in result.strategies.values():
+            stop_counts.append(len(strategy) - 1)
+            if len(strategy) > 1:
+                first_stops.append(strategy[0].laps)
+        invalid += len(result.invalid)
+        winners.append(rows[-1]["winner"])
+        times.append(lead_lap_times(result.race))
+    table = pd.DataFrame(rows)
+    summary = {
+        "winner": pd.Series(winners).value_counts(normalize=True).mul(100).round(0).head(3).to_dict(),
+        "winner_time": table["winner_time"].median(),
+        "p10_gap": table["p10_gap"].median(),
+        "spearman": table["spearman"].mean(),
+        "position_mae": table["position_mae"].mean(),
+        **stop_stats(stop_counts, first_stops),
+        "invalid strategies %": 100 * invalid / len(stop_counts),
+        # median race time per driver over the races it finished on the lead lap
+        "times": pd.DataFrame(times).median().to_dict(),
+    }
+    spread = {
+        "winner_time": table["winner_time"].quantile([0.1, 0.9]).tolist(),
+        "p10_gap": table["p10_gap"].quantile([0.1, 0.9]).tolist(),
+    }
+    return summary, spread
+
+
+def strategy_text(strategy):
+    return " -> ".join(f"{s.compound[0]}{s.laps}" + (f"(+{s.start_age})" if s.start_age else "") for s in strategy)
+
+
+def print_race(result, official_position):
+    race = result.race
+    print(f"{race.circuit_name} - simulated race, final classification\n")
+    print(f"{'POS':>3}  {'DRV':<4} {'TEAM':<16} {'GAP':>10} {'STOPS':>5}  {'STRATEGY':<22} OFFICIAL")
+    for car in race.cars:
+        strategy = result.strategies.get(car.driver)
+        print(
+            f"P{car.position:<2}  {car.driver:<4} {car.team:<16} "
+            f"{format_gap(car.gap_to_leader, car.laps_down, car.status):>10} {car.pit_stops:>5}  "
+            f"{strategy_text(strategy) if strategy else '-':<22} P{official_position[car.driver]}"
+        )
+    print("\nPit log:")
+    columns = ["lap", "driver", "old_compound", "new_compound", "old_tyre_age", "pit_loss",
+               "position_before", "position_after", "rejoin_ahead", "gap_ahead", "rejoin_behind", "gap_behind"]
+    print(result.pit_log[columns].round(2).to_string(index=False))
+    print(f"\nInvalid strategies: {result.invalid or 'none'}")
+
+
+def main():
+    laps = pd.read_csv(PROCESSED_LAPS_PATH)
+    results = pd.read_csv(RESULTS_PATH)
+    setup = build_setup("monza", laps, results)
+    start = setup.start_model
+    print(
+        f"Start model (lap 1): +{start.loss_s:.2f} s, +{start.grid_slot_s:.3f} s per grid slot, "
+        f"noise std {start.noise_std:.2f} s"
+    )
+    print(f"Simulated drivers: {len(setup.grid)} (no pace data: "
+          f"{sorted(set(results['Abbreviation']) - set(setup.grid['Abbreviation']))})\n")
+
+    official_position = results.set_index("Abbreviation")["Position"].astype(int)
+    result = simulate_race(setup, np.random.default_rng(SEED), scenario_id=f"sim_seed_{SEED}")
+    print_race(result, official_position)
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    result.snapshots.to_csv(OUTPUTS_DIR / "simulated_race_snapshots.csv", index=False)
+    result.pit_log.to_csv(OUTPUTS_DIR / "simulated_pit_log.csv", index=False)
+
+    drivers = setup.grid["Abbreviation"].tolist()
+    official = {d: official_position[d] for d in drivers}
+    started = time.perf_counter()
+    simulated, spread = run_validation(setup, official)
+    elapsed = time.perf_counter() - started
+    real = real_reference(laps, results, setup.circuit, drivers)
+    # a driver's own race time is free of the "fastest of 19 draws" effect
+    # that pulls the simulated winner time down
+    both = [d for d in real["times"] if d in simulated["times"]]
+    bias = np.array([simulated["times"][d] - real["times"][d] for d in both])
+    front = [simulated["times"][d] - real["times"][d] for d in both if official[d] <= 6]
+    simulated["race time bias, lead-lap drivers"] = bias.mean()
+    simulated["race time bias, official top 6"] = float(np.mean(front))
+    simulated["race time MAE, lead-lap drivers"] = np.abs(bias).mean()
+    del simulated["times"], real["times"]
+
+    print(f"\nValidation: {VALIDATION_RACES} seeded races in {elapsed:.1f} s vs Monza 2024 (real lap times)\n")
+    table = pd.DataFrame({"simulated": simulated, "real": real})
+    print(table.to_string())
+    print(f"\nWinner time p10-p90: {spread['winner_time'][0]:.1f} - {spread['winner_time'][1]:.1f} s")
+    print(f"P10 gap p10-p90: {spread['p10_gap'][0]:.1f} - {spread['p10_gap'][1]:.1f} s")
+
+
+if __name__ == "__main__":
+    main()

@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from src.models import (
+    FINISHED,
     RETIRED,
     SNAPSHOT_COLUMNS,
     CarState,
@@ -96,6 +97,35 @@ def test_lapped_car_is_shown_one_lap_down():
     assert race.cars[1].gap_to_leader == pytest.approx(100.0)
     assert race.cars[1].laps_down == 1
     assert format_gap(100.0, 1) == "+1 LAP"
+
+
+def test_car_taking_the_flag_a_lap_early_is_one_lap_down():
+    # LEAD takes the flag after 3 laps (270 s); SLOW crosses its lap-2 line
+    # after that, 190 s behind LEAD on that line because of a slow last lap
+    # (a pit stop). That is two leader laps of time, but only one lap down.
+    leader = car_after_laps("LEAD", [90.0, 90.0, 90.0])
+    lapped = car_after_laps("SLOW", [95.0, 275.0])
+    leader.status = lapped.status = FINISHED
+    race = race_with(lapped, leader)
+
+    update_timing(race)
+
+    assert race.cars[1].gap_to_leader == pytest.approx(190.0)
+    assert race.cars[1].laps_down == 1
+
+
+def test_car_finishing_every_lap_is_on_the_lead_lap():
+    # a stop on the last lap leaves SLOW more than a leader lap behind, but
+    # it still completed every lap
+    leader = car_after_laps("LEAD", [90.0, 90.0, 90.0])
+    late_stop = car_after_laps("SLOW", [91.0, 91.0, 190.0])
+    leader.status = late_stop.status = FINISHED
+    race = race_with(late_stop, leader)
+
+    update_timing(race)
+
+    assert race.cars[1].gap_to_leader == pytest.approx(102.0)
+    assert race.cars[1].laps_down == 0
 
 
 def test_retired_car_is_last_and_has_no_gap():

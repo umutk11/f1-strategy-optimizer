@@ -205,8 +205,13 @@ def update_timing(race):
 
         car.gap_to_leader = time_behind(car, leader) if index > 0 else 0.0
         car.interval_to_ahead = time_behind(car, race.cars[index - 1]) if index > 0 else 0.0
-        # a car is a lap down when it is a full leader lap behind on the same line
-        car.laps_down = int(car.gap_to_leader // leader_lap_time)
+        if car.status == FINISHED:
+            # at the flag laps down is a lap count; the gap can exceed a
+            # leader lap after a late stop or slow last lap
+            car.laps_down = leader.lap - car.lap
+        else:
+            # a car is a lap down when it is a full leader lap behind on the same line
+            car.laps_down = int(car.gap_to_leader // leader_lap_time)
 
 
 def format_gap(gap, laps_down, status=RUNNING):
