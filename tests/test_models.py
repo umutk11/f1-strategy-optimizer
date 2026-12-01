@@ -11,6 +11,7 @@ from src.models import (
     complete_lap,
     create_cars,
     format_gap,
+    is_pit_in_lap,
     replay_race,
     timing_snapshot,
     update_timing,
@@ -144,3 +145,59 @@ def test_replay_race_writes_one_snapshot_per_lap():
     assert lap_one["driver"].tolist() == ["BBB", "AAA"]
     assert [car.driver for car in race.cars] == ["AAA", "BBB"]
     assert race.cars[1].gap_to_leader == pytest.approx(1.0)
+
+
+def test_pit_in_flag_is_set_only_on_planned_pit_in_laps():
+    car = CarState(driver="AAA", team="Team", compound="MEDIUM", pit_laps=[2, 4])
+    flags = []
+    for _ in range(5):
+        complete_lap(car, 90.0)
+        flags.append(car.pit_in)
+
+    assert flags == [False, True, False, True, False]
+    assert is_pit_in_lap(car, 2) and not is_pit_in_lap(car, 3)
+
+
+def test_car_without_planned_stops_never_gets_pit_in_flag():
+    car = CarState(driver="AAA", team="Team", compound="MEDIUM")
+    for _ in range(5):
+        complete_lap(car, 90.0)
+        assert car.pit_in is False
+
+
+def test_snapshot_shows_pit_in_column():
+    stopping = CarState(driver="AAA", team="Team", compound="MEDIUM", pit_laps=[1])
+    complete_lap(stopping, 90.0)
+    race = race_with(stopping, car_after_laps("BBB", [91.0]))
+    race.current_lap = 1
+    update_timing(race)
+
+    snapshot = pd.DataFrame(timing_snapshot(race, scenario_id=1))
+
+    assert SNAPSHOT_COLUMNS[-1] == "pit_in"
+    assert snapshot.set_index("driver")["pit_in"].to_dict() == {"AAA": True, "BBB": False}
+
+
+def test_replay_race_marks_real_pit_in_laps():
+    laps = pd.DataFrame({
+        "Driver": ["AAA", "AAA", "BBB", "BBB", "CCC"],
+        "LapNumber": [1, 2, 1, 2, 1],
+        "LapTimeSeconds": [90.0, 90.0, 89.0, 92.0, 95.0],
+        "Compound": ["MEDIUM"] * 5,
+        "TyreLife": [1, 2, 1, 2, 1],
+        "StintNumber": [1] * 5,
+        "IsSafetyCarLap": [False] * 5,
+        "IsPitInLap": [False, False, True, False, True],
+    })
+    results = pd.DataFrame({
+        "Abbreviation": ["AAA", "BBB", "CCC"],
+        "TeamName": ["T1", "T2", "T3"],
+        "GridPosition": [1.0, 2.0, 3.0],
+        "Status": ["Finished", "Finished", "Retired"],
+    })
+
+    _, snapshots = replay_race(laps, results, "Test", total_laps=2)
+
+    # CCC retires in the pits on lap 1; the flag must not carry over to lap 2
+    pit_in_rows = snapshots[snapshots["pit_in"]].sort_values("driver")
+    assert list(zip(pit_in_rows["driver"], pit_in_rows["lap"])) == [("BBB", 1), ("CCC", 1)]

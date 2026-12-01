@@ -27,6 +27,7 @@ SNAPSHOT_COLUMNS = [
     "tyre_age",
     "status",
     "safety_car",
+    "pit_in",
 ]
 
 
@@ -50,6 +51,10 @@ class CarState:
     laps_down: int = 0
     # total_time at the end of each completed lap, used to compare cars on the same line
     lap_end_times: list = field(default_factory=list)
+    # planned laps on which the car enters the pits
+    pit_laps: list = field(default_factory=list)
+    # True when the lap just completed is a pit-in lap
+    pit_in: bool = False
 
 
 @dataclass
@@ -81,6 +86,10 @@ def create_cars(results, start_compounds, start_tyre_age=None):
     return cars
 
 
+def is_pit_in_lap(car, lap):
+    return lap in car.pit_laps
+
+
 def complete_lap(car, lap_time):
     car.total_time += lap_time
     car.lap += 1
@@ -88,6 +97,7 @@ def complete_lap(car, lap_time):
     car.distance_completed = float(car.lap)
     car.tyre_age += 1
     car.lap_end_times.append(car.total_time)
+    car.pit_in = is_pit_in_lap(car, car.lap)
 
 
 def time_behind(car, other):
@@ -150,6 +160,7 @@ def timing_snapshot(race, scenario_id):
             "tyre_age": car.tyre_age,
             "status": car.status,
             "safety_car": race.safety_car,
+            "pit_in": car.pit_in,
         }
         for car in race.cars
     ]
@@ -160,6 +171,11 @@ def replay_race(laps, results, circuit_name, total_laps, scenario_id="replay"):
     first_laps = laps[laps["LapNumber"] == 1].set_index("Driver")
     cars = create_cars(results, first_laps["Compound"].to_dict())
     race = RaceState(circuit_name=circuit_name, total_laps=total_laps, cars=cars)
+    if "IsPitInLap" in laps.columns:
+        pit_in_laps = laps[laps["IsPitInLap"].astype(bool)]
+        for car in cars:
+            driver_laps = pit_in_laps.loc[pit_in_laps["Driver"] == car.driver, "LapNumber"]
+            car.pit_laps = driver_laps.astype(int).tolist()
 
     retired = set(results.loc[results["Status"] == "Retired", "Abbreviation"])
     last_lap = laps.groupby("Driver")["LapNumber"].max().to_dict()
@@ -175,6 +191,8 @@ def replay_race(laps, results, circuit_name, total_laps, scenario_id="replay"):
 
         for car in race.cars:
             if (car.driver, lap_number) not in laps_by_key.index:
+                # no lap completed (retired), so no pit-in on this lap
+                car.pit_in = False
                 continue
             lap = laps_by_key.loc[(car.driver, lap_number)]
             complete_lap(car, lap["LapTimeSeconds"])

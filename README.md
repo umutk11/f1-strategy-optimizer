@@ -200,7 +200,8 @@ Run: `python -m src.ml_pace_model`
 - Cars are ordered by `distance_completed` (laps), then by `total_time`; retired cars are placed last.
 - `gap_to_leader` and `interval_to_ahead` compare cars when they cross the same line, so they are never negative.
 - A car is shown as `+1 LAP` when it is at least one leader lap behind.
-- A timing snapshot is saved after every lap to `outputs/timing_snapshots.csv`.
+- A car's planned pit-in laps are stored in `CarState.pit_laps`; `pit_in` is set for the lap just completed when it is one of them (the replay takes them from `IsPitInLap`). Pit loss and tyre change are not applied yet.
+- A timing snapshot is saved after every lap to `outputs/timing_snapshots.csv` (with a `pit_in` column).
 
 Check: `python -m src.models` replays the real Monza 2024 lap times through the timing system. Gaps match the official result for every car except MAG and RIC, which differ by exactly their 10 s and 15 s time penalties (penalties are not in the lap data).
 
