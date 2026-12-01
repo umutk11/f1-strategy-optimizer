@@ -10,6 +10,7 @@ from src.pit_model import (
     measure_pit_losses,
     sample_pit_loss,
     sample_stationary_time,
+    split_pit_loss,
 )
 from tests.test_pace_model import CIRCUIT, synthetic_laps
 
@@ -101,3 +102,10 @@ def test_slow_stops_occur_at_configured_rate():
     slow = stationary > STATIONARY_MEDIAN_S + SLOW_STOP_EXTRA_S[0] / 2
 
     assert slow.mean() == pytest.approx(SLOW_STOP_PROB, abs=0.01)
+
+
+def test_split_pit_loss_puts_the_random_part_on_the_out_lap():
+    circuit = {"pit_loss_s": 25.0, "pit_loss_in_lap_s": 5.0}
+
+    assert split_pit_loss(circuit, 25.0) == pytest.approx((5.0, 20.0))
+    assert split_pit_loss(circuit, 33.0) == pytest.approx((5.0, 28.0))

@@ -72,6 +72,13 @@ def sample_pit_loss(circuit, rng):
     return circuit["pit_loss_s"] + sample_stationary_time(rng) - STATIONARY_MEDIAN_S
 
 
+def split_pit_loss(circuit, pit_loss):
+    # (in-lap, out-lap) seconds; the stationary time and its random deviation
+    # fall on the out-lap side
+    in_lap = circuit["pit_loss_in_lap_s"]
+    return in_lap, pit_loss - in_lap
+
+
 def main():
     circuit = load_circuit("monza")
     laps = add_gap_ahead(pd.read_csv(PROCESSED_LAPS_PATH))

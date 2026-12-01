@@ -28,6 +28,7 @@ SNAPSHOT_COLUMNS = [
     "status",
     "safety_car",
     "pit_in",
+    "pit_out",
 ]
 
 
@@ -55,6 +56,12 @@ class CarState:
     pit_laps: list = field(default_factory=list)
     # True when the lap just completed is a pit-in lap
     pit_in: bool = False
+    # True when the lap just completed is the out-lap after a stop
+    pit_out: bool = False
+    # pit loss still to be added to the next lap (the out-lap)
+    out_lap_loss: float = 0.0
+    # details of the stop in progress, written to RaceState.pit_log on rejoin
+    pending_stop: dict = None
 
 
 @dataclass
@@ -65,6 +72,8 @@ class RaceState:
     current_lap: int = 0
     track_status: str = "GREEN"
     safety_car: bool = False
+    # one entry per completed pit stop, see record_rejoins
+    pit_log: list = field(default_factory=list)
 
 
 def create_cars(results, start_compounds, start_tyre_age=None):
@@ -91,13 +100,78 @@ def is_pit_in_lap(car, lap):
 
 
 def complete_lap(car, lap_time):
-    car.total_time += lap_time
+    car.pit_out = car.out_lap_loss > 0
+    car.total_time += lap_time + car.out_lap_loss
+    car.out_lap_loss = 0.0
     car.lap += 1
     car.sector = 3
     car.distance_completed = float(car.lap)
     car.tyre_age += 1
     car.lap_end_times.append(car.total_time)
     car.pit_in = is_pit_in_lap(car, car.lap)
+
+
+def apply_pit_stop(car, new_compound, in_lap_loss, out_lap_loss, new_tyre_age=0):
+    # Called at the end of the in-lap, after complete_lap. The car is stationary
+    # while the clock runs, so only time is added, never distance. The in-lap
+    # share goes onto the lap just completed, the rest onto the out-lap.
+    car.total_time += in_lap_loss
+    car.lap_end_times[-1] = car.total_time
+    car.out_lap_loss = out_lap_loss
+    car.pit_in = True
+    if car.lap not in car.pit_laps:
+        car.pit_laps.append(car.lap)
+    car.pending_stop = {
+        "lap": car.lap,
+        "driver": car.driver,
+        "old_compound": car.compound,
+        "new_compound": new_compound,
+        "old_tyre_age": car.tyre_age,
+        "pit_loss": in_lap_loss + out_lap_loss,
+        "position_before": car.position,
+    }
+    car.compound = new_compound
+    # complete_lap adds 1, so the out-lap shows TyreLife 1 as in FastF1
+    car.tyre_age = new_tyre_age
+    car.pit_stops += 1
+
+
+def road_neighbours(race, car):
+    # Cars that crossed the line just before and just after `car` did, on any
+    # lap, so a lapped car can be the neighbour. A car whose next crossing is
+    # not simulated yet (one lapping `car`) cannot be the car behind.
+    ahead = behind = None
+    gap_ahead = gap_behind = float("inf")
+    for other in race.cars:
+        if other is car or other.status == RETIRED:
+            continue
+        before = [t for t in other.lap_end_times if t <= car.total_time]
+        after = [t for t in other.lap_end_times if t > car.total_time]
+        if before and car.total_time - before[-1] < gap_ahead:
+            ahead, gap_ahead = other.driver, car.total_time - before[-1]
+        if after and after[0] - car.total_time < gap_behind:
+            behind, gap_behind = other.driver, after[0] - car.total_time
+    return (
+        ahead, gap_ahead if ahead else float("nan"),
+        behind, gap_behind if behind else float("nan"),
+    )
+
+
+def record_rejoins(race):
+    # call after update_timing on every lap; logs cars that just did an out-lap
+    for car in race.cars:
+        if not car.pit_out or car.pending_stop is None:
+            continue
+        ahead, gap_ahead, behind, gap_behind = road_neighbours(race, car)
+        race.pit_log.append({
+            **car.pending_stop,
+            "position_after": car.position,
+            "rejoin_ahead": ahead,
+            "gap_ahead": round(gap_ahead, 3),
+            "rejoin_behind": behind,
+            "gap_behind": round(gap_behind, 3),
+        })
+        car.pending_stop = None
 
 
 def time_behind(car, other):
@@ -161,6 +235,7 @@ def timing_snapshot(race, scenario_id):
             "status": car.status,
             "safety_car": race.safety_car,
             "pit_in": car.pit_in,
+            "pit_out": car.pit_out,
         }
         for car in race.cars
     ]
@@ -192,13 +267,15 @@ def replay_race(laps, results, circuit_name, total_laps, scenario_id="replay"):
         for car in race.cars:
             if (car.driver, lap_number) not in laps_by_key.index:
                 # no lap completed (retired), so no pit-in on this lap
-                car.pit_in = False
+                car.pit_in = car.pit_out = False
                 continue
             lap = laps_by_key.loc[(car.driver, lap_number)]
             complete_lap(car, lap["LapTimeSeconds"])
             car.compound = lap["Compound"]
             car.tyre_age = int(lap["TyreLife"])
             car.pit_stops = int(lap["StintNumber"]) - 1
+            # real lap times already contain the pit loss; only flag the out-lap
+            car.pit_out = bool(lap.get("IsPitOutLap", False))
             if car.driver in retired and lap_number == last_lap[car.driver]:
                 car.status = RETIRED
 

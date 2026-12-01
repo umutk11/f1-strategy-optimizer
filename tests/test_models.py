@@ -8,10 +8,12 @@ from src.models import (
     SNAPSHOT_COLUMNS,
     CarState,
     RaceState,
+    apply_pit_stop,
     complete_lap,
     create_cars,
     format_gap,
     is_pit_in_lap,
+    record_rejoins,
     replay_race,
     timing_snapshot,
     update_timing,
@@ -174,7 +176,7 @@ def test_snapshot_shows_pit_in_column():
 
     snapshot = pd.DataFrame(timing_snapshot(race, scenario_id=1))
 
-    assert SNAPSHOT_COLUMNS[-1] == "pit_in"
+    assert "pit_in" in SNAPSHOT_COLUMNS
     assert snapshot.set_index("driver")["pit_in"].to_dict() == {"AAA": True, "BBB": False}
 
 
@@ -201,3 +203,108 @@ def test_replay_race_marks_real_pit_in_laps():
     # CCC retires in the pits on lap 1; the flag must not carry over to lap 2
     pit_in_rows = snapshots[snapshots["pit_in"]].sort_values("driver")
     assert list(zip(pit_in_rows["driver"], pit_in_rows["lap"])) == [("BBB", 1), ("CCC", 1)]
+
+
+def run_laps(race, lap_times, laps, stop=None):
+    # lap_times: driver -> constant lap time; stop: (driver, lap, in_loss, out_loss)
+    for _ in range(laps):
+        race.current_lap += 1
+        for car in race.cars:
+            complete_lap(car, lap_times[car.driver])
+            if stop and (car.driver, car.lap) == stop[:2]:
+                apply_pit_stop(car, "HARD", stop[2], stop[3])
+        update_timing(race)
+        record_rejoins(race)
+
+
+def three_car_race():
+    return race_with(
+        CarState(driver="PIT", team="T", compound="MEDIUM"),
+        CarState(driver="NEAR", team="T", compound="MEDIUM"),
+        CarState(driver="FAR", team="T", compound="MEDIUM"),
+    )
+
+
+LAP_TIMES = {"PIT": 90.0, "NEAR": 90.4, "FAR": 93.0}
+
+
+def test_pit_stop_adds_time_to_in_and_out_lap_without_extra_distance():
+    car = car_after_laps("AAA", [90.0, 90.0])
+
+    apply_pit_stop(car, "HARD", in_lap_loss=5.0, out_lap_loss=20.0)
+
+    assert car.distance_completed == 2.0
+    assert car.total_time == pytest.approx(185.0)
+    assert car.lap_end_times == pytest.approx([90.0, 185.0])
+    assert car.pit_in and not car.pit_out
+
+    complete_lap(car, 90.0)
+
+    assert car.distance_completed == 3.0
+    assert car.lap_end_times[-1] - car.lap_end_times[-2] == pytest.approx(110.0)
+    assert car.pit_out
+    complete_lap(car, 90.0)
+    assert not car.pit_out
+    assert car.total_time == pytest.approx(385.0)
+
+
+def test_pit_stop_fits_new_tyres_and_counts_the_stop():
+    car = car_after_laps("AAA", [90.0] * 15)
+
+    apply_pit_stop(car, "HARD", 5.0, 20.0)
+
+    assert car.compound == "HARD"
+    assert car.pit_stops == 1
+    assert car.tyre_age == 0
+    complete_lap(car, 90.0)
+    # FastF1 convention: TyreLife is 1 on the out-lap of a new set
+    assert car.tyre_age == 1
+
+
+def test_pitting_car_drops_behind_close_car_but_stays_ahead_of_far_car():
+    race = three_car_race()
+
+    run_laps(race, LAP_TIMES, 9)
+    assert [car.driver for car in race.cars] == ["PIT", "NEAR", "FAR"]
+
+    run_laps(race, LAP_TIMES, 1, stop=("PIT", 10, 5.0, 20.0))
+    # in-lap: PIT 905.0 vs NEAR 904.0
+    assert [car.driver for car in race.cars] == ["NEAR", "PIT", "FAR"]
+    assert race.cars[1].interval_to_ahead == pytest.approx(1.0)
+
+    run_laps(race, LAP_TIMES, 1, stop=("PIT", 10, 5.0, 20.0))
+    assert [car.driver for car in race.cars] == ["NEAR", "PIT", "FAR"]
+    assert race.cars[1].interval_to_ahead == pytest.approx(20.6)
+    assert race.cars[2].interval_to_ahead == pytest.approx(8.0)
+
+
+def test_rejoin_log_names_the_cars_around_the_pitting_car():
+    race = three_car_race()
+
+    run_laps(race, LAP_TIMES, 11, stop=("PIT", 10, 5.0, 20.0))
+
+    assert len(race.pit_log) == 1
+    entry = race.pit_log[0]
+    assert entry["lap"] == 10 and entry["driver"] == "PIT"
+    assert (entry["old_compound"], entry["new_compound"]) == ("MEDIUM", "HARD")
+    assert entry["pit_loss"] == pytest.approx(25.0)
+    assert (entry["position_before"], entry["position_after"]) == (1, 2)
+    assert (entry["rejoin_ahead"], entry["rejoin_behind"]) == ("NEAR", "FAR")
+    assert entry["gap_ahead"] == pytest.approx(20.6)
+    assert entry["gap_behind"] == pytest.approx(8.0)
+    assert race.cars[1].pending_stop is None
+
+
+def test_rejoin_log_can_name_a_lapped_car():
+    race = race_with(
+        CarState(driver="LEAD", team="T", compound="MEDIUM"),
+        CarState(driver="PIT", team="T", compound="MEDIUM"),
+        CarState(driver="BACK", team="T", compound="MEDIUM"),
+    )
+
+    run_laps(race, {"LEAD": 85.0, "PIT": 90.0, "BACK": 120.0}, 5, stop=("PIT", 4, 5.0, 20.0))
+
+    # PIT ends its out-lap at 475 s, between LEAD (lap 5 at 425 s) and lapped BACK (lap 4 at 480 s)
+    entry = race.pit_log[0]
+    assert (entry["rejoin_ahead"], entry["gap_ahead"]) == ("LEAD", pytest.approx(50.0))
+    assert (entry["rejoin_behind"], entry["gap_behind"]) == ("BACK", pytest.approx(5.0))

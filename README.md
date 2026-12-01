@@ -200,8 +200,12 @@ Run: `python -m src.ml_pace_model`
 - Cars are ordered by `distance_completed` (laps), then by `total_time`; retired cars are placed last.
 - `gap_to_leader` and `interval_to_ahead` compare cars when they cross the same line, so they are never negative.
 - A car is shown as `+1 LAP` when it is at least one leader lap behind.
-- A car's planned pit-in laps are stored in `CarState.pit_laps`; `pit_in` is set for the lap just completed when it is one of them (the replay takes them from `IsPitInLap`). Pit loss and tyre change are not applied yet.
-- A timing snapshot is saved after every lap to `outputs/timing_snapshots.csv` (with a `pit_in` column).
+- A car's planned pit-in laps are stored in `CarState.pit_laps`; `pit_in` is set for the lap just completed when it is one of them (the replay takes them from `IsPitInLap`).
+- **Pit stop:** `apply_pit_stop(car, new_compound, in_lap_loss, out_lap_loss)` is called at the end of the in-lap, after `complete_lap`. The car stands still while the clock runs, so only time is added, never distance. `in_lap_loss` goes onto the in-lap, and `out_lap_loss` is added by `complete_lap` to the next lap, which is flagged `pit_out`. The new compound is fitted, `tyre_age` is reset to 0 (so the out-lap shows 1, like FastF1 `TyreLife`), and `pit_stops` goes up by one.
+- **In/out split:** `split_pit_loss(circuit, loss)` in `src/pit_model.py` puts `pit_loss_in_lap_s` (5.0 s at Monza, in `config/circuits.json`) on the in-lap and the rest (20.0 s for a typical stop) on the out-lap. The split comes from the model-free Monza 2024 check below (+5.0 s in-lap, +20.2 s out-lap; the pit lane is mostly after the line). The random stationary time from `sample_pit_loss` therefore lands on the out-lap.
+- **Rejoin:** `update_timing` re-sorts the field after each lap, so the stopping car drops behind cars that were closer than the loss. `record_rejoins(race)`, called after `update_timing`, adds one entry per stop to `RaceState.pit_log` at the end of the out-lap: lap, driver, old/new compound, loss, position before/after, and the cars just ahead and behind on the road (`rejoin_ahead`, `rejoin_behind`, `gap_ahead`, `gap_behind`). These come from the other cars' line-crossing times on any lap, so a lapped car can be the neighbour.
+- The replay feeds real lap times, which already contain the pit loss, so it never calls `apply_pit_stop`; it only sets `pit_out` from `IsPitOutLap`.
+- A timing snapshot is saved after every lap to `outputs/timing_snapshots.csv` (with `pit_in` and `pit_out` columns).
 
 Check: `python -m src.models` replays the real Monza 2024 lap times through the timing system. Gaps match the official result for every car except MAG and RIC, which differ by exactly their 10 s and 15 s time penalties (penalties are not in the lap data).
 

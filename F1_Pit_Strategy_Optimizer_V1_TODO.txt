@@ -193,13 +193,13 @@ FAZ 5 — PIT-STOP VE LASTİK STINT SİMÜLASYONU
 [x] Pist için normal pit-loss sabiti belirle.
 [x] Stationary pit-stop süresi için küçük rastgelelik ekle.
 [x] Pit-in turunu işaretle.
-[] Pit-stop sırasında aracın ilerlemesini durdur.
-[] Pit-loss değerini total_time değerine ekle.
-[] Yeni compound ata.
-[] tyre_age değerini sıfırla.
-[] pit_stops sayısını artır.
-[] Araç piste döndüğünde yeniden sıralama yap.
-[] Pit sonrası hangi araçların arasına döndüğünü logla.
+[x] Pit-stop sırasında aracın ilerlemesini durdur.
+[x] Pit-loss değerini total_time değerine ekle.
+[x] Yeni compound ata.
+[x] tyre_age değerini sıfırla.
+[x] pit_stops sayısını artır.
+[x] Araç piste döndüğünde yeniden sıralama yap.
+[x] Pit sonrası hangi araçların arasına döndüğünü logla.
 [] Soft/Medium/Hard için izin verilen maksimum stint uzunluklarını tanımla.
 [] Pit stratejisi geçerlilik kontrolü yaz.
 
