@@ -236,6 +236,58 @@ slow-stop delay = Uniform(5, 15) s with probability 10%, else 0
 
 Run: `python -m src.pit_model`
 
+**Is 25 s too high?** TUM reports 20.6 s at Monza (2018–19) [`docs/pit_strategy_research.md`]. `measure_pit_losses` does not double count: it only compares lap times, and the pit-lane time is printed but never added. A model-free check (in-lap + out-lap minus the driver's own laps around the stop) gives a median of 25.9 s, and the loss splits into +5.0 s on the in-lap and +20.2 s on the out-lap. The two numbers mean different things. TUM timed the drive through the pit lane from cockpit videos, and their pit-stop variability is a separate term added on top. Our value is the full race-time cost, including the stationary time (~2.5 s), the slow in-lap and the cold-tyre out-lap. That it equals the pit-lane time (24.8 s) is a coincidence: the track distance that the pit lane bypasses roughly cancels the extra in-lap and out-lap time. The value is unchanged.
+
+## Pit Decision Model
+
+`src/pit_decision.py` decides **when** a car pits and **which tyre** it fits. Following the TUM "virtual strategy engineer", there are two stages: a per-lap logistic regression for P(pit at the end of this lap | state), then a compound table. It is trained on the 44,460 dry model laps (1,237 stops, 41 races, 2023–2024) from `docs/pit_stop_analysis.md`, and the fitted model is in `config/pit_decision_model.json` (coefficients, term definitions, targets, compound table).
+
+**Tyre life is relative to a target.** `target_laps` is the median tyre life at green-flag stops for each compound and circuit, pulled toward the all-circuit median (S 14, M 18, H 22.5) with a weight of 10 stops. For Monza this gives M 16.9 and H 22.8. Using `life = tyre_life / target_laps` makes the model transfer across circuits.
+
+**What drives a stop** (Monza Medium, 30 laps to go, P5, first stint; per-lap probability):
+
+| Tyre life | Green | SC lap 1 | VSC lap 1 | Car behind pitted last lap | Car ahead pitted | Pace drop > 1 s |
+|---|---|---|---|---|---|---|
+| 8 laps (life 0.5) | 1.0% | 16% | 6% | 2.8% | 1.4% | 2.7% |
+| 12 laps (0.7) | 2.3% | 41% | 15% | 6.5% | 3.4% | 6.3% |
+| 17+ laps (≥ 1.0) | 6.5% | 78–89% | 35–38% | 17% | 9% | 16% |
+
+- **Tyre life** sets the base hazard. It is a piecewise-linear curve in `life` that rises steeply up to the target and is flat after it.
+- **Safety Car** is the strongest trigger: the first two SC laps give odds ×8 plus ×6 per unit of `life`, so old tyres almost always come in. Later SC laps give ×3.9. A VSC gives ×5.9.
+- **Rivals:** if the car behind pitted last lap, the odds rise ×2.9 (covering the undercut). If the car ahead pitted, ×1.5. A rival stop two laps ago gives ×1.4, and a teammate stop last lap gives ×3.2. These mix reactions with shared timing, so they are upper bounds.
+- **End of race:** with 12 or fewer laps left the odds fall ×0.09. In the last 10% of laps, a green-flag top-10 car with a gap behind larger than the pit loss gets ×9.9 (the "free stop" for Softs and the fastest lap).
+- **Pace drop** (fuel-corrected): ×1.6 for 0.5–1 s and ×2.9 for more than 1 s. Each stop already made gives ×0.7. Soft gives ×1.5 and Hard ×0.56 against Medium at the same `life`.
+- **Hard constraints** apply on top of the probability. There is never a stop on lap 1 or on the final lap. A stop is forced when the two-compound rule (or an optional event `min_stops`) would otherwise be broken, that is, when stops still needed ≥ laps remaining. A stop is also forced at an optional event `max_stint_laps` (both are `None` at Monza).
+- **Compound choice** (`choose_compound`): the table counts which compound teams fitted, by current compound and laps remaining (0–10, 11–20, 21–35, 36+), and the choice is sampled from those counts. If only one dry compound has been used, the current compound is excluded. Softs dominate late stops, and Medium → Hard dominates early ones.
+- `decide_pit(state, model, rng)` and `pit_probability(state, model)` take one car (dict) or many (DataFrame / arrays) and use a seeded `numpy.random.Generator`.
+
+**Feature selection (grouped 5-fold CV by race; no race is split between train and test).** Every group in the table above raises the CV log-loss when it is dropped. The largest increases (×1000) come from SC +3.2, race end +2.9, tyre life +2.4, pace drop +2.3, compound +1.6, rivals +1.5 and VSC +1.1. Some terms were tried and dropped because they made CV no better or worse: "one compound used × race fraction" (the hard rule covers it), a top-3 position flag, a Hard-first-stint flag, gap-filtered rival stops, rival × tyre-life interactions and an extra life knot at 1.5. The two-stage end-of-race term (`laps_remaining ≤ 12` plus "current tyres can reach the flag") beat the variants tried with 3, 5, 8, 10 and 15 laps and with relative versions.
+
+| Model (CV) | Log-loss | Brier |
+|---|---|---|
+| Constant rate | 0.1271 | 0.02705 |
+| Tyre life + compound only | 0.1162 | 0.02651 |
+| **Full model** | **0.0993** | **0.02432** |
+
+Calibration by decile of predicted risk (CV): 0.1/0.1, 0.9/1.2, 2.9/3.1, 5.9/6.0 and 16.6/14.4% (predicted/observed). The top decile is slightly over-predicted.
+
+**Simulation check.** For each held-out race (dry, no red flag, 37 races, all classified drivers), the model re-runs every driver 100 times from the real starting tyre. It uses the real SC/VSC laps, gaps, position, rival and teammate stops. The simulation picks the stops and compounds itself, and the pace drop is drawn from its observed spread at the simulated tyre life.
+
+| | Simulated | Real |
+|---|---|---|
+| 1 / 2 / 3+ stops | 41 / 49 / 9% | 41 / 49 / 9% |
+| First stop, race fraction p25 / median / p75 | 0.21 / 0.29 / 0.38 | 0.19 / 0.28 / 0.39 |
+| Stops under SC / VSC | 10.3 / 4.6% | 10.4 / 3.9% |
+| Median tyre life at stop S / M / H | 14 / 18 / 22 | 14 / 17.5 / 22 |
+| Monza 2023: 1 / 2 stops, mean stops | 68 / 30%, 1.33 | 67 / 33%, 1.33 |
+| Monza 2024: 1 / 2 stops, mean stops | 65 / 34%, 1.36 | 47 / 47%, 1.58 |
+
+Monza 2024 had more two-stoppers than the model expects, because Medium graining cut the Medium stint to 15 laps against a target of 20 learned from 2023. The simulation also fits Softs at Monza, which teams did not use. That is because the compound table is pooled over all circuits.
+
+**SC pit loss.** Measured against the field's own lap times on the same two laps, an SC stop costs a median 0.64× the green loss (IQR 0.45–0.91, n = 119, no Monza SC in 2023–24), and a VSC stop 0.79×. TUM gives 0.49× for Monza. The decision model learns the SC effect from the stop rates directly and does not need a pit-loss factor, so none was added to `circuits.json`. The Safety Car phase should use about 0.5–0.65 × `pit_loss_s`.
+
+Run: `python -m src.pit_decision` (fits, saves the JSON, prints CV, calibration, ablation and the simulation check; about 75 s)
+
 ## Tech Stack
 
 - Python 3.11+
