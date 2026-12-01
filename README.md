@@ -292,6 +292,31 @@ Monza 2024 had more two-stoppers than the model expects, because Medium graining
 
 Run: `python -m src.pit_decision` (fits, saves the JSON, prints CV, calibration, ablation and the simulation check; about 75 s)
 
+## Stint Limits and Strategy Validity
+
+**Maximum stint length** is the 97.5th percentile of the set's age (`tyre_life`) at the end of completed stints. It comes from 1,853 dry stints in 40 dry races (OpenF1 2023–2024). A completed stint ends with a strategy stop or at the flag. Stints that end in a retirement, a red flag, a same-set stop or a lap 1–2 damage stop are left out. So are stints that start on a red-flag or lap 1–2 change, because those sets are stretched to the flag (Monaco 2024 ran 77 laps on one set). Each circuit's value is pulled toward the global one with a weight of 10 stints, as for `target_laps`.
+
+| Compound | Global (median / p95 / **p97.5**) | Monza stints (max, raw p97.5) | **Monza limit** |
+|---|---|---|---|
+| Soft | 15 / 26 / **28** | 1 (2 laps) | **26** |
+| Medium | 18 / 33 / **35** | 44 (28, 24) | **26** |
+| Hard | 26 / 43 / **48** | 47 (43, 39) | **41** |
+
+- **Why p97.5:** the limit should reject only strategies that are not realistic. It should not reject the longer stints teams really run. At p95, 1 real stint in 20 would be invalid. At p97.5 it is 1 in 40 (40 stints above the global limit, 15 of them with 3+ SC/VSC laps), and these are SC-stretched or low-wear races. The soft tail has 272 stints, which is enough to estimate this quantile.
+- Monza has no soft stints except one 2-lap stint, so its soft limit is mostly the global value.
+- The values are stored in `config/pit_decision_model.json` under `max_stint_laps` (global plus one entry per circuit). `python -m src.strategy` recomputes them from the data (deterministic), and `python -m src.pit_decision` writes the same table.
+- **In the simulation:** `with_max_stint_limits(model, "Monza")` sets the circuit's per-compound limits as `constraints.max_stint_laps`. `forced_and_blocked` then forces a stop when `tyre_life` reaches the limit for the current compound. A scalar event mandate still works and wins if it is stricter.
+
+**Strategy validity** (`src/strategy.py`). A strategy is a list of stints `(compound, laps, start_age=0)`. `validate_strategy(strategy, total_laps, max_stint_laps=None, require_two_compounds=True)` returns readable violations, and an empty list means the strategy is valid. `is_valid_strategy` returns a bool. The rules:
+
+- at least one stint, and only known compounds (Soft, Medium, Hard, Intermediate, Wet);
+- each stint is at least 1 lap, and the stints add up to the race distance, so there is no stop after the final lap;
+- the first stop is not at the end of lap 1;
+- `start_age + laps` is no more than the compound's maximum;
+- a dry race uses at least two different dry compounds (FIA Art. 30.5). Using an Intermediate or Wet waives this automatically, and `require_two_compounds=False` waives it for a declared wet race.
+
+`pit_laps(strategy)` gives the in-laps for `CarState.pit_laps`. `strategy_from_pit_log(driver, start_compound, laps_completed, race.pit_log, start_tyre_age)` rebuilds a simulated car's stints so they can be checked.
+
 ## Tech Stack
 
 - Python 3.11+

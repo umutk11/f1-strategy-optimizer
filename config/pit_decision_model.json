@@ -266,5 +266,135 @@
     "max_stint_laps": null,
     "min_stops": null,
     "source": "max_stint_laps / min_stops are event mandates; none at Monza 2023-2024"
+  },
+  "max_stint_laps": {
+    "quantile": 0.975,
+    "prior_stints": 10,
+    "global": {
+      "SOFT": 28,
+      "MEDIUM": 35,
+      "HARD": 48
+    },
+    "circuits": {
+      "Austin": {
+        "HARD": 42,
+        "MEDIUM": 32,
+        "SOFT": 23
+      },
+      "Baku": {
+        "HARD": 50,
+        "MEDIUM": 22,
+        "SOFT": 18
+      },
+      "Catalunya": {
+        "HARD": 41,
+        "MEDIUM": 33,
+        "SOFT": 27
+      },
+      "Hungaroring": {
+        "HARD": 42,
+        "MEDIUM": 32,
+        "SOFT": 23
+      },
+      "Imola": {
+        "HARD": 51,
+        "MEDIUM": 37,
+        "SOFT": 23
+      },
+      "Interlagos": {
+        "MEDIUM": 33,
+        "SOFT": 29
+      },
+      "Jeddah": {
+        "HARD": 45,
+        "MEDIUM": 37,
+        "SOFT": 24
+      },
+      "Las Vegas": {
+        "HARD": 36,
+        "MEDIUM": 27,
+        "SOFT": 22
+      },
+      "Lusail": {
+        "HARD": 28,
+        "MEDIUM": 35,
+        "SOFT": 24
+      },
+      "Melbourne": {
+        "HARD": 36,
+        "MEDIUM": 28,
+        "SOFT": 23
+      },
+      "Mexico City": {
+        "HARD": 49,
+        "MEDIUM": 34,
+        "SOFT": 23
+      },
+      "Miami": {
+        "HARD": 50,
+        "MEDIUM": 34,
+        "SOFT": 28
+      },
+      "Monte Carlo": {
+        "HARD": 51,
+        "MEDIUM": 34,
+        "SOFT": 28
+      },
+      "Montreal": {
+        "HARD": 58,
+        "MEDIUM": 37,
+        "SOFT": 25
+      },
+      "Monza": {
+        "HARD": 41,
+        "MEDIUM": 26,
+        "SOFT": 26
+      },
+      "Sakhir": {
+        "HARD": 31,
+        "MEDIUM": 33,
+        "SOFT": 22
+      },
+      "Shanghai": {
+        "HARD": 40,
+        "MEDIUM": 28,
+        "SOFT": 25
+      },
+      "Silverstone": {
+        "HARD": 40,
+        "MEDIUM": 34,
+        "SOFT": 29
+      },
+      "Singapore": {
+        "HARD": 46,
+        "MEDIUM": 38,
+        "SOFT": 29
+      },
+      "Spa-Francorchamps": {
+        "HARD": 36,
+        "MEDIUM": 24,
+        "SOFT": 26
+      },
+      "Spielberg": {
+        "HARD": 36,
+        "MEDIUM": 31,
+        "SOFT": 24
+      },
+      "Suzuka": {
+        "HARD": 33,
+        "MEDIUM": 26,
+        "SOFT": 23
+      },
+      "Yas Marina Circuit": {
+        "HARD": 45,
+        "MEDIUM": 29,
+        "SOFT": 27
+      },
+      "Zandvoort": {
+        "HARD": 51,
+        "MEDIUM": 33,
+        "SOFT": 26
+      }
+    }
   }
 }

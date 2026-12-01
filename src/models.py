@@ -127,6 +127,7 @@ def apply_pit_stop(car, new_compound, in_lap_loss, out_lap_loss, new_tyre_age=0)
         "old_compound": car.compound,
         "new_compound": new_compound,
         "old_tyre_age": car.tyre_age,
+        "new_tyre_age": new_tyre_age,
         "pit_loss": in_lap_loss + out_lap_loss,
         "position_before": car.position,
     }

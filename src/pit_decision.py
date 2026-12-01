@@ -32,6 +32,10 @@ LAPS_REMAINING_LABELS = ["0-10", "11-20", "21-35", "36+"]
 LIFE_BUCKETS = [0, 0.5, 0.75, 1.0, 1.25, np.inf]
 PACE_DROP_LEVELS = {"<0.5": 0.0, "0.5-1": 0.75, "1+": 1.5}
 SIM_DRAWS = 100
+# Allowed stint length = this quantile of set age at the end of completed
+# stints, so about 1 real stint in 40 is longer (SC-stretched, low-wear races).
+MAX_STINT_QUANTILE = 0.975
+MAX_STINT_PRIOR_STINTS = 10
 SEED = 0
 
 
@@ -157,6 +161,65 @@ def add_target_laps(laps, targets):
     return laps
 
 
+def completed_stints(laps):
+    # One row per dry-race stint on a dry compound that ended with a strategy
+    # stop or at the flag. Left out: stints ended by a retirement, red flag,
+    # same-set stop or lap 1-2 damage stop, and stints begun on a red-flag or
+    # lap 1-2 change: those sets are stretched to the flag (Monaco 2024 ran
+    # 77 laps on one set after a lap-1 red flag the data marks as an early stop).
+    keys = RACE_KEYS + ["driver"]
+    laps = laps.sort_values(keys + ["lap_number"])
+    reset = (laps["red_flag_stop"] | laps["early_stop"]).groupby([laps[k] for k in keys]).shift(fill_value=False)
+    laps = laps.assign(neutral=laps["track_status"].isin(["sc", "vsc"]), after_reset=reset.astype(bool))
+    laps = laps[laps["stint_number"].notna()]
+    by_stint = laps.groupby(keys + ["stint_number"])
+    stints = by_stint.tail(1).assign(
+        laps=by_stint["lap_number"].transform("size"), neutral_laps=by_stint["neutral"].transform("sum"),
+        after_reset=by_stint["after_reset"].transform("first"),
+    )
+    driver_last = laps.groupby(keys)["lap_number"].transform("max").loc[stints.index]
+    at_flag = stints["lap_number"].eq(driver_last) & ~stints["dnf"] & ~stints["pit_in_raw"]
+    keep = (
+        ((stints["pitted_this_lap"] & ~stints["early_stop"]) | at_flag)
+        & ~stints["after_reset"] & ~stints["wet_race"] & stints["compound"].isin(DRY_COMPOUNDS)
+    )
+    columns = RACE_KEYS + ["circuit", "driver", "stint_number", "compound", "laps", "tyre_life", "neutral_laps"]
+    return stints.loc[keep, columns].reset_index(drop=True)
+
+
+def fit_max_stint_laps(stints, quantile=MAX_STINT_QUANTILE, prior_stints=MAX_STINT_PRIOR_STINTS):
+    # high quantile of the set's age at the end of a completed stint, per
+    # circuit shrunk toward the all-circuit quantile like the targets above
+    overall = stints.groupby("compound")["tyre_life"].quantile(quantile)
+    per_circuit = stints.groupby(["circuit", "compound"])["tyre_life"].agg(
+        value=lambda life: life.quantile(quantile), size="size")
+    circuits = {}
+    for (circuit, compound), row in per_circuit.iterrows():
+        prior = overall[compound]
+        shrunk = (row["size"] * row["value"] + prior_stints * prior) / (row["size"] + prior_stints)
+        circuits.setdefault(circuit, {})[compound] = int(round(shrunk))
+    return {
+        "quantile": quantile,
+        "prior_stints": prior_stints,
+        "global": {c: int(round(overall[c])) for c in DRY_COMPOUNDS if c in overall},
+        "circuits": circuits,
+    }
+
+
+def circuit_max_stint_laps(table, circuit):
+    return {c: table["circuits"].get(circuit, {}).get(c, laps) for c, laps in table["global"].items()}
+
+
+def with_max_stint_limits(model, circuit):
+    # the model for one race, with the circuit's per-compound maxima as the
+    # forced-stop limit (a stricter scalar event mandate still wins)
+    limits = circuit_max_stint_laps(model["max_stint_laps"], circuit)
+    mandate = model["constraints"].get("max_stint_laps")
+    if isinstance(mandate, (int, float)):
+        limits = {c: min(laps, mandate) for c, laps in limits.items()}
+    return {**model, "constraints": {**model["constraints"], "max_stint_laps": limits}}
+
+
 def laps_remaining_bucket(laps_remaining):
     return str(pd.cut([laps_remaining], LAPS_REMAINING_BINS, labels=LAPS_REMAINING_LABELS)[0])
 
@@ -241,6 +304,9 @@ def forced_and_blocked(features, model):
     # each remaining lap before the last is one chance to stop
     forced = stops_still_needed(features, model) >= laps_remaining
     max_stint = model["constraints"].get("max_stint_laps")
+    if isinstance(max_stint, dict):
+        compound = np.asarray(features["compound"])
+        max_stint = np.reshape([max_stint.get(c, np.inf) for c in compound.ravel()], compound.shape)
     if max_stint is not None:
         forced |= np.asarray(features["tyre_life"]) >= max_stint
     return forced & ~blocked, blocked
@@ -466,6 +532,7 @@ def main():
 
     model = fit_pit_model(laps)
     model["constraints"]["source"] = "max_stint_laps / min_stops are event mandates; none at Monza 2023-2024"
+    model["max_stint_laps"] = fit_max_stint_laps(completed_stints(all_laps))
     save_model(model)
     show("Coefficients (log-odds; odds ratio = exp)", pd.DataFrame({
         "coefficient": model["coefficients"],

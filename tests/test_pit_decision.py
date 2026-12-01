@@ -5,11 +5,14 @@ import pytest
 from src.pit_decision import (
     FEATURES,
     choose_compound,
+    circuit_max_stint_laps,
     decide_pit,
     fit_pit_model,
+    forced_and_blocked,
     load_model,
     pit_probability,
     save_model,
+    with_max_stint_limits,
 )
 
 
@@ -147,3 +150,25 @@ def test_model_json_round_trip(model, tmp_path):
 
     assert loaded == model
     assert pit_probability(state(), loaded) == pytest.approx(pit_probability(state(), model))
+
+
+def test_per_compound_max_stint_forces_a_stop(model):
+    limited = {**model, "constraints": {"max_stint_laps": {"SOFT": 20, "HARD": 40}, "min_stops": None}}
+    cars = pd.DataFrame([state(compound="SOFT", tyre_life=20), state(compound="HARD", tyre_life=20),
+                         state(compound="HARD", tyre_life=40), state(compound="MEDIUM", tyre_life=60)])
+
+    forced, blocked = forced_and_blocked(cars, limited)
+
+    assert forced.tolist() == [True, False, True, False]
+    assert not blocked.any()
+    assert forced_and_blocked(state(compound="SOFT", tyre_life=21), limited)[0]
+
+
+def test_circuit_limits_fall_back_to_global_and_respect_a_scalar_mandate(model):
+    table = {"global": {"SOFT": 28, "MEDIUM": 35, "HARD": 48}, "circuits": {"Monza": {"HARD": 41}}}
+    with_table = {**model, "max_stint_laps": table, "constraints": {"max_stint_laps": 30, "min_stops": None}}
+
+    limits = with_max_stint_limits(with_table, "Monza")["constraints"]["max_stint_laps"]
+
+    assert circuit_max_stint_laps(table, "Monza") == {"SOFT": 28, "MEDIUM": 35, "HARD": 41}
+    assert limits == {"SOFT": 28, "MEDIUM": 30, "HARD": 30}
