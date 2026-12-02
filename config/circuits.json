@@ -10,6 +10,7 @@
     "fuel_s_per_kg": 0.03,
     "pit_loss_s": 25.0,
     "pit_loss_in_lap_s": 5.0,
-    "pit_model_circuit": "Monza"
+    "pit_model_circuit": "Monza",
+    "overtake_factor": 0.91
   }
 }

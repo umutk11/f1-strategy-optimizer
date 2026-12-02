@@ -211,21 +211,21 @@ FAZ 6 — TRAFİK, DRS VE BASİT GEÇİŞ MODELİ
 ===========================================
 
 Başlangıç kuralı:
-[] Trafik eşiğini belirle (örnek: 1.2 saniye).
-[] DRS eşiğini belirle (örnek: 1.0 saniye).
+[x] Trafik eşiğini belirle (örnek: 1.2 saniye).
+[x] DRS eşiğini belirle (örnek: 1.0 saniye).
 [] Her araç için önündeki aracı bul.
 [] Öndeki araçla zaman farkını hesapla.
 [] Takip eden araç temiz havada daha hızlı mı kontrol et.
 [] Yakın ve daha hızlıysa traffic_penalty uygula.
 [] Traffic penalty'yi ayrı bir alanda kaydet.
 [] DRS bölgesi için pace/atak avantajı ekle.
-[] Geçiş olasılığı fonksiyonunu yaz.
-[] Geçiş için girdiler ekle:
+[x] Geçiş olasılığı fonksiyonunu yaz.
+[x] Geçiş için girdiler ekle:
     gap, pace advantage, tyre age difference, DRS, circuit overtake factor.
 [] Rastgele sayı ile geçiş başarılı mı belirle.
 [] Başarılı geçişte araçların sıralamasını güncelle.
 [] Başarısız geçişte takip eden araca trafik cezasını sürdür.
-[] Circuit overtake factor parametresini config dosyasına taşı.
+[x] Circuit overtake factor parametresini config dosyasına taşı.
 
 Test senaryoları
 ---------------

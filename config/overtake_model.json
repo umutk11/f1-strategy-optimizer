@@ -1,0 +1,135 @@
+{
+  "intercept": -0.3498,
+  "coefficients": {
+    "gap": -4.3523,
+    "gap_over_1": 1.9407,
+    "drs_lockout": -0.6412,
+    "pace": 1.3299,
+    "tyre_age_diff": 0.8372
+  },
+  "terms": {
+    "gap": "gap_s",
+    "gap_over_1": "max(gap_s - 1, 0)",
+    "drs_lockout": "gap_s < 1 and DRS disabled",
+    "pace": "pace_advantage_s clipped to +-3.0",
+    "tyre_age_diff": "tyre_age_diff / 10, clipped to +-30 laps"
+  },
+  "circuit_prior_sd": 0.5,
+  "circuit_overtake_factors": {
+    "Austin": {
+      "factor": 2.068,
+      "battles": 657
+    },
+    "Baku": {
+      "factor": 0.547,
+      "battles": 465
+    },
+    "Catalunya": {
+      "factor": 2.095,
+      "battles": 830
+    },
+    "Hungaroring": {
+      "factor": 0.565,
+      "battles": 900
+    },
+    "Imola": {
+      "factor": 0.389,
+      "battles": 456
+    },
+    "Interlagos": {
+      "factor": 1.073,
+      "battles": 312
+    },
+    "Jeddah": {
+      "factor": 0.916,
+      "battles": 533
+    },
+    "Las Vegas": {
+      "factor": 2.605,
+      "battles": 567
+    },
+    "Lusail": {
+      "factor": 1.263,
+      "battles": 698
+    },
+    "Melbourne": {
+      "factor": 1.111,
+      "battles": 364
+    },
+    "Mexico City": {
+      "factor": 1.286,
+      "battles": 837
+    },
+    "Miami": {
+      "factor": 1.581,
+      "battles": 706
+    },
+    "Monte Carlo": {
+      "factor": 0.05,
+      "battles": 721
+    },
+    "Montreal": {
+      "factor": 0.352,
+      "battles": 353
+    },
+    "Monza": {
+      "factor": 0.91,
+      "battles": 704
+    },
+    "Sakhir": {
+      "factor": 2.033,
+      "battles": 706
+    },
+    "Shanghai": {
+      "factor": 2.196,
+      "battles": 109
+    },
+    "Silverstone": {
+      "factor": 1.311,
+      "battles": 473
+    },
+    "Singapore": {
+      "factor": 0.342,
+      "battles": 876
+    },
+    "Spa-Francorchamps": {
+      "factor": 1.357,
+      "battles": 503
+    },
+    "Spielberg": {
+      "factor": 1.491,
+      "battles": 827
+    },
+    "Suzuka": {
+      "factor": 1.408,
+      "battles": 436
+    },
+    "Yas Marina Circuit": {
+      "factor": 3.07,
+      "battles": 801
+    },
+    "Zandvoort": {
+      "factor": 0.901,
+      "battles": 626
+    }
+  },
+  "traffic": {
+    "dirty_air_gap_s": 1.0,
+    "gap_s": 2.75,
+    "dirty_air_s": 0.605,
+    "held_up_share": 1.012,
+    "min_follow_gap_s": 0.42
+  },
+  "thresholds": {
+    "traffic_gap_s": 2.75,
+    "dirty_air_gap_s": 1.0,
+    "drs_gap_s": 1.0,
+    "min_follow_gap_s": 0.42,
+    "max_attack_gap_s": 2.5
+  },
+  "data": {
+    "battles": 14460,
+    "passes": 1077,
+    "races": 45
+  }
+}

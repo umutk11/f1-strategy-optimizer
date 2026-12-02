@@ -387,6 +387,67 @@ A car that pits gets a compound from `choose_compound`, a loss from `sample_pit_
 
 Outputs: `outputs/simulated_race_snapshots.csv` and `outputs/simulated_pit_log.csv` (seed 0).
 
+## Overtaking Model
+
+`src/overtake_data.py` builds the battle dataset and `src/overtake_model.py` fits and serves the model. The research and the measurements are in `docs/overtaking_research.md`. This phase only provides the parts; `resolve_traffic` in the simulator does not use them yet.
+
+**Data.** A battle is a lap that a car starts no more than 5 s behind the car directly ahead on the same lap. The data is the 2023–2024 OpenF1 laps, giving 21,418 battles from 45 races (Brazil 2024 is wet and has none), stored in `data/processed/overtake_battles_2023_2024.csv.gz`. These laps are left out: lap 1, restart laps, SC/VSC/red laps, in/out laps of either car, wet laps and incident laps. A battle counts as a pass when the follower crosses the line ahead. OpenF1's `overtakes` endpoint confirms 98% of these passes on 12 races. `pace_advantage_s` is the gap between the two cars' expected clean-air laps, from a per-race fit on laps with no car within 3 s ahead. A follower's battle laps are never in its own fit.
+
+**Measured thresholds.**
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `DRS_GAP_S` | 1.0 s | sporting rule. DRS opens after 2 racing laps (2023) or 1 lap (2024+) after the start or a restart |
+| `DIRTY_AIR_GAP_S` | 1.0 s | a car that is not faster loses time only below this gap |
+| `TRAFFIC_GAP_S` | 2.75 s | a car 0.5 s/lap faster loses ≥ 0.1 s from this gap in |
+| `MIN_FOLLOW_GAP_S` | 0.42 s | gap at the line after a lap stuck behind (lower quartile, median 0.56 s) |
+| `MAX_ATTACK_GAP_S` | 2.5 s | no pass from further back (0.1% of laps at 2–2.5 s) |
+
+`traffic_penalty(gap_s, pace_advantage_s)` = 0.61 s × max(1 − gap/1.0, 0) + 1.01 × max(pace advantage, 0) × max(1 − gap/2.75, 0). This is the time lost on a lap without a pass. Nose to tail, a faster car loses all of its advantage. At 1.5 s it loses 45% of it.
+
+**Pass probability.** `overtake_probability(features, model)` is a per-lap logistic regression. It is fitted on 14,460 battles within 2.5 s (1,077 passes) and stored in `config/overtake_model.json`.
+
+| Term | Coefficient (± se) | Odds ratio |
+|---|---|---|
+| `gap_s` | −4.35 ± 0.19 | ×0.013 per s below 1 s |
+| `max(gap_s − 1, 0)` | +1.94 ± 0.40 | slope −2.41 per s above 1 s |
+| within 1 s but DRS locked out | −0.64 ± 0.24 | DRS = ×1.9 |
+| `pace_advantage_s` (clip ±3) | +1.33 ± 0.06 | ×3.8 per s/lap |
+| `tyre_age_diff` / 10 (clip ±30 laps) | +0.84 ± 0.06 | ×2.3 per 10 laps fresher |
+| circuit | log(`overtake_factor`) | shrunk, Normal(0, 0.5) prior |
+| intercept | −0.35 ± 0.12 | |
+
+The gap curve is learned on laps with DRS, so it already includes DRS. The lockout term is the loss when DRS is still off. The data cannot separate DRS from the gap any further, since the line gap has no step at 1.0 s. Compound difference made the CV no better and is left out, because the pace advantage already includes it.
+
+At Monza (factor 0.91), with equal tyres, the chance of a pass per lap is 8.4% at 0.6 s with a 0.5 s/lap faster car, and 25% at 0.3 s with the same car (40% if it is 1 s/lap faster). At Monaco the same cases give 0.5%, 1.8% and 3.5%.
+
+**Circuit factors** are odds multipliers against the average circuit and are stored per circuit in the model JSON. Monza's value is also in `config/circuits.json` as `overtake_factor`. Monaco 0.05 (lowest), Singapore 0.34, Montreal 0.35, Hungaroring 0.57, **Monza 0.91**, Bahrain 2.03, Las Vegas 2.61 and Abu Dhabi 3.07 (highest). An unseen circuit counts as 1.0.
+
+**Validation (grouped 5-fold CV by race).**
+
+| Model | Log-loss | Brier |
+|---|---|---|
+| Constant rate | 0.2656 | 0.0690 |
+| Gap + DRS | 0.1952 | 0.0553 |
+| **Full model** | **0.1474** | **0.0433** |
+
+Calibration by decile (CV, predicted/observed): 0.6/0.6, 1.2/1.0, 2.5/2.0, 5.5/5.3, 13.7/15.6 and 52.1/49.4%. The ablation reports the rise in CV log-loss ×1000 when a group is dropped: gap +50.4, pace advantage +15.3, circuit factor +9.9, tyre age +5.3, DRS lockout +0.1. The DRS lockout term is kept because of its effect (2.7 se) and because the simulator needs the rule. The circuit prior sd (0.5) is the smallest of 0.25, 0.5, 1 and 2 within 1e-4 of the best CV log-loss.
+
+**API.** These functions are for the integration and driver-profile phases:
+
+- `overtake_probability(features, model)` takes scalars or arrays: `gap_s`, `pace_advantage_s`, `tyre_age_diff`, `drs_available`. Optional inputs are `circuit_overtake_factor` (default 1), `attacker_rating` and `defender_rating`. The two ratings are logit offsets that default to 0 and are where driver profiles plug in. It returns 0 beyond 2.5 s.
+- `load_overtake_model()`, `circuit_overtake_factor(model, circuit)`, `drs_available(gap_s, racing_lap_index, season=2024)`, `traffic_penalty(gap_s, pace_advantage_s)`.
+
+**Limitations.**
+
+- Passes are seen only at the timing line, once per lap. A pass that is taken back within the lap counts as no pass (about 1%).
+- The line gap is only a proxy for the gap at the DRS detection point.
+- The pace advantage comes from a whole-race fit, so form changes within a race are noise.
+- Team orders, defending style and damage are not modelled, beyond leaving out laps more than 5 s slow.
+- Each circuit factor comes from 2 races, and Shanghai and Imola from 1. Baku 2023 has a local yellow that is never cleared, so its laps count as yellow, and yellow laps are treated as racing.
+
+Run: `python -m src.overtake_data` (builds the dataset in about 2 s), then `python -m src.overtake_model` (measurements, fit, CV and ablation; writes the JSON and `circuits.json`; about 10 s)
+
 ## Tech Stack
 
 - Python 3.11+
