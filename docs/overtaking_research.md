@@ -54,11 +54,29 @@ Pass rate by start gap, on laps with DRS enabled vs DRS still locked out:
 | DRS enabled | 35.3% (1,679) | 10.6% (2,298) | 5.4% (2,136) | 3.3% | 1.6% |
 | DRS locked out | 16.4% (134) | 2.7% (112) | 3.4% (58) | 0% (24) | 0% (20) |
 
-There is no visible step at 1.0 s in the line gap. The pass rate falls smoothly, by about 2× per 0.25 s, because the gap at the line is only a proxy for the gap at the detection point. What does show the effect is the lockout contrast: within 1 s, cars without DRS pass much less often. In the model this is the `drs_lockout` term: −0.64 ± 0.24 logit, so **DRS multiplies the pass odds by ×1.9** at the same gap and pace. On normal laps the gap curve already includes DRS, since almost every battle under 1 s has it.
+There is no visible step at 1.0 s in the line gap. The pass rate falls smoothly, by about 2× per 0.25 s, because the gap at the line is only a proxy for the gap at the detection point. What does show the effect is the lockout contrast: within 1 s, cars without DRS pass much less often. In the model this is the `drs_lockout` term: −1.09 ± 0.24 logit with the DRS-train term below (−0.64 without it), so **DRS multiplies the pass odds by ×3.0** at the same gap and pace when the defender has no DRS of its own. On normal laps the gap curve already includes DRS, since almost every battle under 1 s has it.
 
-### 2.4 Circuit difficulty
+**DRS trains (Phase 6b).** The battle dataset now also holds the defender's own start-of-lap gap to the car ahead of it (`opponent_gap_s`) and `defender_drs_available` (that gap < 1 s with DRS enabled). In 23% of battles the defender has DRS too, so the attacker's DRS gain is cancelled. Within 0.5–1 s these battles end in a pass 2.8% of the time (1,906 battles), against 12.1% otherwise (2,598). The `drs_train` term (attacker and defender both have DRS) is −1.35 ± 0.11 logit (odds ×0.26). It lowers the race-grouped CV log-loss from 0.14743 to 0.14079 (Brier 0.04325 → 0.04110), and dropping it costs +6.6e-3, more than tyre age (+2.5e-3).
 
-The overtake factor is each circuit's odds multiplier against the average circuit, after controlling for gap, DRS, pace and tyre age. It is shrunk with a Normal(0, 0.5) prior on the log-odds, the prior with the best grouped-CV log-loss. Monaco 0.05, Singapore 0.34, Montreal 0.35, Imola 0.39, Baku 0.55, Hungaroring 0.57, **Monza 0.91**, Jeddah 0.92, Bahrain 2.03, Barcelona 2.10, Shanghai 2.20, Las Vegas 2.61, Abu Dhabi 3.07.
+### 2.4 Following given the defender's lap (Phase 6b)
+
+`traffic_penalty` (§2.2) is the *unconditional* time lost on a held-up lap. Part of it is the defender's own loss on that lap, passed back to the follower: in a train, the follower's lap moves with the car ahead on its slow and on its fast laps. A slower follower within 1 s (pooled) loses −0.47 s when the defender has a quick lap (−0.53 s), and +1.00 s when the defender loses 1.68 s. A least-squares fit on the 20,257 held-up laps (losses clipped to ±2 s; a constant absorbs the pace-estimate bias) gives:
+
+```text
+follow_loss = 0.237 × max(1 − gap/1.0, 0)
+            + 0.956 × max(1 − gap/4.0, 0) × (defender_loss + max(pace_adv, 0))
+            + 0.486 × max(1 − gap/4.0, 0) × min(pace_adv, 0)
+```
+
+- The reach (4.0 s) has the smallest squared error on a 2.5–8 s grid.
+- Fitted per gap bin with separate slopes, the slope on the defender's loss and the slope on the positive pace advantage are the same (0.78/0.75, 0.83/0.85, 0.63/0.64, 0.53/0.48 and 0.37/0.34 at 0–0.5, 0.5–1, 1–1.5, 1.5–2 and 2–2.75 s). So a held-up car is pulled toward the defender's *actual* lap. A slower car is towed along at about half that rate.
+- Once the defender's lap is known, the direct dirty-air cost is 0.24 s nose to tail, not 0.61 s.
+- Race-grouped 5-fold CV of the time lost on held-up laps: RMSE 0.456 s against 0.565 s for `traffic_penalty` (MAE 0.321 vs 0.411 s).
+- **Monza** follows more cheaply than average (slipstream). On its held-up laps the intercept is −0.03 to −0.18 s at 0.5–2 s, and a faster car held up sits closer (median 0.34 s against 0.56 s pooled). But the two Monza races disagree: the held-up loss is −0.30 × (2023) and 0.49 × (2024) the pooled `traffic_penalty`, and other circuits vary just as much between seasons. A per-circuit scale shrunk toward 1 does not improve race-grouped CV (squared error is best with none). So the following model is pooled.
+
+### 2.5 Circuit difficulty
+
+The overtake factor is each circuit's odds multiplier against the average circuit, after controlling for gap, DRS, pace and tyre age. It is shrunk with a Normal(0, 0.5) prior on the log-odds, the prior with the best grouped-CV log-loss. With the DRS-train term (Phase 6b): Monaco 0.06, Singapore 0.37, Imola 0.38, Montreal 0.40, Baku 0.49, Hungaroring 0.56, Zandvoort 0.83, Jeddah 0.84, **Monza 0.87**, Barcelona 1.96, Bahrain 2.04, Shanghai 2.21, Austin 2.42, Las Vegas 2.69, Abu Dhabi 3.34.
 
 The bottom of the ranking (Monaco, Montreal, Singapore, Hungary, Imola) matches TUM's large `t_gap_overtake` values and the overtake counts in [S8]. Barcelona and Bahrain come out easier than TUM's 2019 values suggest. In 2023–2024 these were high-degradation races, and the model's tyre-age term covers only part of that.
 

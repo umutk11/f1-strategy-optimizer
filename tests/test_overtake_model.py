@@ -7,6 +7,7 @@ from src.overtake_model import (
     DIRTY_AIR_GAP_S,
     FEATURES,
     FOLLOW_GAP_QUANTILES_S,
+    FOLLOW_PARAMS,
     GAP_LEVELS,
     MAX_ATTACK_GAP_S,
     MIN_FOLLOW_GAP_S,
@@ -15,7 +16,10 @@ from src.overtake_model import (
     TRAFFIC_PARAMS,
     circuit_overtake_factor,
     drs_available,
+    fit_follow_model,
     fit_overtake_model,
+    follow_loss,
+    follow_weight,
     held_up_gaps,
     load_overtake_model,
     overtake_probability,
@@ -36,10 +40,12 @@ def synthetic_battles(rows=20_000, seed=1):
     pace = rng.normal(0, 0.8, rows)
     tyre = rng.integers(-20, 20, rows)
     circuit = rng.choice(["Tight", "Open"], rows)
-    logit = -0.5 - 4 * gap + 0.8 * drs + 1.4 * pace + 0.1 * tyre + np.where(circuit == "Tight", -2.0, 0.5)
+    train = drs & (rng.random(rows) < 0.3)
+    logit = (-0.5 - 4 * gap + 0.8 * drs - 1.2 * train + 1.4 * pace + 0.1 * tyre
+             + np.where(circuit == "Tight", -2.0, 0.5))
     return pd.DataFrame({
         "race_id": rng.integers(0, 40, rows).astype(str), "circuit": circuit, "gap_s": gap,
-        "drs_available": drs, "pace_advantage_s": pace, "tyre_age_diff": tyre,
+        "drs_available": drs, "defender_drs_available": train, "pace_advantage_s": pace, "tyre_age_diff": tyre,
         "compound_step": rng.integers(-1, 2, rows),
         "passed": rng.random(rows) < 1 / (1 + np.exp(-logit)),
     })
@@ -76,6 +82,15 @@ def test_probability_rises_with_pace_tyres_and_drs(model):
     assert overtake_probability(battle(tyre_age_diff=15), model) > overtake_probability(battle(), model)
     assert overtake_probability(battle(drs_available=True), model) > overtake_probability(
         battle(drs_available=False), model)
+
+
+def test_drs_train_is_learned_and_lowers_the_probability(model):
+    assert model["coefficients"]["drs_train"] == pytest.approx(-1.2, abs=0.3)
+    assert overtake_probability(battle(defender_drs_available=True), model) < overtake_probability(battle(), model)
+    # the defender's DRS only matters when the attacker has DRS too
+    no_drs = battle(drs_available=False)
+    assert overtake_probability({**no_drs, "defender_drs_available": True}, model) == overtake_probability(
+        no_drs, model)
 
 
 def test_low_circuit_factor_makes_passing_harder(model):
@@ -124,9 +139,46 @@ def test_traffic_penalty_behaviour():
     assert traffic_penalty(np.array([0.3, 5.0]), np.array([1.0, 1.0])).tolist() == [close, 0.0]
 
 
+def synthetic_held_up_laps(rows=20_000, seed=2, params=FOLLOW_PARAMS):
+    # held-up laps generated from follow_loss plus noise
+    rng = np.random.default_rng(seed)
+    gap = rng.uniform(0, 5, rows)
+    pace = rng.normal(0, 0.8, rows)
+    defender = rng.normal(0.1, 0.4, rows)
+    expected = 90.0
+    lost = follow_loss(gap, pace, defender, params) + rng.normal(0, 0.3, rows)
+    return pd.DataFrame({
+        "gap_s": gap, "pace_advantage_s": pace, "passed": False, "time_lost_s": lost,
+        "opponent_expected_lap_s": expected, "opponent_lap_time_s": expected + defender,
+    })
+
+
+def test_fit_follow_model_recovers_planted_parameters():
+    planted = {"follow_gap_s": 3.5, "follow_share": 0.8, "tow_share": 0.4, "dirty_air_s": 0.3}
+    fitted = fit_follow_model(synthetic_held_up_laps(params=planted))
+    assert fitted["follow_gap_s"] == planted["follow_gap_s"]
+    for key in ("follow_share", "tow_share", "dirty_air_s"):
+        assert fitted[key] == pytest.approx(planted[key], abs=0.05)
+
+
+def test_follow_loss_behaviour():
+    # nose to tail a faster car takes on almost all of its advantage and the
+    # defender's own loss; a slower car is towed; nothing from 4 s back
+    assert follow_loss(0.0, 1.0, 0.0) == pytest.approx(FOLLOW_PARAMS["dirty_air_s"] + FOLLOW_PARAMS["follow_share"])
+    assert follow_loss(0.5, 0.0, 1.0) > follow_loss(0.5, 0.0, 0.0) > 0
+    assert follow_loss(0.5, -1.0, 0.0) < follow_loss(0.5, 0.0, 0.0)
+    assert follow_loss(1.5, 0.0, 0.0) == 0.0
+    assert follow_loss(FOLLOW_PARAMS["follow_gap_s"], 1.0, 1.0) == 0.0
+    assert follow_weight(FOLLOW_PARAMS["follow_gap_s"]) == 0.0 < follow_weight(2.0) < follow_weight(0.5) < 1
+    assert follow_loss(np.array([0.5, 5.0]), np.array([1.0, 1.0]), np.zeros(2)).tolist() == [
+        follow_loss(0.5, 1.0, 0.0), 0.0]
+
+
 def test_saved_model_matches_constants_and_circuit_config():
     model = load_overtake_model()
     assert model["traffic"] == TRAFFIC_PARAMS
+    assert model["follow"] == FOLLOW_PARAMS
+    assert model["coefficients"]["drs_train"] < 0
     assert model["thresholds"]["min_follow_gap_s"] == MIN_FOLLOW_GAP_S
     monza = load_circuit("monza")
     assert monza["overtake_factor"] == circuit_overtake_factor(model, monza["pit_model_circuit"])

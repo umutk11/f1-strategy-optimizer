@@ -227,6 +227,7 @@ Başlangıç kuralı:
 [x] Başarılı geçişte araçların sıralamasını güncelle.
 [x] Başarısız geçişte takip eden araca trafik cezasını sürdür.
 [x] Circuit overtake factor parametresini config dosyasına taşı.
+[x] Trafik maliyetini veriyle kalibre et: takip modeli ve DRS treni (Faz 6b).
 
 Test senaryoları
 ---------------

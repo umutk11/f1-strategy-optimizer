@@ -87,6 +87,16 @@ def test_far_cars_are_not_battles_and_slow_car_has_no_drs():
     assert battles.empty
 
 
+def test_defender_with_drs_from_its_own_car_ahead_is_a_drs_train():
+    # CCC 0.6 s behind BBB, which is 0.8 s behind AAA: CCC's defender has DRS
+    times = {"AAA": [90.0] * 5, "BBB": [90.0] * 5, "CCC": [90.0] * 5}
+    battles = extract_battles(synthetic_race(times, {"AAA": 0.0, "BBB": 0.8, "CCC": 1.4}))
+
+    ccc, bbb = battle(battles, "CCC", 3), battle(battles, "BBB", 3)
+    assert np.isclose(ccc["opponent_gap_s"], 0.8) and ccc["defender_drs_available"]
+    assert np.isnan(bbb["opponent_gap_s"]) and not bbb["defender_drs_available"]
+
+
 def test_racing_lap_index_restarts_after_safety_car():
     laps = add_racing_lap_index(two_car_race(status={4: "sc", 5: "vsc"}))
     index = laps[laps["driver"] == "AAA"].set_index("lap_number")["racing_lap_index"]

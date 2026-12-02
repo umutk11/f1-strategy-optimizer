@@ -28,6 +28,21 @@ TRAFFIC_PARAMS = {
     "held_up_share": 1.012,
     "min_follow_gap_s": MIN_FOLLOW_GAP_S,
 }
+# Lap of a car that does not pass the car ahead (follow_loss), measured by
+# fit_follow_model on held-up laps; the same values are stored under "follow"
+# in the model JSON. Within follow_gap_s the car's lap is pulled toward the
+# defender's actual lap (follow_share nose to tail), a slower car is towed
+# along (tow_share), and dirty air costs dirty_air_s nose to tail.
+FOLLOW_PARAMS = {
+    "follow_gap_s": 4.0,
+    "follow_share": 0.956,
+    "tow_share": 0.486,
+    "dirty_air_s": 0.237,
+}
+FOLLOW_GAP_GRID_S = np.arange(2.5, 8.01, 0.25)
+# lap losses are clipped to this for the follow fit, so a few spins and
+# lock-ups do not set the slopes
+CLIP_LOSS_S = 2.0
 # no pass from further back within one lap (0.1% of laps at 2-2.5 s)
 MAX_ATTACK_GAP_S = 2.5
 # Gap at the line after a lap stuck behind (held_up_gaps) and after a pass
@@ -59,12 +74,18 @@ MEASURABLE_LOSS_S = 0.1
 #   pace_advantage_s  defender's expected clean-air lap minus the attacker's (> 0 = attacker faster)
 #   tyre_age_diff     defender's tyre life minus the attacker's (> 0 = attacker on fresher tyres)
 #   drs_available     gap < 1 s and DRS enabled (see drs_available())
+#   defender_drs_available  the defender has DRS from the car ahead of it
+#                     (optional, default False)
 # Optional logit offsets:
 #   circuit_overtake_factor  odds multiplier, 1 = average circuit (config/circuits.json)
 #   attacker_rating, defender_rating  logit units, default 0: the seam for driver profiles
 
 def value(s, key):
     return np.asarray(s[key], dtype=float)
+
+
+def optional_value(s, key, default=0.0):
+    return value(s, key) if key in s else default
 
 
 TERMS = {
@@ -75,6 +96,10 @@ TERMS = {
     # is within 1 s but DRS is still disabled after the start or a restart.
     "drs_lockout": ("gap_s < 1 and DRS disabled",
                     lambda s: (value(s, "gap_s") < DRS_GAP_S) & (value(s, "drs_available") == 0)),
+    # A DRS train: the defender also has DRS from the car ahead of it, so
+    # the attacker's DRS gain is cancelled.
+    "drs_train": ("drs_available and defender_drs_available",
+                  lambda s: value(s, "drs_available") * optional_value(s, "defender_drs_available")),
     "pace": (f"pace_advantage_s clipped to +-{CLIP_PACE_S}",
              lambda s: np.clip(value(s, "pace_advantage_s"), -CLIP_PACE_S, CLIP_PACE_S)),
     "tyre_age_diff": (f"tyre_age_diff / 10, clipped to +-{CLIP_TYRE_AGE_LAPS} laps",
@@ -85,6 +110,7 @@ TERMS = {
 FEATURE_GROUPS = {
     "gap": ["gap", "gap_over_1"],
     "drs": ["drs_lockout"],
+    "drs train": ["drs_train"],
     "pace advantage": ["pace"],
     "tyre age": ["tyre_age_diff"],
 }
@@ -97,10 +123,8 @@ def design_matrix(state, terms=FEATURES):
 
 
 def logit_offset(state):
-    def optional(key, default):
-        return np.asarray(state[key], dtype=float) if key in state else default
-    return (np.log(optional("circuit_overtake_factor", 1.0))
-            + optional("attacker_rating", 0.0) - optional("defender_rating", 0.0))
+    return (np.log(optional_value(state, "circuit_overtake_factor", 1.0))
+            + optional_value(state, "attacker_rating") - optional_value(state, "defender_rating"))
 
 
 # ---------------------------------------------------------------- fit
@@ -201,6 +225,81 @@ def traffic_penalty(gap_s, pace_advantage_s, params=TRAFFIC_PARAMS):
     penalty = (params["dirty_air_s"] * ramp(gap_s, params["dirty_air_gap_s"])
                + params["held_up_share"] * faster * ramp(gap_s, params["gap_s"]))
     return float(penalty) if np.ndim(penalty) == 0 else penalty
+
+
+def follow_weight(gap_s, params=FOLLOW_PARAMS):
+    # share of the defender's lap that a car not passing it takes on
+    return params["follow_share"] * ramp(gap_s, params["follow_gap_s"])
+
+
+def follow_loss(gap_s, pace_advantage_s, defender_loss_s, params=FOLLOW_PARAMS):
+    # Mean time lost against the expected clean-air lap on a lap that starts
+    # gap_s behind a car that is not passed, given the defender's own loss on
+    # that lap (its actual lap minus its expected lap). A faster car is pulled
+    # toward the defender's actual lap, a slower one is partly towed along.
+    reach = ramp(gap_s, params["follow_gap_s"])
+    pace = np.asarray(pace_advantage_s, dtype=float)
+    loss = (params["dirty_air_s"] * ramp(gap_s, DIRTY_AIR_GAP_S)
+            + params["follow_share"] * reach * (np.asarray(defender_loss_s, dtype=float) + np.maximum(pace, 0))
+            + params["tow_share"] * reach * np.minimum(pace, 0))
+    return float(loss) if np.ndim(loss) == 0 else loss
+
+
+def defender_loss(battles):
+    return battles["opponent_lap_time_s"] - battles["opponent_expected_lap_s"]
+
+
+def follow_design(battles, follow_gap_s):
+    # columns: reference (bias of the pace estimate, not used), dirty air,
+    # pull toward the defender's lap, tow
+    gap = battles["gap_s"].to_numpy()
+    pace = battles["pace_advantage_s"].to_numpy()
+    defender = defender_loss(battles).clip(-CLIP_LOSS_S, CLIP_LOSS_S).to_numpy()
+    reach = ramp(gap, follow_gap_s)
+    return np.column_stack([np.ones(len(gap)), ramp(gap, DIRTY_AIR_GAP_S),
+                            reach * (defender + np.maximum(pace, 0)), reach * np.minimum(pace, 0)])
+
+
+def clipped_loss(battles):
+    return battles["time_lost_s"].clip(-CLIP_LOSS_S, CLIP_LOSS_S).to_numpy()
+
+
+def follow_least_squares(held, gaps=FOLLOW_GAP_GRID_S):
+    # (reach, coefficients) on held-up laps; the reach is the grid value
+    # with the smallest squared error
+    lost = clipped_loss(held)
+    fits = []
+    for gap in gaps:
+        design = follow_design(held, gap)
+        coefficients, *_ = np.linalg.lstsq(design, lost, rcond=None)
+        fits.append((((lost - design @ coefficients) ** 2).sum(), float(gap), coefficients))
+    _, gap, coefficients = min(fits, key=lambda fit: fit[0])
+    return gap, coefficients
+
+
+def fit_follow_model(battles, gaps=FOLLOW_GAP_GRID_S):
+    gap, (_, dirty_air, share, tow) = follow_least_squares(held_up_battles(battles), gaps)
+    return {"follow_gap_s": gap, "follow_share": round(float(share), 3),
+            "tow_share": round(float(tow), 3), "dirty_air_s": round(float(dirty_air), 3)}
+
+
+def follow_cv(battles, folds=CV_FOLDS):
+    # race-grouped CV error of the time lost on held-up laps: traffic_penalty
+    # (no knowledge of the defender's lap) against follow_loss
+    held = held_up_battles(battles).reset_index(drop=True)
+    lost = clipped_loss(held)
+    predicted = {"traffic_penalty": np.zeros(len(held)), "follow_loss": np.zeros(len(held))}
+    for train, test in GroupKFold(n_splits=folds).split(held, groups=held["race_id"]):
+        train_held, test_held = held.iloc[train], held.iloc[test]
+        traffic, _, _ = fit_traffic_penalty(battles[battles["race_id"].isin(train_held["race_id"])])
+        far = train_held[train_held["gap_s"] > FAR_GAP_S]
+        reference, *_ = np.linalg.lstsq(loss_columns(far), far["time_lost_s"], rcond=None)
+        predicted["traffic_penalty"][test] = loss_columns(test_held) @ reference + traffic_penalty(
+            test_held["gap_s"], test_held["pace_advantage_s"], traffic)
+        gap, coefficients = follow_least_squares(train_held)
+        predicted["follow_loss"][test] = follow_design(test_held, gap) @ coefficients
+    return pd.DataFrame({name: {"rmse_s": np.sqrt(np.mean((lost - p) ** 2)), "mae_s": np.mean(np.abs(lost - p))}
+                         for name, p in predicted.items()}).T
 
 
 def held_up_battles(battles):
@@ -382,6 +481,9 @@ def main():
     show("Gap at the line after a held-up lap (faster by > 0.5 s, started < 0.8 s) and after a pass (ahead by)",
          pd.DataFrame({"held_up": held_up_gaps(battles, GAP_LEVELS), "passed": passed_gaps(battles)}), 2)
     print(f"\nTraffic penalty: {traffic}")
+    follow = fit_follow_model(battles)
+    print(f"Follow model (held-up laps, losses clipped to +-{CLIP_LOSS_S} s): {follow}")
+    show(f"Time lost on held-up laps, grouped {CV_FOLDS}-fold CV by race", follow_cv(battles))
 
     data = model_battles(battles)
     y = data["passed"].to_numpy()
@@ -394,6 +496,7 @@ def main():
 
     model = fit_overtake_model(data, prior_sd=prior_sd)
     model["traffic"] = traffic
+    model["follow"] = follow
     model["thresholds"] = {"traffic_gap_s": traffic["gap_s"], "dirty_air_gap_s": DIRTY_AIR_GAP_S,
                            "drs_gap_s": DRS_GAP_S, "min_follow_gap_s": traffic["min_follow_gap_s"],
                            "max_attack_gap_s": MAX_ATTACK_GAP_S}

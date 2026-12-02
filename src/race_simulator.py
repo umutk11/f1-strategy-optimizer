@@ -30,10 +30,11 @@ from src.overtake_model import (
     MAX_ATTACK_GAP_S,
     PASS_GAP_QUANTILES_S,
     drs_available,
+    follow_loss,
+    follow_weight,
     load_overtake_model,
     overtake_probability,
     sample_gap,
-    traffic_penalty,
 )
 from src.pace_model import (
     NoiseModel,
@@ -56,6 +57,8 @@ from src.strategy import as_stints, pit_laps, strategy_from_pit_log, validate_st
 
 SEED = 0
 VALIDATION_RACES = 200
+# passes are also reported for laps before this one (about the first stint)
+EARLY_PASS_LAPS = 20
 OVERTAKE_LOG_COLUMNS = ["lap", "attacker", "defender", "gap", "pace_advantage", "drs", "probability", "success"]
 
 
@@ -205,15 +208,20 @@ def expected_lap_time(setup, car, lap_number, form):
     return predict_lap_time(setup.pace_model, car.driver, car.compound, car.tyre_age + 1, lap_number) + form
 
 
-def battle_probability(setup, attacker, defender, gap, pace_advantage, lap_number):
+def battle_probability(setup, attacker, defender, gap, pace_advantage, lap_number, defender_gap=None):
+    # defender_gap: the defender's own gap to the car ahead of it (None if
+    # it leads its lap); within DRS range the two cars are a DRS train
     attacker_rating, defender_rating = battle_ratings(setup.driver_profiles, attacker.driver, defender.driver)
     # Phase 7 hook: racing laps since the start or the last restart
-    drs = bool(drs_available(gap, lap_number, setup.circuit.get("season", 2024)))
+    season = setup.circuit.get("season", 2024)
+    drs = bool(drs_available(gap, lap_number, season))
+    defender_drs = defender_gap is not None and bool(drs_available(defender_gap, lap_number, season))
     probability = overtake_probability({
         "gap_s": gap,
         "pace_advantage_s": pace_advantage,
         "tyre_age_diff": defender.tyre_age - attacker.tyre_age,
         "drs_available": drs,
+        "defender_drs_available": defender_drs,
         "circuit_overtake_factor": setup.circuit.get("overtake_factor", 1.0),
         "attacker_rating": attacker_rating,
         "defender_rating": defender_rating,
@@ -250,14 +258,15 @@ def behind(end_time, ahead_time, gap_quantiles, rng):
 def resolve_traffic(setup, race, lap_times, form, rng):
     # Turns clean-air lap times into final ones. Cars on the same lap are
     # taken front to back in road order at the start of the lap; each one
-    # fights the car directly ahead (the defender) and loses the dirty-air
-    # part of traffic_penalty.
+    # fights the car directly ahead (the defender).
     #   pass (relative_lap_rank < overtake_probability): the attacker gains
-    #     at most one place; the defender crosses the line behind it.
-    #   no pass: the attacker crosses the line behind every car that was
-    #     ahead of it, so a faster car loses its pace advantage there.
-    # traffic_penalty's held-up part is the measured average of that floor;
-    # adding both counted the hold-up twice (README, Race Simulator).
+    #     at most one place and loses only dirty air; the defender crosses
+    #     the line behind it.
+    #   no pass: the attacker's lap follows the defender's final lap
+    #     (follow_loss, measured given the defender's own loss), so a train
+    #     moves with its leader on slow and on fast laps. Its own lap noise
+    #     keeps the share the follow fit leaves unexplained. It then crosses
+    #     the line behind every car that was ahead of it.
     # Only same-lap cars fight, so a lapped car neither defends nor holds a
     # leader up (blue flags). A car on its out-lap is in the pit lane at the
     # line, so it neither fights nor holds anyone up; the pit loss already
@@ -270,6 +279,7 @@ def resolve_traffic(setup, race, lap_times, form, rng):
         car.traffic_penalty = 0.0
     if lap == 1:
         return final
+    follow = setup.overtake_model["follow"]
 
     by_lap = {}
     for car in running:
@@ -282,20 +292,25 @@ def resolve_traffic(setup, race, lap_times, form, rng):
         lap_noise = {car.driver: lap_times[car.driver] - expected[car.driver] for car in cars}
         # latest line crossing among the cars ahead of the defender
         ceiling = -np.inf
-        for defender, attacker in zip(cars, cars[1:]):
+        for index, (defender, attacker) in enumerate(zip(cars, cars[1:])):
             gap = attacker.total_time - defender.total_time
+            defender_gap = defender.total_time - cars[index - 1].total_time if index > 0 else None
             pace_advantage = expected[defender.driver] - expected[attacker.driver]
             probability, drs = 0.0, False
             if gap <= MAX_ATTACK_GAP_S:
-                probability, drs = battle_probability(setup, attacker, defender, gap, pace_advantage, lap)
+                probability, drs = battle_probability(setup, attacker, defender, gap, pace_advantage, lap,
+                                                      defender_gap)
             passed = probability > 0 and relative_lap_rank(setup, attacker, defender, lap_noise, rng) < probability
-            # dirty-air part only: the held-up part is the floor in behind()
-            end[attacker.driver] += traffic_penalty(gap, 0.0)
             if passed:
+                end[attacker.driver] += follow_loss(gap, 0.0, 0.0, follow)
                 end[attacker.driver] = behind(end[attacker.driver], ceiling, FOLLOW_GAP_QUANTILES_S, rng)
                 end[defender.driver] = behind(end[defender.driver], end[attacker.driver], PASS_GAP_QUANTILES_S, rng)
             else:
-                end[attacker.driver] = behind(end[attacker.driver], max(ceiling, end[defender.driver]),
+                defender_loss = end[defender.driver] - defender.total_time - expected[defender.driver]
+                weight = follow_weight(gap, follow)
+                lap_time = (expected[attacker.driver] + follow_loss(gap, pace_advantage, defender_loss, follow)
+                            + math.sqrt(1 - weight**2) * lap_noise[attacker.driver])
+                end[attacker.driver] = behind(attacker.total_time + lap_time, max(ceiling, end[defender.driver]),
                                               FOLLOW_GAP_QUANTILES_S, rng)
             ceiling = max(ceiling, end[defender.driver])
             if probability > 0:
@@ -526,10 +541,12 @@ def stop_stats(stop_counts, first_stop_laps):
 
 
 def real_passes(circuit):
-    # passes at the line in the battle dataset (both cars racing)
-    battles = pd.read_csv(BATTLES_PATH, usecols=["season", "circuit", "passed"])
+    # passes at the line in the battle dataset (both cars racing): all, and
+    # before EARLY_PASS_LAPS
+    battles = pd.read_csv(BATTLES_PATH, usecols=["season", "circuit", "lap_number", "passed"])
     race = battles[battles["circuit"].eq(circuit["pit_model_circuit"]) & battles["season"].eq(circuit["season"])]
-    return int(race["passed"].sum())
+    early = race["lap_number"] < EARLY_PASS_LAPS
+    return int(race["passed"].sum()), int(race.loc[early, "passed"].sum())
 
 
 def real_reference(laps, results, circuit, drivers):
@@ -540,11 +557,13 @@ def real_reference(laps, results, circuit, drivers):
     summary["times"] = lead_lap_times(race)
     pit_in = laps[laps["IsPitInLap"].astype(bool) & laps["Driver"].isin(drivers)]
     stops = pit_in.groupby("Driver")["LapNumber"]
+    passes, early_passes = real_passes(circuit)
     return {
         **summary,
         **stop_stats(stops.size().reindex(drivers, fill_value=0).tolist(), stops.min().tolist()),
         "invalid strategies %": 0.0,
-        "passes per race": real_passes(circuit),
+        "passes per race": passes,
+        f"passes, laps 1-{EARLY_PASS_LAPS - 1}": early_passes,
     }
 
 
@@ -555,6 +574,7 @@ def run_validation(setup, official, n_races=VALIDATION_RACES, seed=SEED):
         rows.append({
             **race_summary(result.race, official),
             "passes": result.overtake_log["success"].sum(),
+            "early_passes": result.overtake_log.query(f"lap < {EARLY_PASS_LAPS}")["success"].sum(),
             "traffic_s_per_car": result.snapshots["traffic_penalty"].sum() / len(result.race.cars),
         })
         for strategy in result.strategies.values():
@@ -574,6 +594,7 @@ def run_validation(setup, official, n_races=VALIDATION_RACES, seed=SEED):
         **stop_stats(stop_counts, first_stops),
         "invalid strategies %": 100 * invalid / len(stop_counts),
         "passes per race": table["passes"].mean(),
+        f"passes, laps 1-{EARLY_PASS_LAPS - 1}": table["early_passes"].mean(),
         "traffic time per car, s": table["traffic_s_per_car"].mean(),
         # median race time per driver over the races it finished on the lead lap
         "times": pd.DataFrame(times).median().to_dict(),

@@ -5,10 +5,11 @@ import pytest
 from src.models import FINISHED, RETIRED, CarState, RaceState, apply_pit_stop
 from src.overtake_model import (
     FOLLOW_GAP_QUANTILES_S,
+    MAX_ATTACK_GAP_S,
     PASS_GAP_QUANTILES_S,
     circuit_overtake_factor,
+    follow_loss,
     load_overtake_model,
-    traffic_penalty,
 )
 from src.pace_model import NoiseModel, PaceModel, load_circuit
 from src.pit_data import DRY_COMPOUNDS
@@ -236,14 +237,42 @@ def test_successful_pass_puts_the_attacker_ahead():
     assert end["SLO"] >= end["FAS"] + PASS_GAP_QUANTILES_S[0]
 
 
-def test_slower_car_close_behind_only_loses_dirty_air():
+def test_slower_car_close_behind_is_towed_not_held_up():
     setup = synthetic_setup(base_pace={"FAS": 80.0, "SLO": 82.0}, overtake_factor=NO_PASS)
     race = lap_start(setup, [0.5])
 
     resolve(setup, race)
 
-    assert race_car(race, "SLO").traffic_penalty == pytest.approx(traffic_penalty(0.5, 0.0))
-    assert race_car(race, "SLO").traffic_penalty > 0
+    # dirty air minus the measured tow; the car ahead had a normal lap
+    follow = setup.overtake_model["follow"]
+    assert race_car(race, "SLO").traffic_penalty == pytest.approx(follow_loss(0.5, -2.0, 0.0, follow))
+    assert race_car(race, "SLO").traffic_penalty < 0
+
+
+def test_a_train_passes_the_leaders_delay_back():
+    # FA1 is held up behind SLO; FA2, as fast as FA1 and close behind it,
+    # takes on part of FA1's lost time (train effect)
+    setup = synthetic_setup(base_pace={"SLO": 82.0, "FA1": 80.0, "FA2": 80.0}, overtake_factor=NO_PASS)
+    race = lap_start(setup, [0.7, 0.8])
+
+    end = resolve(setup, race)
+
+    follow = setup.overtake_model["follow"]
+    fa1 = race_car(race, "FA1").traffic_penalty
+    assert fa1 > 1.0
+    assert race_car(race, "FA2").traffic_penalty == pytest.approx(follow_loss(0.8, 0.0, fa1, follow))
+    assert sorted(end, key=end.get) == ["SLO", "FA1", "FA2"]
+
+
+def test_drs_train_lowers_the_pass_probability():
+    setup = synthetic_setup(base_pace=PAIR_PACE)
+    defender, attacker = lap_start(setup, [0.6]).cars
+
+    alone, _ = battle_probability(setup, attacker, defender, 0.6, 1.0, 5)
+    in_train, _ = battle_probability(setup, attacker, defender, 0.6, 1.0, 5, defender_gap=0.7)
+    far_ahead, _ = battle_probability(setup, attacker, defender, 0.6, 1.0, 5, defender_gap=3.0)
+
+    assert in_train < alone == far_ahead
 
 
 def test_penalty_resets_to_zero_in_clean_air():
@@ -334,7 +363,7 @@ def test_rejoining_into_a_train_costs_race_time(seed):
 
     stop = train.pit_log.iloc[0]
     assert stop["pit_loss"] == clean.pit_log.iloc[0]["pit_loss"]
-    assert stop["gap_ahead"] < 1.0
+    assert stop["gap_ahead"] < MAX_ATTACK_GAP_S
     cost = car(train, "AAA").total_time - car(clean, "AAA").total_time
     assert cost > 0
     assert cost == pytest.approx(train.snapshots.query("driver == 'AAA'")["traffic_penalty"].sum(), abs=0.01)

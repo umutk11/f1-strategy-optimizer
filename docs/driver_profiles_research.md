@@ -15,6 +15,8 @@ Purpose: give each driver an overtaking profile (attack and defence ratings and 
 
 ## 2. What the 2023–2024 data says
 
+> **Phase 6b update.** The base overtake model gained a DRS-train term, and the ratings were refitted on its out-of-fold logit. CV: base 0.14079, + car 0.13833, + car + driver (stored, sd 0.3 and 0.025) 0.13834; car attack only 0.13987, car defence only 0.13929. The car effect is still clear and the driver effect is still not. Ferrari 2024's attack fell from +0.17 to +0.08 (now `Balanced`), and Kick Sauber 2024 and Williams 2024 lost their `Strong defender` label. Part of the old ratings was the DRS-train effect. The tables below are the Phase 6 fit. The current values are in `config/driver_profiles.json` and the README.
+
 **Data.** The model battles of the overtaking model: 14,460 battles within 2.5 s from 45 races, with 1,077 passes. Battles between team-mates (1,467, pass rate 5.4% against 7.7%) are left out of the rating fit, because team orders decide many of them. Each battle's offset is the base model's out-of-fold logit (5-fold grouped by race). The offset already holds gap, DRS, pace advantage, tyre age and circuit, so the ratings cannot pick up car pace or tyres.
 
 **Model.** `logit = offset + attack[attacker] − defence[defender]`. It is a penalised (MAP) logistic regression with a Normal(0, sd) prior on every rating, solved by Newton steps. The standard errors are posterior sds (Laplace approximation). Two kinds of entity were tried:

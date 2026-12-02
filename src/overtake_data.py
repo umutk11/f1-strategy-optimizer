@@ -124,7 +124,7 @@ def hardness(compound):
 BATTLE_COLUMNS = [
     "season", "round", "race_id", "event", "circuit", "lap_number", "total_laps", "race_fraction",
     "driver", "team", "opponent", "opponent_team", "same_team", "position",
-    "gap_s", "drs_enabled", "drs_available",
+    "gap_s", "drs_enabled", "drs_available", "opponent_gap_s", "defender_drs_available",
     "compound", "opponent_compound", "compound_step",
     "tyre_life", "opponent_tyre_life", "tyre_age_diff",
     "expected_lap_s", "opponent_expected_lap_s", "pace_advantage_s",
@@ -142,7 +142,7 @@ def battle_candidates(laps):
     laps = laps.assign(start_position=start_position)
     rival = laps[RACE_KEYS + [
         "driver", "lap_number", "team", "compound", "tyre_life", "expected_lap_s", "lap_time_s",
-        "position", "pit_in_raw", "pit_out_lap", "wet_lap", "track_status",
+        "position", "pit_in_raw", "pit_out_lap", "wet_lap", "track_status", "gap_ahead",
     ]].add_prefix("opponent_").rename(columns={
         "opponent_season": "season", "opponent_round": "round",
         "opponent_driver": "car_ahead", "opponent_lap_number": "lap_number",
@@ -182,6 +182,10 @@ def extract_battles(laps, max_gap=BATTLE_GAP_S):
     b["gap_s"] = b["gap_ahead"]
     b["drs_enabled"] = drs_enabled(b["season"], b["racing_lap_index"])
     b["drs_available"] = b["drs_enabled"] & b["gap_s"].lt(DRS_GAP_S)
+    # the defender's own gap to the car ahead of it: with DRS from that car it
+    # is the middle of a DRS train
+    b["opponent_gap_s"] = b["opponent_gap_ahead"]
+    b["defender_drs_available"] = b["drs_enabled"] & b["opponent_gap_s"].lt(DRS_GAP_S)
     # positive = follower on the softer compound / the fresher set / the faster car
     b["compound_step"] = hardness(b["opponent_compound"]) - hardness(b["compound"])
     b["tyre_age_diff"] = b["opponent_tyre_life"] - b["tyre_life"]
