@@ -205,7 +205,7 @@ Run: `python -m src.ml_pace_model`
 - **In/out split:** `split_pit_loss(circuit, loss)` in `src/pit_model.py` puts `pit_loss_in_lap_s` (5.0 s at Monza, in `config/circuits.json`) on the in-lap and the rest (20.0 s for a typical stop) on the out-lap. The split comes from the model-free Monza 2024 check below (+5.0 s in-lap, +20.2 s out-lap; the pit lane is mostly after the line). The random stationary time from `sample_pit_loss` therefore lands on the out-lap.
 - **Rejoin:** `update_timing` re-sorts the field after each lap, so the stopping car drops behind cars that were closer than the loss. `record_rejoins(race)`, called after `update_timing`, adds one entry per stop to `RaceState.pit_log` at the end of the out-lap: lap, driver, old/new compound, loss, position before/after, and the cars just ahead and behind on the road (`rejoin_ahead`, `rejoin_behind`, `gap_ahead`, `gap_behind`). These come from the other cars' line-crossing times on any lap, so a lapped car can be the neighbour.
 - The replay feeds real lap times, which already contain the pit loss, so it never calls `apply_pit_stop`; it only sets `pit_out` from `IsPitOutLap`.
-- A timing snapshot is saved after every lap to `outputs/timing_snapshots.csv` (with `pit_in` and `pit_out` columns).
+- A timing snapshot is saved after every lap to `outputs/timing_snapshots.csv` (with `pit_in`, `pit_out` and `traffic_penalty` columns; the replay's `traffic_penalty` is 0, since real lap times already contain traffic).
 
 Check: `python -m src.models` replays the real Monza 2024 lap times through the timing system. Gaps match the official result for every car except MAG and RIC, which differ by exactly their 10 s and 15 s time penalties (penalties are not in the lap data).
 
@@ -319,21 +319,20 @@ Run: `python -m src.pit_decision` (fits, saves the JSON, prints CV, calibration,
 
 ## Race Simulator
 
-`src/race_simulator.py` runs a full race lap by lap from the models above. `build_setup("monza")` fits the pace, noise and start models on Monza 2024 and loads the pit decision model with Monza's stint limits. `simulate_race(setup, rng, forced_strategies=None, retirements=None)` returns the final `RaceState`, the per-lap timing snapshots, the pit log, each classified car's strategy and any strategy-rule violations.
+`src/race_simulator.py` runs a full race lap by lap from the models above. `build_setup("monza")` fits the pace, noise and start models on Monza 2024 and loads the pit decision model with Monza's stint limits, the overtaking model and the driver profiles. `simulate_race(setup, rng, forced_strategies=None, retirements=None)` returns the final `RaceState`, the per-lap timing snapshots, the pit log, the overtake log, each classified car's strategy and any strategy-rule violations.
 
 **Inputs.** The grid comes from the official `GridPosition`, and pit-lane starters go to the back. Starting compounds and tyre age come from the real lap 1 (age = `TyreLife` − 1, so ALO, STR, BOT and ZHO start on used sets). `forced_strategies={driver: [Stint, ...]}` makes a car run fixed pit laps and compounds while the rest use the decision model. Phase 8 will use this to score a chosen strategy. `retirements={driver: lap}` retires a car at the end of that lap. TSU has no clean laps (he was out on lap 7), so he has no pace and is left out: 19 cars are simulated.
 
 **One lap** (all running cars, in step):
 
 ```text
-lap_time = predict_lap_time(compound, tyre_age + 1, lap_number, gap_ahead)   # fuel and dirty air included
-         + lap noise                                                         # AR(1) + per-race pace offset, drawn up front
+clean-air lap = predict_lap_time(compound, tyre_age + 1, lap_number)   # fuel included, no dirty air
+              + lap noise                                              # AR(1) + per-race pace offset, drawn up front
+final lap     = resolve_traffic(clean-air laps)                         # dirty air, hold-ups and passes
 ```
 
-- `gap_ahead` is the interval to the car ahead at the start of the lap, the same way the pace model's `GapAhead` is measured. Below 1.0 s, the dirty-air penalty (+0.23 s) applies.
 - **Out-lap:** the base lap uses the old set, one lap older, plus the out-lap share of the pit loss. That is how the pit loss was measured (against staying out), so the new tyre's benefit is not counted twice.
-- `resolve_traffic(race, lap_times)` is the single place where Phase 6 will turn raw lap times into final ones. For now it returns them unchanged.
-- `complete_lap`, `update_timing`, `record_rejoins` (for cars that just did an out-lap), then the pit decisions, `apply_pit_stop`, `update_timing` again, and a `timing_snapshot`.
+- Order of operations: start-of-lap order, clean-air laps, `resolve_traffic`, `complete_lap`, `update_timing`, `record_rejoins` (for cars that just did an out-lap), then the pit decisions, `apply_pit_stop`, `update_timing` again, and a `timing_snapshot`. Traffic is resolved before the line, so the rejoin log sees the final order.
 - **Finish:** the race ends when the leader completes lap 53. A car whose last crossing came after that has finished one lap down, as in a real race.
 
 **Start model (lap 1).** The pace model excludes lap 1, so the start is fitted separately. FastF1 times lap 1 from the start for every car, so the lap-1 time already includes the standing start, the grid stagger and the first-lap bunching. The excess over the predicted lap 1 (fresh-fuel pace, same tyre) is regressed on the grid slot (0 = pole), using the 19 Monza 2024 drivers:
@@ -357,39 +356,83 @@ A car that pits gets a compound from `choose_compound`, a loss from `sample_pit_
 
 **Timing fix.** At the flag, `update_timing` now counts laps down from lap counts (`leader.lap - car.lap`). Before, a finished car whose gap was more than one leader lap (after a stop on the last lap, for example) showed one lap too many: `+1 LAP` on the lead lap, or `+2 LAPS` when only one lap down. The replay output (`outputs/timing_snapshots.csv`) is unchanged.
 
-**Validation** (`python -m src.race_simulator`, 200 seeded races, 12.6 s; the real values are the real lap times run through the same timing code, so MAG's 10 s and RIC's 15 s time penalties are not included):
+**Traffic and overtaking (Phase 6).** `resolve_traffic(setup, race, lap_times, form, rng)` turns the clean-air laps into final ones, using the overtaking model and the driver profiles below:
 
-| | Simulated (200 races) | Real Monza 2024 |
-|---|---|---|
-| Winner | PIA 34%, NOR 26%, LEC 24% | LEC |
-| Winner race time, median (p10–p90) | 4467.7 s (4448.9–4482.1) | 4480.7 s |
-| Race time bias per driver, official top 6 (sim median − real) | +1.4 s | — |
-| Race time bias per driver, all lead-lap drivers | −5.5 s (MAE 7.5 s) | — |
-| P1 → P10 gap, median (p10–p90) | 69.0 s (52.4–79.3) | 67.5 s |
-| Finishing order vs official: Spearman / mean abs. position error | 0.84 / 2.4 places | 1.00 / 0.2 (penalties) |
-| 1 / 2 / 3+ stops | 54 / 44 / 2% | 47 / 47 / 5% |
-| Mean stops | 1.48 | 1.58 |
-| First stop lap p25 / median / p75 | 15 / 19 / 24 | 13 / 15 / 19 |
-| Invalid strategies | 0% | 0% |
+- **Who fights whom.** Cars on the same lap are taken front to back in road order at the start of the lap. Each car fights the car directly ahead of it (the defender). The gap is the start-of-lap interval.
+- **Pace advantage** = defender's expected clean-air lap − attacker's: `predict_lap_time` without noise, plus each driver's mean noise over the race. That mean is the driver's form in this race, like the per-race clean-air fit behind the battle data's `pace_advantage_s`.
+- **Pass chance** (gap ≤ 2.5 s): `overtake_probability` with the gap, pace advantage, tyre-age difference, `drs_available(gap, lap, season)`, the circuit's `overtake_factor` and `battle_ratings`. DRS enters here: it is locked on lap 1 (the racing-lap index is the lap number until Phase 7 adds restarts), and within 1 s it is in the measured gap curve (×1.9 odds against a locked DRS).
+- **Pass or not.** The pass happens when the *rank* of the attacker's lap noise against the defender's, Φ((noise_att − noise_def) / sd), is below the pass chance. The rank is uniform, so the pass rate is the model's. But passes fall on the laps where the attacker is relatively quick, as in the data (the passed defender lost 1.1 s on that lap, a held one 0.1 s). With an independent draw, traffic per car was 19.0 s instead of 15.7 s (60-race check, earlier variant), because a pass could happen on a lap where the attacker was relatively slow. Without lap noise (unit tests) it is a plain `rng` draw.
+- **Pass:** the attacker gains at most one place, and the defender crosses the line behind it.
+- **No pass:** the attacker crosses the line behind every car that was ahead of it. A faster car therefore loses its pace advantage there.
+- **Every attacker** gets the dirty-air part of `traffic_penalty` (0.61 s × (1 − gap/1.0)). A car that is not faster and not too close loses only this.
+- **Order floor.** A car may not cross the line closer than the smallest measured gap behind the car it has not passed. One that would is placed at a gap drawn from the measured distribution: `FOLLOW_GAP_QUANTILES_S` (gap after a held-up lap, p5 0.20, p25 0.42 = `MIN_FOLLOW_GAP_S`, median 0.56 s) or `PASS_GAP_QUANTILES_S` (attacker ahead after a pass, p5 0.30, median 1.24 s). A fixed 0.42 s floor put 139 battle-laps per race at exactly 0.42 s (real: 2 in 0.40–0.42 s), and each of these laps then got a high pass chance.
+- **Recorded:** `CarState.traffic_penalty` and the snapshot column `traffic_penalty` hold the time traffic added to the lap (final − clean-air, 0 in clean air). This includes a defender pushed back by a pass. `RaceState.overtake_log` / `SimulatedRace.overtake_log` (`outputs/simulated_overtake_log.csv`) has one row per battle within 2.5 s: lap, attacker, defender, gap, pace advantage, DRS, probability, success.
+- **Rules.**
+  - Lap 1 has no battles, since the start model already holds the first-lap bunching.
+  - Only same-lap cars fight. A lapped car neither defends nor holds a leader up (blue flags), and it races other lapped cars on its own lap. Unlapping is not modelled.
+  - A car on its **out-lap** neither fights nor holds anyone up. It is in the pit lane at the line, and the measured pit loss already holds out-lap traffic. From the next lap it is a normal car, so a car that rejoins behind a train pays for it.
+  - **In-laps** fight normally, because the stop is decided at the end of the lap. The battle data leaves both kinds of lap out.
+- **RNG.** Pass and gap draws use their own stream, seeded from the race `rng`. A different number of battles therefore does not shift the start and pit-stop draws. The same seed gives the same race.
 
-- **Pace is unbiased where it matters.** Each front-runner's own median race time is within a few seconds of reality: LEC +2.9, PIA +0.1, NOR 0.0 and VER −0.1 s (100 races). The simulated winner is 13 s faster because it is the fastest of 19 noisy draws. The per-race pace offset (0.33 s/lap) gives each driver a race-time std of about 17 s. The single real race is one draw.
-- **Midfield is too fast** (ALO −19 s, RIC −23 s, COL −14 s). Without a traffic model, a faster car is never held up. This is the gap Phase 6 has to close.
-- **Stops:** the simulator gives 44% two-stoppers, against 47% in reality and 34% in the decision model's own check, where pace drop was sampled. It still stops later (median lap 19 vs 15). As noted above, the Medium target (16.9 laps) is partly learned from 2023, and Medium graining cut 2024 stints short. Nothing was tuned toward these numbers.
-- **Order:** McLaren usually win on pure pace. LEC's real win came from a one-stop and track position, which needs the Phase 6 overtaking model.
+**Double counting: how traffic is applied.** The pace model's dirty-air term (+0.23 s below 1 s, from the Monza 2024 fit) is no longer used. The clean-air lap uses `gap_ahead=None`, and all following costs come from `resolve_traffic`. On Monza 2024's held-up laps under 1 s, the measured loss is 0.25 s against 0.35 s from the pooled `traffic_penalty` (pooled data: 0.46 vs 0.46 s). The second double count was larger. `traffic_penalty`'s held-up term (1.01 × pace advantage, nose to tail) is the measured *average* of being stuck behind, and the order floor is that same hold-up done mechanically. With both applied (60 races), the loss on held-up laps was too high:
 
-**Limitations (Phase 5):**
+| Held-up laps, gap bin (s) | 0–0.5 | 0.5–1 | 1–1.5 | 1.5–2 | 2–2.5 |
+|---|---|---|---|---|---|
+| Measured, attacker faster (pooled battles) | 0.95 | 0.62 | 0.47 | 0.35 | 0.25 |
+| Sim, full `traffic_penalty` + floor | 1.23 | 0.97 | 0.61 | 0.35 | 0.19 |
+| **Sim, dirty air + floor (used)** | **0.98** | **0.77** | **0.42** | **0.16** | **0.07** |
+| Measured, attacker not faster | 0.55 | 0.10 | 0.04 | −0.02 | −0.02 |
+| Sim, dirty air + floor (used) | 0.91 | 0.47 | 0.15 | 0.07 | 0.04 |
 
-- There is no overtaking model: order follows time, and the dirty-air penalty is the only cost of following (Phase 6).
-- There are no Safety Car or VSC periods: the status is always green, and the hooks are `track_status` / `neutral_lap_count` (Phase 7).
+With both applied, the bias of the official top 6 was +12.0 s and the lead-lap bias +6.8 s. So the simulator uses the dirty-air term plus the floor. It is closest where most of the time is lost (under 1.5 s), and it misses the measured approach loss at 1.5–2.75 s.
+
+**Rejoining into traffic costs time (checkpoint).**
+
+- **Controlled test** (`test_rejoining_into_a_train_costs_race_time`): the same seed (so the same pit loss) is run twice. A car 1 s/lap faster stops on lap 21 and rejoins within 1 s of a four-car train. In the second run the train is retired on lap 2, so the car rejoins in clean air. The race time difference equals the summed `traffic_penalty`: mean **2.1 s** over 20 seeds (0–8 s; 0 when a long stop drops the car 9 s behind the train). The same test with a car 4.5 s/lap faster costs 8.0 s.
+- **At Monza** (100 races, 2,758 stops): traffic in the 5 laps after the out-lap is 2.7 s (median 2.0) after a rejoin less than 1 s behind a car, 2.2 s at 1–2.5 s, 1.4 s at 2.5–5 s, and 0.3 s with more than 5 s of clear road. That is about **2.4 s** for rejoining into traffic.
+
+**Validation** (`python -m src.race_simulator`, 200 seeded races, 29.8 s (Phase 5: 12.6 s). The real values are the real lap times run through the same timing code, so MAG's 10 s and RIC's 15 s time penalties are not included. Passes are from the battle dataset, both cars racing):
+
+| | Phase 5 (no traffic) | **Phase 6 (traffic + passes)** | Real Monza 2024 |
+|---|---|---|---|
+| Winner | PIA 34%, NOR 26%, LEC 24% | PIA 34%, NOR 32%, LEC 20%, SAI 6% | LEC |
+| Winner race time, median (p10–p90) | 4467.7 s (4448.9–4482.1) | 4474.6 s (4455.3–4491.4) | 4480.7 s |
+| Race time bias per driver, official top 6 (sim median − real) | +1.4 s | +9.0 s | — |
+| Race time bias per driver, all lead-lap drivers | −5.5 s (MAE 7.5 s) | +3.2 s (MAE 6.7 s) | — |
+| P1 → P10 gap, median (p10–p90) | 69.0 s (52.4–79.3) | 70.3 s (54.7–79.9) | 67.5 s |
+| Finishing order vs official: Spearman / mean abs. position error | 0.84 / 2.4 places | 0.84 / 2.4 places | 1.00 / 0.2 (penalties) |
+| On-track passes per race | 0 | 45.0 | 32 (2023: 21) |
+| Traffic time per car | 0 | 12.1 s | ≈ 3.6 s (see below) |
+| 1 / 2 / 3+ stops | 54 / 44 / 2% | 57 / 41 / 2% | 47 / 47 / 5% |
+| Mean stops | 1.48 | 1.45 | 1.58 |
+| First stop lap p25 / median / p75 | 15 / 19 / 24 | 16 / 20 / 25 | 13 / 15 / 19 |
+| Invalid strategies | 0% | 0% | 0% |
+
+- **Midfield fixed, front now too slow.** Per driver (sim median − real): ALO −19 → −3.7 s, RIC −23 → −10.9 s, COL −14 → −0.7 s. The front got slower: LEC +2.9 → +15.5, SAI +17.2, PIA +6.8, HAM +7.5, NOR +2.3, VER +4.6 s. Midfield time MAE improved, but the field as a whole now loses too much time in traffic.
+- **Root cause: too much traffic.** On Monza 2024's real held-up laps (within 2.75 s), the measured loss is 1.7 s per car. The pooled `traffic_penalty` on those same laps gives 3.5 s, because Monza's slipstream offsets dirty air. Passed defenders lose another ≈ 1.9 s per car, which gives the ≈ 3.6 s above. The simulator gives 12.1 s.
+- **Where the extra time comes from.** The sim has about twice as many battle-laps under 0.5 s as reality (107 vs 53 per race). Its cars are also more evenly matched there: mean pace advantage 0.3–0.4 s, against 0.65–0.85 s in reality. Cars of equal pace sit too close too long, mostly in the first stint. Passes on laps 1–19 are 17 per race in the sim against 5 in reality. From lap 20 on they match (26 vs 27). Two likely causes are measurable but not modelled:
+  - a DRS train, where the defender also has DRS from the car ahead, which the model has no feature for;
+  - lap times of a car that follows closely move with the car ahead. The relative noise is 0.52 s within 1 s against 0.68 s apart. Coupling this (×0.77) moved the lead-lap bias by ≈ 2 s and the top-6 bias by 0.3 s, so it was left out.
+- **The pit decision model still behaves.** Stops shift slightly toward one-stops (57/41% vs 54/44%), and the first stop is one lap later. No strategy is invalid. `pace_drop_s` uses the final lap times, including traffic, as `pit_data` does on real laps.
+- **LEC's one-stop win is not more likely yet** (20% vs 24%). Traffic costs the front-runners more than it rewards track position. The real race had fewer early battles.
+- **Nothing was tuned toward these numbers.** Every rule above comes from the battle data. The one choice made after seeing the validation is the double-counting fix. It was checked against the measured held-up loss in the table, not against race times.
+
+**Limitations (Phase 6):**
+
+- Traffic is too costly at Monza (12 s vs ≈ 3.6 s per car). The next step is a per-circuit traffic scale, measured on the battle data with shrinkage like the overtake factor, plus a DRS-train feature in the pass model.
+- The 1.5–2.75 s approach loss of a faster car is not applied (see the double-counting table).
+- At most one place is gained per car per lap. A chain of passes in one lap can leave a car behind one it has just passed, which is rare.
+- In-laps fight because stops are decided at the end of the lap. Out-lap traffic sits inside the pit loss.
+- There are no Safety Car or VSC periods: the status is always green. The hooks are `track_status` / `neutral_lap_count` and the racing-lap index for DRS (Phase 7).
 - One race at a time: Monte Carlo is a loop over seeds (Phase 9).
 - No penalties, damage or random retirements. A car more than one lap down is treated as finishing one lap down (rare: about 1 race in 200 here).
 - The out-lap and cold tyres are inside the pit loss. There is no separate warm-up model.
 
-Outputs: `outputs/simulated_race_snapshots.csv` and `outputs/simulated_pit_log.csv` (seed 0).
+Outputs: `outputs/simulated_race_snapshots.csv` (with `traffic_penalty`), `outputs/simulated_pit_log.csv` and `outputs/simulated_overtake_log.csv` (seed 0).
 
 ## Overtaking Model
 
-`src/overtake_data.py` builds the battle dataset and `src/overtake_model.py` fits and serves the model. The research and the measurements are in `docs/overtaking_research.md`. This phase only provides the parts; `resolve_traffic` in the simulator does not use them yet.
+`src/overtake_data.py` builds the battle dataset and `src/overtake_model.py` fits and serves the model. The research and the measurements are in `docs/overtaking_research.md`. `resolve_traffic` in the simulator uses them (see Race Simulator).
 
 **Data.** A battle is a lap that a car starts no more than 5 s behind the car directly ahead on the same lap. The data is the 2023–2024 OpenF1 laps, giving 21,418 battles from 45 races (Brazil 2024 is wet and has none), stored in `data/processed/overtake_battles_2023_2024.csv.gz`. These laps are left out: lap 1, restart laps, SC/VSC/red laps, in/out laps of either car, wet laps and incident laps. A battle counts as a pass when the follower crosses the line ahead. OpenF1's `overtakes` endpoint confirms 98% of these passes on 12 races. `pace_advantage_s` is the gap between the two cars' expected clean-air laps, from a per-race fit on laps with no car within 3 s ahead. A follower's battle laps are never in its own fit.
 
@@ -402,6 +445,8 @@ Outputs: `outputs/simulated_race_snapshots.csv` and `outputs/simulated_pit_log.c
 | `TRAFFIC_GAP_S` | 2.75 s | a car 0.5 s/lap faster loses ≥ 0.1 s from this gap in |
 | `MIN_FOLLOW_GAP_S` | 0.42 s | gap at the line after a lap stuck behind (lower quartile, median 0.56 s) |
 | `MAX_ATTACK_GAP_S` | 2.5 s | no pass from further back (0.1% of laps at 2–2.5 s) |
+| `FOLLOW_GAP_QUANTILES_S` | 0.20, 0.34, 0.42, … 1.18 s | gap at the line after a held-up lap at p5, p15, …, p95 (`held_up_gaps`) |
+| `PASS_GAP_QUANTILES_S` | 0.30, 0.63, 0.81, … 2.87 s | attacker ahead at the line after a pass, same levels (`passed_gaps`; median 1.24 s) |
 
 `traffic_penalty(gap_s, pace_advantage_s)` = 0.61 s × max(1 − gap/1.0, 0) + 1.01 × max(pace advantage, 0) × max(1 − gap/2.75, 0). This is the time lost on a lap without a pass. Nose to tail, a faster car loses all of its advantage. At 1.5 s it loses 45% of it.
 
@@ -436,7 +481,7 @@ Calibration by decile (CV, predicted/observed): 0.6/0.6, 1.2/1.0, 2.5/2.0, 5.5/5
 **API.** These functions are for the integration and driver-profile phases:
 
 - `overtake_probability(features, model)` takes scalars or arrays: `gap_s`, `pace_advantage_s`, `tyre_age_diff`, `drs_available`. Optional inputs are `circuit_overtake_factor` (default 1), `attacker_rating` and `defender_rating`. The two ratings are logit offsets that default to 0 and are where driver profiles plug in. It returns 0 beyond 2.5 s.
-- `load_overtake_model()`, `circuit_overtake_factor(model, circuit)`, `drs_available(gap_s, racing_lap_index, season=2024)`, `traffic_penalty(gap_s, pace_advantage_s)`.
+- `load_overtake_model()`, `circuit_overtake_factor(model, circuit)`, `drs_available(gap_s, racing_lap_index, season=2024)`, `traffic_penalty(gap_s, pace_advantage_s)`, `sample_gap(quantiles, rng)` (one draw from the gap quantiles above).
 
 **Limitations.**
 

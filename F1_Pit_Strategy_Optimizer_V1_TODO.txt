@@ -214,29 +214,29 @@ Başlangıç kuralı:
 [x] Trafik eşiğini belirle (örnek: 1.2 saniye).
 [x] DRS eşiğini belirle (örnek: 1.0 saniye).
 [x] Sürücü atak/savunma profillerini veriden çıkar ve geçiş modeline bağla.
-[] Her araç için önündeki aracı bul.
-[] Öndeki araçla zaman farkını hesapla.
-[] Takip eden araç temiz havada daha hızlı mı kontrol et.
-[] Yakın ve daha hızlıysa traffic_penalty uygula.
-[] Traffic penalty'yi ayrı bir alanda kaydet.
-[] DRS bölgesi için pace/atak avantajı ekle.
+[x] Her araç için önündeki aracı bul.
+[x] Öndeki araçla zaman farkını hesapla.
+[x] Takip eden araç temiz havada daha hızlı mı kontrol et.
+[x] Yakın ve daha hızlıysa traffic_penalty uygula.
+[x] Traffic penalty'yi ayrı bir alanda kaydet.
+[x] DRS bölgesi için pace/atak avantajı ekle.
 [x] Geçiş olasılığı fonksiyonunu yaz.
 [x] Geçiş için girdiler ekle:
     gap, pace advantage, tyre age difference, DRS, circuit overtake factor.
-[] Rastgele sayı ile geçiş başarılı mı belirle.
-[] Başarılı geçişte araçların sıralamasını güncelle.
-[] Başarısız geçişte takip eden araca trafik cezasını sürdür.
+[x] Rastgele sayı ile geçiş başarılı mı belirle.
+[x] Başarılı geçişte araçların sıralamasını güncelle.
+[x] Başarısız geçişte takip eden araca trafik cezasını sürdür.
 [x] Circuit overtake factor parametresini config dosyasına taşı.
 
 Test senaryoları
 ---------------
-[] Hızlı araç, yavaş aracın 0.7 sn arkasında: trafik cezası görüyor.
-[] Hızlı araç DRS aralığında: geçiş olasılığı artıyor.
-[] Araç boş piste çıkıyor: trafik cezası sıfırlanıyor.
-[] Monaco-benzeri düşük geçiş faktöründe geçiş daha zor oluyor.
+[x] Hızlı araç, yavaş aracın 0.7 sn arkasında: trafik cezası görüyor.
+[x] Hızlı araç DRS aralığında: geçiş olasılığı artıyor.
+[x] Araç boş piste çıkıyor: trafik cezası sıfırlanıyor.
+[x] Monaco-benzeri düşük geçiş faktöründe geçiş daha zor oluyor.
 
 Kontrol noktası:
-[] Pit sonrası trafiğe dönen aracın yarış süresine ölçülebilir maliyet ekleniyor.
+[x] Pit sonrası trafiğe dönen aracın yarış süresine ölçülebilir maliyet ekleniyor.
 
 
 FAZ 7 — SAFETY CAR SENARYOLARI

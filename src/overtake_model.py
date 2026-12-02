@@ -30,6 +30,11 @@ TRAFFIC_PARAMS = {
 }
 # no pass from further back within one lap (0.1% of laps at 2-2.5 s)
 MAX_ATTACK_GAP_S = 2.5
+# Gap at the line after a lap stuck behind (held_up_gaps) and after a pass
+# (passed_gaps, attacker ahead by), at GAP_LEVELS; measured by main()
+GAP_LEVELS = (0.05, 0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 0.95)
+FOLLOW_GAP_QUANTILES_S = (0.2, 0.34, 0.42, 0.47, 0.53, 0.59, 0.65, 0.73, 0.85, 1.18)
+PASS_GAP_QUANTILES_S = (0.3, 0.63, 0.81, 0.96, 1.16, 1.35, 1.59, 1.88, 2.23, 2.87)
 # DRS_GAP_S (1.0 s) is the sporting rule, imported from overtake_data
 
 CIRCUIT_PRIOR_SDS = (0.25, 0.5, 1.0, 2.0)
@@ -243,12 +248,24 @@ def fit_traffic_penalty(battles):
     }, table, gaps
 
 
-def held_up_gaps(battles):
+def held_up_gaps(battles, levels=(0.05, 0.1, 0.25, 0.5, 0.75)):
     # gap at the line after a lap stuck behind: attacker clearly faster
     # (> 0.5 s), started within 0.8 s, no pass
     held = held_up_battles(battles)
     held = held[held["pace_advantage_s"].gt(0.5) & held["gap_s"].lt(0.8)]
-    return held["gap_end_s"].quantile([0.05, 0.1, 0.25, 0.5, 0.75])
+    return held["gap_end_s"].quantile(levels)
+
+
+def passed_gaps(battles, levels=GAP_LEVELS):
+    # how far ahead the attacker crosses the line after a pass
+    passed = model_battles(battles)
+    passed = passed[passed["passed"]]
+    return (-passed["gap_end_s"]).quantile(levels)
+
+
+def sample_gap(quantiles, rng):
+    # one draw from a distribution given by its quantiles at GAP_LEVELS
+    return float(np.interp(rng.random(), GAP_LEVELS, quantiles))
 
 
 # ---------------------------------------------------------------- tables
@@ -360,9 +377,10 @@ def main():
     print(f"Battles (gap <= 5 s): {len(battles)}, races: {battles['race_id'].nunique()}")
     show("Pass rate and time lost (laps without a pass) by start-of-lap gap", gap_table(battles))
     show("Pass rate by gap, DRS enabled or not (columns)", drs_table(battles))
-    traffic, bins, gaps = fit_traffic_penalty(battles)
+    traffic, bins, _ = fit_traffic_penalty(battles)
     show(f"Time lost vs clean air by gap (> {FAR_GAP_S} s reference), laps without a pass", bins)
-    show("Gap at the line after a held-up lap (faster by > 0.5 s, started < 0.8 s)", gaps.to_frame("gap_end_s"))
+    show("Gap at the line after a held-up lap (faster by > 0.5 s, started < 0.8 s) and after a pass (ahead by)",
+         pd.DataFrame({"held_up": held_up_gaps(battles, GAP_LEVELS), "passed": passed_gaps(battles)}), 2)
     print(f"\nTraffic penalty: {traffic}")
 
     data = model_battles(battles)

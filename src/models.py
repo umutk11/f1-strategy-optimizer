@@ -29,6 +29,7 @@ SNAPSHOT_COLUMNS = [
     "safety_car",
     "pit_in",
     "pit_out",
+    "traffic_penalty",
 ]
 
 
@@ -62,6 +63,8 @@ class CarState:
     out_lap_loss: float = 0.0
     # details of the stop in progress, written to RaceState.pit_log on rejoin
     pending_stop: dict = None
+    # seconds that traffic added to the lap just completed (0 in clean air)
+    traffic_penalty: float = 0.0
 
 
 @dataclass
@@ -74,6 +77,8 @@ class RaceState:
     safety_car: bool = False
     # one entry per completed pit stop, see record_rejoins
     pit_log: list = field(default_factory=list)
+    # one entry per battle (attacker within MAX_ATTACK_GAP_S), see race_simulator.resolve_traffic
+    overtake_log: list = field(default_factory=list)
 
 
 def create_cars(results, start_compounds, start_tyre_age=None):
@@ -242,6 +247,7 @@ def timing_snapshot(race, scenario_id):
             "safety_car": race.safety_car,
             "pit_in": car.pit_in,
             "pit_out": car.pit_out,
+            "traffic_penalty": round(car.traffic_penalty, 3),
         }
         for car in race.cars
     ]

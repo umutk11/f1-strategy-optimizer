@@ -2,15 +2,24 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.models import FINISHED, RETIRED
-from src.pace_model import NoiseModel, PaceModel
+from src.models import FINISHED, RETIRED, CarState, RaceState, apply_pit_stop
+from src.overtake_model import (
+    FOLLOW_GAP_QUANTILES_S,
+    PASS_GAP_QUANTILES_S,
+    circuit_overtake_factor,
+    load_overtake_model,
+    traffic_penalty,
+)
+from src.pace_model import NoiseModel, PaceModel, load_circuit
 from src.pit_data import DRY_COMPOUNDS
 from src.pit_decision import load_model, with_max_stint_limits
 from src.race_simulator import (
     RaceSetup,
     StartModel,
+    battle_probability,
     build_setup,
     pace_drop,
+    resolve_traffic,
     restrict_compound_choice,
     simulate_race,
 )
@@ -22,31 +31,34 @@ TOTAL_LAPS = 6
 BASE_PACE = {"AAA": 80.0, "BBB": 82.0, "CCC": 90.0}
 
 
-def synthetic_setup(start_tyre_age=None):
+def synthetic_setup(start_tyre_age=None, base_pace=BASE_PACE, total_laps=TOTAL_LAPS,
+                    overtake_factor=1.0, grid_slot_s=0.0):
     pace_model = PaceModel(
-        driver_base_pace=BASE_PACE,
+        driver_base_pace=base_pace,
         compound_offset={"MEDIUM": 0.0, "HARD": 0.0},
         degradation_rate={"MEDIUM": 0.0, "HARD": 0.0},
         fuel_s_per_kg=0.0,
         start_fuel_kg=0.0,
-        total_laps=TOTAL_LAPS,
+        total_laps=total_laps,
     )
     circuit = {
-        "circuit_name": "Test", "total_laps": TOTAL_LAPS, "pit_loss_s": 25.0,
-        "pit_loss_in_lap_s": 5.0, "pit_model_circuit": "Monza",
+        "circuit_name": "Test", "total_laps": total_laps, "pit_loss_s": 25.0,
+        "pit_loss_in_lap_s": 5.0, "pit_model_circuit": "Monza", "overtake_factor": overtake_factor,
     }
     pit_model = with_max_stint_limits(load_model(), "Monza")
     return RaceSetup(
         circuit=circuit,
         pace_model=pace_model,
         noise_model=NoiseModel(driver_std={}, default_std=0.0, autocorrelation=0.0),
-        start_model=StartModel(loss_s=0.0, grid_slot_s=0.0, noise_std=0.0),
+        start_model=StartModel(loss_s=0.0, grid_slot_s=grid_slot_s, noise_std=0.0),
         pit_model=restrict_compound_choice(pit_model, pace_model.compound_offset),
         grid=pd.DataFrame({
-            "Abbreviation": list(BASE_PACE), "TeamName": ["T1", "T2", "T3"], "GridPosition": [1.0, 2.0, 3.0],
+            "Abbreviation": list(base_pace),
+            "TeamName": [f"T{i}" for i in range(len(base_pace))],
+            "GridPosition": [float(i + 1) for i in range(len(base_pace))],
         }),
-        start_compounds={driver: "MEDIUM" for driver in BASE_PACE},
-        start_tyre_age=start_tyre_age or {driver: 0 for driver in BASE_PACE},
+        start_compounds={driver: "MEDIUM" for driver in base_pace},
+        start_tyre_age=start_tyre_age or {driver: 0 for driver in base_pace},
     )
 
 
@@ -144,6 +156,7 @@ def test_seeded_race_is_reproducible(monza_setup):
 
     pd.testing.assert_frame_equal(first.snapshots, second.snapshots)
     pd.testing.assert_frame_equal(first.pit_log, second.pit_log)
+    pd.testing.assert_frame_equal(first.overtake_log, second.overtake_log)
     assert not first.snapshots.equals(other.snapshots)
 
 
@@ -163,3 +176,166 @@ def test_monza_strategies_are_valid_and_use_two_compounds(monza_setup, seed):
         assert len({s.compound for s in strategy} & set(DRY_COMPOUNDS)) >= 2
         assert sum(s.laps for s in strategy) == c.lap
         assert len(strategy) - 1 == c.pit_stops
+
+
+# ---------------------------------------------------------------- traffic
+
+PAIR_PACE = {"SLO": 82.0, "FAS": 80.0}
+# odds multipliers that make a pass (almost) impossible or certain
+NO_PASS, SURE_PASS = 1e-9, 1e9
+
+
+def lap_start(setup, gaps, lap=5, laps_done=None):
+    # cars in road order at the start of `lap`, each `gaps` behind the car ahead
+    cars, total_time = [], 400.0
+    for index, (driver, gap) in enumerate(zip(setup.pace_model.driver_base_pace, [0.0] + gaps)):
+        total_time += gap
+        cars.append(CarState(driver=driver, team=f"T{index}", lap=(laps_done or {}).get(driver, lap - 1),
+                             total_time=total_time, compound="MEDIUM", tyre_age=lap - 1))
+    return RaceState(circuit_name="Test", total_laps=10, cars=cars, current_lap=lap)
+
+
+def race_car(race, driver):
+    return next(c for c in race.cars if c.driver == driver)
+
+
+def resolve(setup, race, seed=0):
+    # clean-air laps are the base pace (no noise, fuel or tyre effects);
+    # returns each car's line-crossing time
+    lap_times = {c.driver: setup.pace_model.driver_base_pace[c.driver] for c in race.cars}
+    final = resolve_traffic(setup, race, lap_times, {c.driver: 0.0 for c in race.cars}, np.random.default_rng(seed))
+    return {d: race_car(race, d).total_time + t for d, t in final.items()}
+
+
+def test_fast_car_close_behind_is_held_up_and_the_penalty_is_recorded():
+    setup = synthetic_setup(base_pace=PAIR_PACE, overtake_factor=NO_PASS)
+    race = lap_start(setup, [0.7])
+
+    end = resolve(setup, race)
+
+    # FAS is 2 s/lap faster in clean air but stays behind
+    assert end["FAS"] >= end["SLO"] + FOLLOW_GAP_QUANTILES_S[0]
+    fas = race_car(race, "FAS")
+    assert fas.traffic_penalty == pytest.approx(end["FAS"] - (400.7 + 80.0))
+    assert fas.traffic_penalty > 0
+    assert race_car(race, "SLO").traffic_penalty == 0.0
+    battle = race.overtake_log[0]
+    assert (battle["attacker"], battle["defender"], battle["success"]) == ("FAS", "SLO", False)
+    assert battle["pace_advantage"] == pytest.approx(2.0)
+    assert battle["drs"]
+
+
+def test_successful_pass_puts_the_attacker_ahead():
+    setup = synthetic_setup(base_pace=PAIR_PACE, overtake_factor=SURE_PASS)
+    race = lap_start(setup, [0.7])
+
+    end = resolve(setup, race)
+
+    assert race.overtake_log[0]["success"]
+    assert sorted(end, key=end.get) == ["FAS", "SLO"]
+    assert end["SLO"] >= end["FAS"] + PASS_GAP_QUANTILES_S[0]
+
+
+def test_slower_car_close_behind_only_loses_dirty_air():
+    setup = synthetic_setup(base_pace={"FAS": 80.0, "SLO": 82.0}, overtake_factor=NO_PASS)
+    race = lap_start(setup, [0.5])
+
+    resolve(setup, race)
+
+    assert race_car(race, "SLO").traffic_penalty == pytest.approx(traffic_penalty(0.5, 0.0))
+    assert race_car(race, "SLO").traffic_penalty > 0
+
+
+def test_penalty_resets_to_zero_in_clean_air():
+    setup = synthetic_setup(base_pace=PAIR_PACE, overtake_factor=NO_PASS)
+    race = lap_start(setup, [0.7])
+    resolve(setup, race)
+    assert race_car(race, "FAS").traffic_penalty > 0
+
+    # next lap, with the car ahead out of reach
+    race_car(race, "FAS").total_time = race_car(race, "SLO").total_time + 5.0
+    resolve(setup, race)
+
+    assert race_car(race, "FAS").traffic_penalty == 0.0
+
+
+def test_drs_range_raises_the_pass_probability():
+    setup = synthetic_setup(base_pace=PAIR_PACE)
+    defender, attacker = lap_start(setup, [0.8]).cars
+
+    in_drs, drs = battle_probability(setup, attacker, defender, 0.8, 2.0, lap_number=5)
+    locked, locked_drs = battle_probability(setup, attacker, defender, 0.8, 2.0, lap_number=1)
+    outside, outside_drs = battle_probability(setup, attacker, defender, 1.5, 2.0, lap_number=5)
+
+    assert drs and not locked_drs and not outside_drs
+    assert in_drs > locked
+    assert in_drs > outside
+
+
+def test_monaco_like_circuit_makes_passing_harder():
+    monza = synthetic_setup(base_pace=PAIR_PACE, overtake_factor=load_circuit("monza")["overtake_factor"])
+    monaco = synthetic_setup(base_pace=PAIR_PACE,
+                             overtake_factor=circuit_overtake_factor(load_overtake_model(), "Monte Carlo"))
+    defender, attacker = lap_start(monza, [0.5]).cars
+
+    def passes(setup):
+        count = 0
+        for seed in range(400):
+            race = lap_start(setup, [0.5])
+            resolve(setup, race, seed)
+            count += race.overtake_log[0]["success"]
+        return count
+
+    assert (battle_probability(monaco, attacker, defender, 0.5, 2.0, 5)[0]
+            < battle_probability(monza, attacker, defender, 0.5, 2.0, 5)[0])
+    assert passes(monaco) < passes(monza) / 3
+
+
+def test_lapped_car_neither_defends_nor_holds_up_the_leader():
+    # FAS is a lap ahead, so the lapped SLO just ahead of it on the road is
+    # not on the same lap (blue flags)
+    setup = synthetic_setup(base_pace=PAIR_PACE, overtake_factor=NO_PASS)
+    race = lap_start(setup, [0.7], laps_done={"SLO": 3, "FAS": 4})
+
+    resolve(setup, race)
+
+    assert race.overtake_log == []
+    assert all(c.traffic_penalty == 0.0 for c in race.cars)
+
+
+def test_car_on_its_out_lap_does_not_fight():
+    setup = synthetic_setup(base_pace=PAIR_PACE, overtake_factor=NO_PASS)
+    race = lap_start(setup, [0.7])
+    fas = race_car(race, "FAS")
+    fas.lap_end_times.append(fas.total_time)
+    apply_pit_stop(fas, "HARD", 0.0, 20.0)
+
+    resolve(setup, race)
+
+    assert race.overtake_log == []
+    assert fas.traffic_penalty == 0.0
+
+
+TRAIN_PACE = {"AAA": 80.0, "TR1": 81.0, "TR2": 81.0, "TR3": 81.0, "TR4": 81.0}
+TRAIN_LAPS = 30
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_rejoining_into_a_train_costs_race_time(seed):
+    # Checkpoint: AAA (1 s/lap faster) stops at the end of lap 21, when the
+    # four-car train is about one pit loss behind, so it rejoins in the
+    # train. The same seed with the train retired on lap 2 is the clean-air run.
+    setup = synthetic_setup(base_pace=TRAIN_PACE, total_laps=TRAIN_LAPS, grid_slot_s=0.6)
+    strategies = {"AAA": [Stint("MEDIUM", 21), Stint("HARD", 9)],
+                  **{d: [Stint("MEDIUM", TRAIN_LAPS)] for d in TRAIN_PACE if d != "AAA"}}
+    train = simulate_race(setup, np.random.default_rng(seed), forced_strategies=strategies)
+    clean = simulate_race(setup, np.random.default_rng(seed), forced_strategies=strategies,
+                          retirements={d: 2 for d in TRAIN_PACE if d != "AAA"})
+
+    stop = train.pit_log.iloc[0]
+    assert stop["pit_loss"] == clean.pit_log.iloc[0]["pit_loss"]
+    assert stop["gap_ahead"] < 1.0
+    cost = car(train, "AAA").total_time - car(clean, "AAA").total_time
+    assert cost > 0
+    assert cost == pytest.approx(train.snapshots.query("driver == 'AAA'")["traffic_penalty"].sum(), abs=0.01)
+    assert clean.snapshots.query("driver == 'AAA'")["traffic_penalty"].sum() == 0.0

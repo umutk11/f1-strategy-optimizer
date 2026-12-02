@@ -2,18 +2,25 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from src.overtake_data import BATTLES_PATH
 from src.overtake_model import (
     DIRTY_AIR_GAP_S,
     FEATURES,
+    FOLLOW_GAP_QUANTILES_S,
+    GAP_LEVELS,
     MAX_ATTACK_GAP_S,
     MIN_FOLLOW_GAP_S,
+    PASS_GAP_QUANTILES_S,
     TRAFFIC_GAP_S,
     TRAFFIC_PARAMS,
     circuit_overtake_factor,
     drs_available,
     fit_overtake_model,
+    held_up_gaps,
     load_overtake_model,
     overtake_probability,
+    passed_gaps,
+    sample_gap,
     save_model,
     traffic_penalty,
 )
@@ -125,3 +132,17 @@ def test_saved_model_matches_constants_and_circuit_config():
     assert monza["overtake_factor"] == circuit_overtake_factor(model, monza["pit_model_circuit"])
     # the hardest circuit in the data is a Monaco-like low value
     assert circuit_overtake_factor(model, "Monte Carlo") < 0.1 < monza["overtake_factor"]
+
+
+def test_gap_quantiles_match_the_battle_data():
+    battles = pd.read_csv(BATTLES_PATH)
+    assert held_up_gaps(battles, GAP_LEVELS).tolist() == pytest.approx(FOLLOW_GAP_QUANTILES_S, abs=0.005)
+    assert passed_gaps(battles).tolist() == pytest.approx(PASS_GAP_QUANTILES_S, abs=0.005)
+    assert FOLLOW_GAP_QUANTILES_S[GAP_LEVELS.index(0.25)] == MIN_FOLLOW_GAP_S
+
+
+def test_sampled_gaps_follow_the_quantiles():
+    rng = np.random.default_rng(3)
+    draws = np.array([sample_gap(PASS_GAP_QUANTILES_S, rng) for _ in range(20000)])
+    assert draws.min() >= PASS_GAP_QUANTILES_S[0] and draws.max() <= PASS_GAP_QUANTILES_S[-1]
+    assert np.median(draws) == pytest.approx(np.interp(0.5, GAP_LEVELS, PASS_GAP_QUANTILES_S), abs=0.03)
