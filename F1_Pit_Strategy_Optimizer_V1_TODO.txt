@@ -213,6 +213,7 @@ FAZ 6 — TRAFİK, DRS VE BASİT GEÇİŞ MODELİ
 Başlangıç kuralı:
 [x] Trafik eşiğini belirle (örnek: 1.2 saniye).
 [x] DRS eşiğini belirle (örnek: 1.0 saniye).
+[x] Sürücü atak/savunma profillerini veriden çıkar ve geçiş modeline bağla.
 [] Her araç için önündeki aracı bul.
 [] Öndeki araçla zaman farkını hesapla.
 [] Takip eden araç temiz havada daha hızlı mı kontrol et.

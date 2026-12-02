@@ -448,6 +448,69 @@ Calibration by decile (CV, predicted/observed): 0.6/0.6, 1.2/1.0, 2.5/2.0, 5.5/5
 
 Run: `python -m src.overtake_data` (builds the dataset in about 2 s), then `python -m src.overtake_model` (measurements, fit, CV and ablation; writes the JSON and `circuits.json`; about 10 s)
 
+## Driver Profiles
+
+`src/driver_profiles.py` gives each driver an attack and a defence rating for the overtaking model, plus a readable role. The research and the full results are in `docs/driver_profiles_research.md`. The ratings are stored in `config/driver_profiles.json`.
+
+**Method.** The pass log-odds become `base logit + attack[attacker] − defence[defender]`. The base logit is the overtake model's out-of-fold prediction (grouped by race), used as a fixed offset. It already holds gap, DRS, pace advantage, tyre age and circuit, so the ratings only explain passes that pace and tyres do not. The ratings are a penalised logistic regression with a Normal(0, sd) prior per rating, and each sd is chosen by race-grouped CV. Team-mate battles are left out of the fit because of team orders. Two kinds of entity are tested: the driver, and the car (team lineage per season).
+
+**Validation (grouped 5-fold CV by race, 14,460 battles).**
+
+| Model | Log-loss | Brier |
+|---|---|---|
+| Base overtake model | 0.14743 | 0.04325 |
+| + driver ratings (sd 0.05) | 0.14735 | 0.04323 |
+| + car ratings (sd 0.3) | **0.14516** | **0.04224** |
+| + car + driver (sd 0.3, 0.025), stored | 0.14518 | 0.04225 |
+| ablation: car attack only / car defence only | 0.14621 / 0.14644 | 0.04266 / 0.04276 |
+
+The **car** effect is real and both of its sides help. A **driver-specific** effect beyond the car is not supported by CV: the drivers' own parts shrink to about ±0.01 logit. A driver's rating is therefore their latest car's rating plus a near-zero own part. With more seasons, CV will widen the driver prior on its own. Low-data drivers (BEA, DOO, COL, LAW) have own parts of about 0. A car rating fitted on 2023 does not predict 2024, which is why cars are kept per season.
+
+**Profiles (2024 cars; logit ± posterior sd; battles / passes).**
+
+| Driver | Car | Attack | Defence | Attack battles / passes made | Defence battles / passes conceded | Role |
+|---|---|---|---|---|---|---|
+| SAI, LEC | Ferrari 2024 | +0.17 ± 0.17 | +0.09 ± 0.20 | 557/49, 626/47 | 584/35, 657/37 | Aggressive attacker |
+| NOR, PIA | McLaren 2024 | +0.14 ± 0.17 | +0.38 ± 0.21 | 543/40, 795/73 | 426/23, 702/26 | Strong defender |
+| VER, PER | Red Bull 2024 | +0.13 ± 0.17 | +0.26 ± 0.20 | 380/64, 710/107 | 512/10, 650/23 | Strong defender |
+| HUL, MAG, BEA | Haas 2024 | +0.10 ± 0.17 | −0.04 ± 0.16 | 707/44, 693/44, 30/7 | 814/76, 599/72, 20/2 | Balanced |
+| ALO, STR | Aston Martin 2024 | −0.01 ± 0.17 | −0.19 ± 0.16 | 650/54, 631/63 | 714/52, 613/44 | Passive |
+| TSU, RIC, LAW | RB 2024 | −0.22 ± 0.18 | +0.01 ± 0.17 | 612/30, 356/24, 176/7 | 740/69, 305/27, 175/22 | Passive |
+| DEV | RB 2023 | −0.22 ± 0.18 | −0.24 ± 0.16 | 203/6 | 182/12 | Passive |
+| BOT, ZHO | Kick Sauber 2024 | −0.29 ± 0.20 | +0.18 ± 0.16 | 666/21, 634/27 | 687/96, 663/75 | Strong defender |
+| GAS, OCO, DOO | Alpine 2024 | −0.31 ± 0.18 | +0.06 ± 0.15 | 697/50, 653/42, 20/1 | 676/46, 633/77, 12/4 | Passive |
+| HAM, RUS | Mercedes 2024 | −0.42 ± 0.17 | +0.55 ± 0.20 | 646/64, 630/66 | 584/27, 729/30 | Strong defender |
+| ALB, SAR, COL | Williams 2024 | −0.78 ± 0.18 | +0.17 ± 0.17 | 773/36, 447/22, 158/10 | 688/53, 494/46, 134/14 | Strong defender |
+
+Roles come from the shrunk rating against its posterior sd (`ROLE_Z = 1`). A rating ≥ 1 se is a strength. Both strengths give `All-rounder`, attack only gives `Aggressive attacker`, and defence only gives `Strong defender`. With no strength, a weakness ≤ −1 se gives `Passive`, and everything else is `Balanced`. The roles describe the driver in their car. Several ratings are close to the line, so the simulator uses the numbers and the labels are only descriptive. Only attack − defence enters a battle, so the ratings are relative.
+
+**Research check.** Reputations from pundits and the F1 24 game (Sainz and Alonso as top defenders, Pérez with the most passes in 2023, Verstappen's racecraft) are not confirmed at the driver level once pace and car are accounted for. Pérez's 107 passes and Verstappen's 10 passes conceded are explained by Red Bull's pace. The car picture is plausible: Red Bull 2023 was strong both ways and Williams 2024 is hard to pass but rarely passes. Aggression and incident risk are not modelled, because the battle data has no contact or penalty labels (future work: OpenF1 race-control messages).
+
+**Example.** Monza (factor 0.91), gap 0.6 s, attacker 0.5 s/lap faster, equal tyres, DRS:
+
+| Battle | attacker_rating | defender_rating | Pass chance per lap |
+|---|---|---|---|
+| average vs average | 0 | 0 | 8.4% |
+| LEC (top attacker) vs average | +0.17 | 0 | 9.8% |
+| average vs RUS (top defender) | 0 | +0.56 | 5.0% |
+| LEC vs RUS | +0.17 | +0.56 | 5.8% |
+| ALB (weakest attacker) vs average | −0.78 | 0 | 4.0% |
+| ALB vs RUS | −0.78 | +0.56 | 2.3% |
+| SAI vs LEC (team-mates: own parts only) | +0.004 | −0.000 | 8.4% |
+
+**API.**
+
+- `load_driver_profiles()` loads the profiles.
+- `driver_ratings(profiles, driver)` returns `(attack, defence)` in logit units, and `(0, 0)` for an unknown driver.
+- `battle_ratings(profiles, attacker, defender)` returns `(attacker_rating, defender_rating)`. Between team-mates in the same car it uses only their own parts.
+- `driver_role(profiles, driver)` returns the role label.
+
+Pass the ratings as `attacker_rating` / `defender_rating` to `overtake_probability`.
+
+**Limitations.** There are only two seasons of data. Driver and car can only be separated by comparing team-mates in the same car, across their battles with other cars. With two drivers per car this contrast is noisy, so small driver effects (below about 0.15 logit) cannot be seen. Ratings are averages over the season and do not follow upgrades within a season. The car term may also absorb part of a pace-estimate bias. A driver's rating uses their latest car in the data. A 2025 driver or car is unknown and gets 0.
+
+Run: `python -m src.driver_profiles` (CV, fit, diagnostics; writes `config/driver_profiles.json`; about 10 s)
+
 ## Tech Stack
 
 - Python 3.11+
