@@ -7,6 +7,7 @@ from sklearn.metrics import brier_score_loss, log_loss
 from sklearn.model_selection import GroupKFold
 
 from src.overtake_data import BATTLES_PATH, DRS_GAP_S, drs_enabled
+from src.circuit_features import load_circuit_features
 from src.pace_model import CIRCUITS_PATH
 from src.pit_data import PROJECT_ROOT
 
@@ -28,16 +29,17 @@ TRAFFIC_PARAMS = {
     "held_up_share": 1.012,
     "min_follow_gap_s": MIN_FOLLOW_GAP_S,
 }
-# Lap of a car that does not pass the car ahead (follow_loss), measured by
-# fit_follow_model on held-up laps; the same values are stored under "follow"
-# in the model JSON. Within follow_gap_s the car's lap is pulled toward the
-# defender's actual lap (follow_share nose to tail), a slower car is towed
-# along (tow_share), and dirty air costs dirty_air_s nose to tail.
+# Lap of a car that does not pass the car ahead (follow_loss) at the average
+# circuit, measured on held-up laps; the same values are stored under "follow"
+# in the model JSON with the circuit terms (circuit_follow_params). Within
+# follow_gap_s the car's lap is pulled toward the defender's actual lap
+# (follow_share nose to tail), a slower car is towed along (tow_share), and
+# dirty air costs dirty_air_s nose to tail.
 FOLLOW_PARAMS = {
     "follow_gap_s": 4.0,
-    "follow_share": 0.956,
-    "tow_share": 0.486,
-    "dirty_air_s": 0.237,
+    "follow_share": 0.953,
+    "tow_share": 0.488,
+    "dirty_air_s": 0.251,
 }
 FOLLOW_GAP_GRID_S = np.arange(2.5, 8.01, 0.25)
 # lap losses are clipped to this for the follow fit, so a few spins and
@@ -237,11 +239,14 @@ def follow_loss(gap_s, pace_advantage_s, defender_loss_s, params=FOLLOW_PARAMS):
     # gap_s behind a car that is not passed, given the defender's own loss on
     # that lap (its actual lap minus its expected lap). A faster car is pulled
     # toward the defender's actual lap, a slower one is partly towed along.
+    # With circuit_follow_params, a circuit's slipstream (< 0 = a gain)
+    # fades out at slipstream_gap_s.
     reach = ramp(gap_s, params["follow_gap_s"])
     pace = np.asarray(pace_advantage_s, dtype=float)
     loss = (params["dirty_air_s"] * ramp(gap_s, DIRTY_AIR_GAP_S)
             + params["follow_share"] * reach * (np.asarray(defender_loss_s, dtype=float) + np.maximum(pace, 0))
-            + params["tow_share"] * reach * np.minimum(pace, 0))
+            + params["tow_share"] * reach * np.minimum(pace, 0)
+            + params.get("slipstream_s", 0.0) * ramp(gap_s, params.get("slipstream_gap_s", SLIPSTREAM_GAP_S)))
     return float(loss) if np.ndim(loss) == 0 else loss
 
 
@@ -264,23 +269,233 @@ def clipped_loss(battles):
     return battles["time_lost_s"].clip(-CLIP_LOSS_S, CLIP_LOSS_S).to_numpy()
 
 
-def follow_least_squares(held, gaps=FOLLOW_GAP_GRID_S):
+def follow_least_squares(held, gaps=FOLLOW_GAP_GRID_S, z=None, circuit_prior_sd=None):
     # (reach, coefficients) on held-up laps; the reach is the grid value
-    # with the smallest squared error
+    # with the smallest squared error. With z (circuit covariate per lap) the
+    # design gains the covariate terms, and with circuit_prior_sd a shrunk
+    # slipstream residual per circuit (circuit_design).
     lost = clipped_loss(held)
     fits = []
     for gap in gaps:
         design = follow_design(held, gap)
-        coefficients, *_ = np.linalg.lstsq(design, lost, rcond=None)
+        if z is not None:
+            design = np.hstack([design, covariate_design(held, z)])
+        coefficients = least_squares(design, lost)
+        if circuit_prior_sd is not None:
+            coefficients = shrunk_least_squares(design, circuit_design(held), lost, coefficients, circuit_prior_sd)
+            design = np.hstack([design, circuit_design(held).to_numpy()])
         fits.append((((lost - design @ coefficients) ** 2).sum(), float(gap), coefficients))
     _, gap, coefficients = min(fits, key=lambda fit: fit[0])
     return gap, coefficients
+
+
+def least_squares(design, target):
+    coefficients, *_ = np.linalg.lstsq(design, target, rcond=None)
+    return coefficients
+
+
+def shrunk_least_squares(design, circuits, target, pooled, prior_sd):
+    # one slipstream offset per circuit with a Normal(0, prior_sd) prior:
+    # ridge rows weighted by the residual variance of the fit without them
+    sigma2 = np.mean((target - design @ pooled) ** 2)
+    penalty = np.sqrt(sigma2) / prior_sd
+    n = circuits.shape[1]
+    full = np.vstack([np.hstack([design, circuits.to_numpy()]),
+                      np.hstack([np.zeros((n, design.shape[1])), penalty * np.eye(n)])])
+    return least_squares(full, np.concatenate([target, np.zeros(n)]))
 
 
 def fit_follow_model(battles, gaps=FOLLOW_GAP_GRID_S):
     gap, (_, dirty_air, share, tow) = follow_least_squares(held_up_battles(battles), gaps)
     return {"follow_gap_s": gap, "follow_share": round(float(share), 3),
             "tow_share": round(float(tow), 3), "dirty_air_s": round(float(dirty_air), 3)}
+
+
+# ---------------------------------------------------------------- circuit-aware following (Phase 6d)
+# The pooled follow model plus two terms that scale with a circuit covariate
+# z (standardised over the circuit-seasons): a change in the dirty-air cost
+# within 1 s and a slipstream term that fades out at SLIPSTREAM_GAP_S.
+# Optionally each circuit gets its own offset on both terms (shrunk to 0).
+
+SLIPSTREAM_GAP_S = 2.5
+FOLLOW_COVARIATES = ("full_throttle_share", "qualifying_full_throttle_share", "drs_share", "drs_zones",
+                     "top_speed_kph", "average_speed_kph")
+FOLLOW_CIRCUIT_PRIOR_SDS = (0.025, 0.05, 0.1, 0.2)
+
+
+CIRCUIT_TERMS = ("dirty_air_s", "slipstream_s")
+
+
+def circuit_term_columns(gap_s):
+    # the two shapes that vary by circuit, in CIRCUIT_TERMS order
+    return ramp(gap_s, DIRTY_AIR_GAP_S), ramp(gap_s, SLIPSTREAM_GAP_S)
+
+
+def covariate_design(battles, z):
+    return np.column_stack([z * column for column in circuit_term_columns(battles["gap_s"].to_numpy())])
+
+
+def circuit_design(battles, circuits=None):
+    # both shapes per circuit: columns (circuit, term)
+    circuits = sorted(battles["circuit"].unique()) if circuits is None else circuits
+    columns = circuit_term_columns(battles["gap_s"].to_numpy())
+    return pd.DataFrame({(name, term): battles["circuit"].eq(name).to_numpy() * column
+                         for name in circuits for term, column in zip(CIRCUIT_TERMS, columns)})
+
+
+def covariate_scale(features, name):
+    # mean and sd over the circuit-seasons that have the covariate
+    values = [season[name] for circuit in features["circuits"].values() for season in circuit.values()
+              if season.get(name) is not None]
+    return float(np.mean(values)), float(np.std(values))
+
+
+def circuit_covariate(features, circuit, season, name):
+    # the circuit-season's value, else the circuit's mean over its seasons,
+    # else None (unknown circuit)
+    seasons = features["circuits"].get(circuit, {})
+    value = seasons.get(str(season), {}).get(name)
+    if value is None:
+        known = [s[name] for s in seasons.values() if s.get(name) is not None]
+        value = float(np.mean(known)) if known else None
+    return value
+
+
+def standardised_covariate(battles, features, name):
+    # z per battle; 0 (the average circuit) where the covariate is unknown
+    mean, sd = covariate_scale(features, name)
+    pairs = battles[["circuit", "season"]].drop_duplicates()
+    z = {(c, s): ((v - mean) / sd if (v := circuit_covariate(features, c, s, name)) is not None else 0.0)
+         for c, s in zip(pairs["circuit"], pairs["season"])}
+    return np.array([z[key] for key in zip(battles["circuit"], battles["season"])])
+
+
+def fit_circuit_follow_model(battles, features, covariate, circuit_prior_sd=None, gaps=FOLLOW_GAP_GRID_S):
+    held = held_up_battles(battles)
+    z = standardised_covariate(held, features, covariate)
+    gap, coefficients = follow_least_squares(held, gaps, z, circuit_prior_sd)
+    mean, sd = covariate_scale(features, covariate)
+    _, dirty_air, share, tow, dirty_air_slope, slipstream = coefficients[:6]
+    model = {"follow_gap_s": gap, "follow_share": round(float(share), 3),
+             "tow_share": round(float(tow), 3), "dirty_air_s": round(float(dirty_air), 3),
+             "covariate": covariate, "covariate_mean": round(mean, 4), "covariate_sd": round(sd, 4),
+             "dirty_air_per_sd_s": round(float(dirty_air_slope), 3),
+             "slipstream_per_sd_s": round(float(slipstream), 3),
+             "slipstream_gap_s": SLIPSTREAM_GAP_S, "circuit_prior_sd": circuit_prior_sd,
+             "circuit_residuals": {}}
+    if circuit_prior_sd is not None:
+        for (name, term), value in zip(circuit_design(held).columns, coefficients[6:]):
+            model["circuit_residuals"].setdefault(name, {})[term] = round(float(value), 3)
+    return model
+
+
+def circuit_follow_params(follow, circuit, season, features):
+    # the follow parameters at one circuit: the covariate terms and the
+    # circuit residual folded into dirty_air_s and slipstream_s. An unknown
+    # circuit (or a pooled model) gets the average circuit.
+    params = {key: follow[key] for key in FOLLOW_PARAMS}
+    if "covariate" not in follow:
+        return params
+    value = circuit_covariate(features, circuit, season, follow["covariate"])
+    z = 0.0 if value is None else (value - follow["covariate_mean"]) / follow["covariate_sd"]
+    residual = follow["circuit_residuals"].get(circuit, {})
+    params["dirty_air_s"] = follow["dirty_air_s"] + follow["dirty_air_per_sd_s"] * z + residual.get("dirty_air_s", 0.0)
+    params["slipstream_s"] = follow["slipstream_per_sd_s"] * z + residual.get("slipstream_s", 0.0)
+    params["slipstream_gap_s"] = follow["slipstream_gap_s"]
+    return params
+
+
+# ---------------------------------------------------------------- follow-model validation
+
+def follow_predictions(train, test, features, covariate=None, circuit_prior_sd=None):
+    # predicted time lost on the test laps (held-up laps) from a fit on train
+    train, test = held_up_battles(train), held_up_battles(test)
+    if covariate is None:
+        gap, coefficients = follow_least_squares(train)
+        return follow_design(test, gap) @ coefficients
+    z_train = standardised_covariate(train, features, covariate)
+    gap, coefficients = follow_least_squares(train, z=z_train, circuit_prior_sd=circuit_prior_sd)
+    design = np.hstack([follow_design(test, gap),
+                        covariate_design(test, standardised_covariate(test, features, covariate))])
+    if circuit_prior_sd is not None:
+        # a circuit not in the training races has no residual
+        design = np.hstack([design, circuit_design(test, sorted(train["circuit"].unique())).to_numpy()])
+    return design @ coefficients
+
+
+def validation_splits(held, scheme):
+    # (train index, test index) pairs: race-grouped folds, one season to
+    # the other, or leave one circuit out
+    if scheme == "race CV":
+        return list(GroupKFold(n_splits=CV_FOLDS).split(held, groups=held["race_id"]))
+    if scheme == "cross-season":
+        return [(np.flatnonzero(held["season"].ne(s)), np.flatnonzero(held["season"].eq(s))) for s in (2023, 2024)]
+    return list(GroupKFold(n_splits=held["circuit"].nunique()).split(held, groups=held["circuit"]))
+
+
+FOLLOW_EVAL_GAP_S = 2.5
+
+
+def follow_scores(battles, features, models, schemes=("race CV", "cross-season", "leave-circuit-out")):
+    # out-of-sample RMSE / MAE of the time lost on held-up laps, all laps
+    # within FOLLOW_EVAL_GAP_S and Monza laps; models: name -> (covariate, prior sd)
+    held = held_up_battles(battles).reset_index(drop=True)
+    lost = clipped_loss(held)
+    near = held["gap_s"].le(FOLLOW_EVAL_GAP_S).to_numpy()
+    monza = near & held["circuit"].eq("Monza").to_numpy()
+    rows = []
+    for scheme in schemes:
+        splits = validation_splits(held, scheme)
+        for name, (covariate, prior_sd) in models.items():
+            predicted = np.zeros(len(held))
+            for train, test in splits:
+                predicted[test] = follow_predictions(held.iloc[train], held.iloc[test], features, covariate, prior_sd)
+            error = lost - predicted
+            rows.append({"scheme": scheme, "model": name,
+                         "rmse_s": np.sqrt(np.mean(error[near] ** 2)), "mae_s": np.mean(np.abs(error[near])),
+                         "monza_rmse_s": np.sqrt(np.mean(error[monza] ** 2)),
+                         "monza_mae_s": np.mean(np.abs(error[monza])),
+                         "monza_bias_s": np.mean(-error[monza])})
+    return pd.DataFrame(rows).set_index(["scheme", "model"])
+
+
+def choose_follow_model(battles, features):
+    # Covariate: the candidate with the lowest race-CV RMSE, kept only if it
+    # beats the pooled model in every scheme. Circuit residual: the prior sd
+    # with the lowest race-CV RMSE, kept only if it beats the covariate model
+    # in race CV and cross-season (a held-out circuit has no residual).
+    models = {"pooled": (None, None), **{covariate: (covariate, None) for covariate in FOLLOW_COVARIATES}}
+    table = follow_scores(battles, features, models)
+    rmse = table["rmse_s"].unstack("model")
+    best = rmse.loc["race CV", list(FOLLOW_COVARIATES)].idxmin()
+    if not (rmse[best] < rmse["pooled"]).all():
+        return fit_follow_model(battles), table
+    residuals = {f"{best} + circuit (sd {sd})": (best, sd) for sd in FOLLOW_CIRCUIT_PRIOR_SDS}
+    residual_table = follow_scores(battles, features, residuals, schemes=("race CV", "cross-season"))
+    table = pd.concat([table, residual_table]).sort_index()
+    residual_rmse = residual_table["rmse_s"].unstack("model")
+    name = residual_rmse.loc["race CV"].idxmin()
+    prior_sd = residuals[name][1] if (residual_rmse[name] < rmse.loc[residual_rmse.index, best]).all() else None
+    return fit_circuit_follow_model(battles, features, best, prior_sd), table
+
+
+def circuit_follow_table(battles, features, follow, bins=(0, 0.5, 1, 1.5, 2, 2.5)):
+    # per circuit: covariate, the follow terms at 0.75 and 1.5 s for a car as
+    # fast as the one ahead with a normal defender lap, and the measured mean
+    # residual of the pooled model on held-up laps at 0.5-2.5 s
+    held = held_up_battles(battles)
+    gap, coefficients = follow_least_squares(held)
+    held = held.assign(residual=clipped_loss(held) - follow_design(held, gap) @ coefficients)
+    held = held[held["gap_s"].between(bins[1], bins[-1])]
+    rows = {}
+    for (circuit, season), laps in held.groupby(["circuit", "season"]):
+        params = circuit_follow_params(follow, circuit, season, features)
+        rows[(circuit, season)] = {
+            follow.get("covariate", "covariate"): circuit_covariate(features, circuit, season, follow.get("covariate", "")),
+            "model_0.75s": follow_loss(0.75, 0.0, 0.0, params), "model_1.5s": follow_loss(1.5, 0.0, 0.0, params),
+            "pooled_residual_0.5-2.5s": laps["residual"].mean(), "laps": len(laps),
+        }
+    return pd.DataFrame(rows).T
 
 
 def follow_cv(battles, folds=CV_FOLDS):
@@ -481,9 +696,14 @@ def main():
     show("Gap at the line after a held-up lap (faster by > 0.5 s, started < 0.8 s) and after a pass (ahead by)",
          pd.DataFrame({"held_up": held_up_gaps(battles, GAP_LEVELS), "passed": passed_gaps(battles)}), 2)
     print(f"\nTraffic penalty: {traffic}")
-    follow = fit_follow_model(battles)
-    print(f"Follow model (held-up laps, losses clipped to +-{CLIP_LOSS_S} s): {follow}")
+    print(f"Pooled follow model (held-up laps, losses clipped to +-{CLIP_LOSS_S} s): {fit_follow_model(battles)}")
     show(f"Time lost on held-up laps, grouped {CV_FOLDS}-fold CV by race", follow_cv(battles))
+    features = load_circuit_features()
+    follow, follow_table = choose_follow_model(battles, features)
+    show(f"Follow models, held-up laps within {FOLLOW_EVAL_GAP_S} s (out of sample)", follow_table, 4)
+    print(f"\nChosen follow model: {follow}")
+    show("Follow model per circuit-season (loss at 0.75 / 1.5 s, equal pace, normal defender lap)",
+         circuit_follow_table(battles, features, follow))
 
     data = model_battles(battles)
     y = data["passed"].to_numpy()

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
+from src.circuit_features import load_circuit_features
 from src.driver_profiles import battle_ratings, load_driver_profiles
 from src.models import (
     FINISHED,
@@ -29,6 +30,7 @@ from src.overtake_model import (
     FOLLOW_GAP_QUANTILES_S,
     MAX_ATTACK_GAP_S,
     PASS_GAP_QUANTILES_S,
+    circuit_follow_params,
     drs_available,
     follow_loss,
     follow_weight,
@@ -52,6 +54,9 @@ EARLY_PASS_LAPS = 20
 CLOSE_BATTLE_S = 1.0
 FAST_ATTACKER_S = 0.3
 FAST_ATTACKER_LABEL = f"early battles within {CLOSE_BATTLE_S} s, attacker > {FAST_ATTACKER_S} s/lap faster %"
+# laps per race that the official top 6 start within CLOSE_BATTLE_S of the car ahead
+FRONT_POSITIONS = 6
+FRONT_CLOSE_LABEL = f"official top {FRONT_POSITIONS}: laps within {CLOSE_BATTLE_S} s of the car ahead"
 OVERTAKE_LOG_COLUMNS = ["lap", "attacker", "defender", "gap", "pace_advantage", "drs", "probability", "success"]
 
 
@@ -81,6 +86,8 @@ class RaceSetup:
     start_tyre_age: dict
     overtake_model: dict = field(default_factory=load_overtake_model)
     driver_profiles: dict = field(default_factory=load_driver_profiles)
+    # circuit covariates of the circuit-aware follow model (config/circuit_features.json)
+    circuit_features: dict = field(default_factory=load_circuit_features)
     # driver -> factor on every std of pace_components (missing = 1)
     driver_scale: dict = field(default_factory=dict)
 
@@ -285,7 +292,9 @@ def resolve_traffic(setup, race, lap_times, rng):
         car.traffic_penalty = 0.0
     if lap == 1:
         return final
-    follow = setup.overtake_model["follow"]
+    circuit = setup.circuit
+    follow = circuit_follow_params(setup.overtake_model["follow"], circuit["pit_model_circuit"],
+                                   circuit.get("season", 2024), setup.circuit_features)
 
     by_lap = {}
     for car in running:
@@ -558,15 +567,21 @@ def fast_attacker_share(lap, gap, pace_advantage):
     return 100 * float((pace_advantage[early] > FAST_ATTACKER_S).mean())
 
 
-def real_passes(circuit):
+def front_close_laps(attackers, gap, front):
+    return int(((gap < CLOSE_BATTLE_S) & attackers.isin(front)).sum())
+
+
+def real_passes(circuit, front=()):
     # passes at the line in the battle dataset (both cars racing): all, and
-    # before EARLY_PASS_LAPS; and the early fast-attacker share
-    battles = pd.read_csv(BATTLES_PATH, usecols=["season", "circuit", "lap_number", "gap_s", "pace_advantage_s",
-                                                 "passed"])
+    # before EARLY_PASS_LAPS; the early fast-attacker share; and the laps the
+    # front drivers start within CLOSE_BATTLE_S of the car ahead
+    battles = pd.read_csv(BATTLES_PATH, usecols=["season", "circuit", "lap_number", "driver", "gap_s",
+                                                 "pace_advantage_s", "passed"])
     race = battles[battles["circuit"].eq(circuit["pit_model_circuit"]) & battles["season"].eq(circuit["season"])]
     early = race["lap_number"] < EARLY_PASS_LAPS
     share = fast_attacker_share(race["lap_number"], race["gap_s"], race["pace_advantage_s"])
-    return int(race["passed"].sum()), int(race.loc[early, "passed"].sum()), share
+    close = front_close_laps(race["driver"], race["gap_s"], front)
+    return int(race["passed"].sum()), int(race.loc[early, "passed"].sum()), share, close
 
 
 def real_reference(laps, results, circuit, drivers):
@@ -577,7 +592,8 @@ def real_reference(laps, results, circuit, drivers):
     summary["times"] = lead_lap_times(race)
     pit_in = laps[laps["IsPitInLap"].astype(bool) & laps["Driver"].isin(drivers)]
     stops = pit_in.groupby("Driver")["LapNumber"]
-    passes, early_passes, fast_share = real_passes(circuit)
+    front = [d for d in drivers if official[d] <= FRONT_POSITIONS]
+    passes, early_passes, fast_share, close = real_passes(circuit, front)
     return {
         **summary,
         **stop_stats(stops.size().reindex(drivers, fill_value=0).tolist(), stops.min().tolist()),
@@ -585,11 +601,13 @@ def real_reference(laps, results, circuit, drivers):
         "passes per race": passes,
         f"passes, laps 1-{EARLY_PASS_LAPS - 1}": early_passes,
         FAST_ATTACKER_LABEL: fast_share,
+        FRONT_CLOSE_LABEL: close,
     }
 
 
 def run_validation(setup, official, n_races=VALIDATION_RACES, seed=SEED):
     rows, stop_counts, first_stops, invalid, winners, times, logs = [], [], [], 0, [], [], []
+    front = [d for d, position in official.items() if position <= FRONT_POSITIONS]
     for run in range(n_races):
         result = simulate_race(setup, np.random.default_rng(seed + run), scenario_id=f"sim_{run}")
         rows.append({
@@ -597,6 +615,7 @@ def run_validation(setup, official, n_races=VALIDATION_RACES, seed=SEED):
             "passes": result.overtake_log["success"].sum(),
             "early_passes": result.overtake_log.query(f"lap < {EARLY_PASS_LAPS}")["success"].sum(),
             "traffic_s_per_car": result.snapshots["traffic_penalty"].sum() / len(result.race.cars),
+            "front_close_laps": front_close_laps(result.overtake_log["attacker"], result.overtake_log["gap"], front),
         })
         for strategy in result.strategies.values():
             stop_counts.append(len(strategy) - 1)
@@ -620,6 +639,7 @@ def run_validation(setup, official, n_races=VALIDATION_RACES, seed=SEED):
         f"passes, laps 1-{EARLY_PASS_LAPS - 1}": table["early_passes"].mean(),
         FAST_ATTACKER_LABEL: fast_attacker_share(
             battles["lap"], battles["gap"], battles["pace_advantage"]),
+        FRONT_CLOSE_LABEL: table["front_close_laps"].mean(),
         "traffic time per car, s": table["traffic_s_per_car"].mean(),
         # median race time per driver over the races it finished on the lead lap
         "times": pd.DataFrame(times).median().to_dict(),

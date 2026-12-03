@@ -379,15 +379,18 @@ A car that pits gets a compound from `choose_compound`, a loss from `sample_pit_
 - **Pass chance** (gap ≤ 2.5 s): `overtake_probability` with the gap, pace advantage, tyre-age difference, `drs_available(gap, lap, season)`, the circuit's `overtake_factor` and `battle_ratings`. DRS enters here: it is locked on lap 1 (the racing-lap index is the lap number until Phase 7 adds restarts), and within 1 s it is in the measured gap curve (×3.0 odds against a locked DRS). If the defender is itself within DRS range of the car ahead of it (a **DRS train**, Phase 6b), the odds are ×0.26.
 - **Pass or not.** The pass happens when the *rank* of the attacker's lap deviation against the defender's, Φ((dev_att − dev_def) / sd) with sd = lap std × √(scale_att² + scale_def²), is below the pass chance. The rank is uniform, so the pass rate is the model's. But passes fall on the laps where the attacker is relatively quick, as in the data (the passed defender lost 1.1 s on that lap, a held one 0.1 s). With an independent draw, traffic per car was 19.0 s instead of 15.7 s (60-race check, earlier variant), because a pass could happen on a lap where the attacker was relatively slow. Without lap noise (unit tests) it is a plain `rng` draw.
 - **Pass:** the attacker gains at most one place and loses only the direct dirty-air cost (0.24 s × (1 − gap/1.0)). The defender crosses the line behind it.
-- **No pass (following model, Phase 6b):** the attacker's lap follows the defender's *final* lap, as measured on held-up laps (`follow_loss`, see Overtaking Model):
+- **No pass (following model, Phase 6b; circuit-aware since Phase 6d):** the attacker's lap follows the defender's *final* lap, as measured on held-up laps (`follow_loss` with `circuit_follow_params` for the race's circuit and season, see Overtaking Model):
 
   ```text
   lap = expected lap
-      + 0.237 × max(1 − gap/1.0, 0)                                   # dirty air, given the defender's lap
+      + dirty_air × max(1 − gap/1.0, 0)                               # dirty air, given the defender's lap
       + w × (defender's loss on this lap + max(pace advantage, 0))     # pulled toward the defender's lap
-      + 0.486 × max(1 − gap/4.0, 0) × min(pace advantage, 0)           # a slower car is towed along
-      + sqrt(1 − w²) × own lap noise,           w = 0.956 × max(1 − gap/4.0, 0)
+      + 0.488 × max(1 − gap/4.0, 0) × min(pace advantage, 0)           # a slower car is towed along
+      + slipstream × max(1 − gap/2.5, 0)                               # circuit tow (< 0) or wake cost (> 0)
+      + sqrt(1 − w²) × own lap noise,           w = 0.953 × max(1 − gap/4.0, 0)
   ```
+
+  At Monza 2024 (top speed 339 km/h) dirty_air = 0.545 s and slipstream = −0.112 s; at the average circuit 0.251 s and 0.
 
   Nose to tail, a faster car takes on its whole pace advantage and almost all of the defender's slow or fast lap, so a train moves with its leader. The defender's loss includes its own hold-up, so the delay is passed back along the train. Then the car crosses the line behind every car that was ahead of it.
 - **Order floor.** A car may not cross the line closer than the smallest measured gap behind the car it has not passed. One that would is placed at a gap drawn from the measured distribution: `FOLLOW_GAP_QUANTILES_S` (gap after a held-up lap, p5 0.20, p25 0.42 = `MIN_FOLLOW_GAP_S`, median 0.56 s) or `PASS_GAP_QUANTILES_S` (attacker ahead after a pass, p5 0.30, median 1.24 s). A fixed 0.42 s floor put 139 battle-laps per race at exactly 0.42 s (real: 2 in 0.40–0.42 s), and each of these laps then got a high pass chance.
@@ -426,24 +429,25 @@ A car that pits gets a compound from `choose_compound`, a loss from `sample_pit_
 - **Controlled test** (`test_rejoining_into_a_train_costs_race_time`): the same seed (so the same pit loss) is run twice. A car 1 s/lap faster stops on lap 21 and rejoins in a four-car train (within 2.5 s, 1.4 s on average). In the second run the train is retired on lap 2, so the car rejoins in clean air. The race time difference equals the summed `traffic_penalty`: mean **3.1 s** over 20 seeds (0–7.1 s; 0 when a long stop drops the car well behind the train). Phase 6: 2.1 s.
 - **At Monza** (100 races, 2,775 stops): traffic in the 5 laps after the out-lap is 2.6 s (median 2.0) after a rejoin less than 1 s behind a car, 2.4 s at 1–2.5 s, 1.5 s at 2.5–5 s, and 0.2 s with more than 5 s of clear road. That is about **2.5 s** for rejoining into traffic (Phase 6: 2.4 s).
 
-**Validation** (`python -m src.race_simulator`, 200 seeded races, 20–33 s on the same machine across runs (Phase 6c: 28.8 s, Phase 6: 29.8 s, Phase 5: 12.6 s). The real values are the real lap times run through the same timing code, so MAG's 10 s and RIC's 15 s time penalties are not included. Passes are from the battle dataset, both cars racing):
+**Validation** (`python -m src.race_simulator`, 200 seeded races, 20–33 s on the same machine across runs (Phase 6d: 19.8 s, Phase 6c: 28.8 s, Phase 6: 29.8 s, Phase 5: 12.6 s). The real values are the real lap times run through the same timing code, so MAG's 10 s and RIC's 15 s time penalties are not included. Passes are from the battle dataset, both cars racing):
 
-| | Phase 5 (no traffic) | Phase 6 (traffic + passes) | Phase 6b (following model + DRS trains) | **Phase 6c (multi-race pace process)** | Real Monza 2024 |
+| | Phase 5 (no traffic) | Phase 6 (traffic + passes) | Phase 6b (following model + DRS trains) | Phase 6c (multi-race pace process) | **Phase 6d (circuit-aware following)** | Real Monza 2024 |
 |---|---|---|---|---|---|
-| Winner | PIA 34%, NOR 26%, LEC 24% | PIA 34%, NOR 32%, LEC 20%, SAI 6% | NOR 33%, PIA 30%, LEC 21%, SAI 6% | NOR 38%, PIA 36%, LEC 22%, RUS 2% | LEC |
-| Winner race time, median (p10–p90) | 4467.7 s (4448.9–4482.1) | 4474.6 s (4455.3–4491.4) | 4474.8 s (4453.9–4487.8) | 4478.6 s (4472.6–4495.2) | 4480.7 s |
-| Race time bias per driver, official top 6 (sim median − real) | +1.4 s | +9.0 s | +8.0 s | +6.8 s | — |
-| Race time bias per driver, all lead-lap drivers | −5.5 s (MAE 7.5 s) | +3.2 s (MAE 6.7 s) | +1.9 s (MAE 7.1 s) | +2.5 s (MAE 6.0 s) | — |
-| P1 → P10 gap, median (p10–p90) | 69.0 s (52.4–79.3) | 70.3 s (54.7–79.9) | 71.9 s (56.4–81.3) | 70.6 s (53.8–80.3) | 67.5 s |
-| Finishing order vs official: Spearman / mean abs. position error | 0.84 / 2.4 places | 0.84 / 2.4 places | 0.83 / 2.5 places | 0.87 / 2.1 places | 1.00 / 0.2 (penalties) |
-| On-track passes per race | 0 | 45.0 | 40.1 | 37.4 | 32 (2023: 21) |
-| … on laps 1–19 | 0 | ≈ 17 | 15.1 | 13.6 | 5 (2023: 6) |
-| Early battles within 1 s (laps 2–19) with the attacker > 0.3 s/lap faster | — | — | 38% (60 races) | 25% | 14% (2023: 14%, all circuits: 33%) |
-| Traffic time per car | 0 | 12.1 s | 9.6 s | 7.8 s | ≈ 3.6 s |
-| 1 / 2 / 3+ stops | 54 / 44 / 2% | 57 / 41 / 2% | 57 / 41 / 2% | 58 / 40 / 2% | 47 / 47 / 5% |
-| Mean stops | 1.48 | 1.45 | 1.45 | 1.44 | 1.58 |
-| First stop lap p25 / median / p75 | 15 / 19 / 24 | 16 / 20 / 25 | 16 / 19 / 25 | 16 / 20 / 25 | 13 / 15 / 19 |
-| Invalid strategies | 0% | 0% | 0% | 0.05% (2 of 3,800 cars) | 0% |
+| Winner | PIA 34%, NOR 26%, LEC 24% | PIA 34%, NOR 32%, LEC 20%, SAI 6% | NOR 33%, PIA 30%, LEC 21%, SAI 6% | NOR 38%, PIA 36%, LEC 22%, RUS 2% | PIA 36%, NOR 34%, LEC 23%, RUS 3% | LEC |
+| Winner race time, median (p10–p90) | 4467.7 s (4448.9–4482.1) | 4474.6 s (4455.3–4491.4) | 4474.8 s (4453.9–4487.8) | 4478.6 s (4472.6–4495.2) | 4479.1 s (4473.2–4493.6) | 4480.7 s |
+| Race time bias per driver, official top 6 (sim median − real) | +1.4 s | +9.0 s | +8.0 s | +6.8 s | +6.1 s | — |
+| Race time bias per driver, all lead-lap drivers | −5.5 s (MAE 7.5 s) | +3.2 s (MAE 6.7 s) | +1.9 s (MAE 7.1 s) | +2.5 s (MAE 6.0 s) | +2.1 s (MAE 5.9 s) | — |
+| P1 → P10 gap, median (p10–p90) | 69.0 s (52.4–79.3) | 70.3 s (54.7–79.9) | 71.9 s (56.4–81.3) | 70.6 s (53.8–80.3) | 71.2 s (54.0–80.5) | 67.5 s |
+| Finishing order vs official: Spearman / mean abs. position error | 0.84 / 2.4 places | 0.84 / 2.4 places | 0.83 / 2.5 places | 0.87 / 2.1 places | 0.87 / 2.1 places | 1.00 / 0.2 (penalties) |
+| On-track passes per race | 0 | 45.0 | 40.1 | 37.4 | 37.4 | 32 (2023: 21) |
+| … on laps 1–19 | 0 | ≈ 17 | 15.1 | 13.6 | 13.1 | 5 (2023: 6) |
+| Early battles within 1 s (laps 2–19) with the attacker > 0.3 s/lap faster | — | — | 38% (60 races) | 25% | 25% | 14% (2023: 14%, all circuits: 33%) |
+| Official top 6: laps within 1 s of the car ahead | — | — | — | 84.3 | 86.7 | 36 (battle dataset) |
+| Traffic time per car | 0 | 12.1 s | 9.6 s | 7.8 s | 7.7 s | ≈ 3.6 s |
+| 1 / 2 / 3+ stops | 54 / 44 / 2% | 57 / 41 / 2% | 57 / 41 / 2% | 58 / 40 / 2% | 57 / 41 / 2% | 47 / 47 / 5% |
+| Mean stops | 1.48 | 1.45 | 1.45 | 1.44 | 1.44 | 1.58 |
+| First stop lap p25 / median / p75 | 15 / 19 / 24 | 16 / 20 / 25 | 16 / 19 / 25 | 16 / 20 / 25 | 16 / 20 / 25 | 13 / 15 / 19 |
+| Invalid strategies | 0% | 0% | 0% | 0.05% (2 of 3,800 cars) | 0% | 0% |
 
 - **Phase 6b: better, but traffic is still about 2.7 × the real race.** Traffic per car fell from 12.1 to 9.6 s, passes from 45 to 40, and the lead-lap bias from +3.2 to +1.9 s. Per driver (sim median − real): LEC +12.5, SAI +14.0, HAM +8.1, VER +6.7, PIA +4.5, NOR +2.3 s, so the front is still too slow. `traffic_penalty` in the snapshots is now final − clean-air lap with the follow model, so a towed car can have a negative value.
 - **What is left is in the battle states, not in the per-lap cost.** Phase 6b now loses what the pooled data loses for a given gap, pace and defender lap (table above). The pass model is calibrated on the real Monza races: on their battles it predicts 4.8 early passes in 2024 (real 5) and 5.2 in 2023 (real 6). But the simulated early battles have faster attackers. Within 1 s on laps 2–19, the attacker is more than 0.3 s/lap faster in 38% of simulated battles, against 14% in both real Monza races (33% pooled over all circuits). The mean pace advantage in early battles under 0.75 s is +0.2 s in the sim and −0.1 s in reality. Measured contributions (60 races each; the same 60 races with nothing removed give 15.8 early passes and 8.9 s of traffic):
@@ -467,11 +471,17 @@ A car that pits gets a compound from `choose_compound`, a loss from `sample_pit_
     - The pit decision model's `pace_drop_s` input. Its sim quantiles (p25 / p50 / p75 / p90: 0.13 / 0.56 / 1.04 / 1.49 s) sit between real Monza 2023 (0.20 / 0.68 / 1.31 / 1.91) and 2024 (0.03 / 0.40 / 0.98 / 1.54). Stops are unchanged (58 / 40 / 2%), and the median first stop is lap 20 (Phase 6b: 19). The more persistent lap noise (autocorrelation 0.53 against 0.30) does not change stop timing.
 - **Invalid strategies (2 of 3,800 cars), an old rule interaction now hit by other random draws.** A car a lap down by gap has `flag_lap` 52, so its forced stop at the 41-lap Hard limit is blocked on lap 52. A front-runner then makes a voluntary stop at the end of lap 52 (pit model draw, 25–34 s loss), which un-laps the car. It has to run lap 53, and its Hard stint reaches 42 laps (both cases: M11 → H42). This is for Phase 7: decide the flag lap from the leader's projected finish, or block voluntary stops on the last lap.
 
+**Phase 6d: circuit-aware following.** The following cost now depends on the circuit through its top speed (Overtaking Model, `docs/overtaking_research.md` §3). Nothing was fitted to Monza 2024: its two races enter the 45-race fit like any other, through one covariate value each.
+
+- **Effect** (200 races, table above): top-6 bias +6.8 → +6.1 s, lead-lap bias +2.5 → +2.1 s (MAE 6.0 → 5.9 s), traffic 7.8 → 7.7 s per car, early passes 13.6 → 13.1. Small, because the measured circuit effect is small (about −0.05 s/lap at 1–2.5 s at Monza, and more loss nose to tail).
+- **Why the front-runners sit within 1 s so long** (new row; 40-race breakdown): of 87.6 laps per race, 35.3 are behind cars outside the top 6, mostly RUS (13.2), who starts P3 with near top-6 race pace. In the real race he was P7 after lap 1 and two-stopped from lap 11, and the top 6 spent only 3 laps within 1 s of a midfield car (all passed on the lap). The other 52.3 are top-6 pairs at equal pace (pass chance 1–5% per lap at 0.5–1 s) against 33 in reality, where the one-stop / two-stop split opened the gaps. So the excess comes from the lap-1 draw and the strategies, not from the following cost. The pass model's Monza factor (0.87) is calibrated on the real Monza battles (4.8 early passes predicted, 5 real), and a Monza held-up gap distribution would put cars even closer (median 0.34 s vs 0.56 s pooled), so neither was changed.
+- **For the pit-timing work:** first stop median lap 20 vs 15, fewer two-stops than real (41% vs 47%), the real one-stoppers LEC and SAI get a second stop in about 40% of races, and the `flag_lap` rule (Phase 6c, invalid strategies). The 2 invalid cars of Phase 6c did not occur in this run of 200 races, but the rule is unchanged.
+
 **Limitations (Phase 6):**
 
-- Traffic is still too costly at Monza (7.8 s vs ≈ 3.6 s per car), and the front-runners are about 7 s too slow (median). The causes are the front group's close-following laps and the pooled following cost without Monza's slipstream tow, plus the strategy of the real one-stoppers. See Phase 6c.
+- Traffic is still too costly at Monza (7.7 s vs ≈ 3.6 s per car), and the front-runners are about 6 s too slow (median). The causes are the front group's close-following laps (RUS in the front group, the strategy split; see Phase 6d) and the strategy of the real one-stoppers. Monza's measured tow is only partly explained by its top speed (about −0.1 s/lap at 0.5–2.5 s is left).
 - The pace deviation is centred because the pace model is fitted on the replayed race. A forecast of a race not yet run must also draw each driver's race mean and the error of its estimated pace.
-- The following model is pooled over all circuits. A per-circuit version is not stable across the two seasons.
+- The following model depends on the circuit only through its top speed. A per-circuit residual does not improve held-out races (see Overtaking Model).
 - At most one place is gained per car per lap. A chain of passes in one lap can leave a car behind one it has just passed, which is rare.
 - In-laps fight because stops are decided at the end of the lap. Out-lap traffic sits inside the pit loss.
 - There are no Safety Car or VSC periods: the status is always green. The hooks are `track_status` / `neutral_lap_count` and the racing-lap index for DRS (Phase 7).
@@ -514,6 +524,28 @@ follow_loss = 0.237 × max(1 − gap/1.0, 0)                                    
 - Calibration by pace advantage (held-up laps within 2 s, measured/predicted): −1 to −0.5 s 0.04/0.04, 0 to 0.5 s 0.39/0.29, 0.5 to 1 s 0.57/0.52, 1 to 1.5 s 0.91/0.87, 1.5 to 2 s 1.20/1.13. Below −2 s (89 laps) the tow is overstated (0.05 vs −0.33).
 - Race-grouped 5-fold CV of the time lost on held-up laps: RMSE 0.456 s against 0.565 s for `traffic_penalty`, MAE 0.321 vs 0.411 s.
 
+**Circuit-aware following (Phase 6d).** The circuit covariates are in `config/circuit_features.json` (the single source; built by `python -m src.circuit_features` from OpenF1 telemetry of each race's fastest lap and the pole lap, cached, about 25 min the first time because of the API rate limit): full-throttle share (race and qualifying), top speed, lap length, average speed, DRS zones and the DRS share of the lap distance, for all 46 circuit-seasons of 2023–2024 (wet qualifying: DRS values `null`). The measured DRS zone counts match the published ones. `fit_circuit_follow_model` adds two terms, each × z, the circuit-season covariate standardised over the circuit-seasons:
+
+```text
+follow_loss = pooled terms (above, refitted: dirty air 0.251, pull 0.953, tow 0.488, reach 4.0 s)
+            + 0.160 × z × max(1 − gap/1.0, 0)        # more wake loss nose to tail on fast circuits
+            − 0.061 × z × max(1 − gap/2.5, 0)        # slipstream: a gain at 1–2.5 s on fast circuits
+            z = (top speed − 313.8 km/h) / 13.7 km/h  (race fastest lap)
+```
+
+`circuit_follow_params(follow, circuit, season, features)` folds these into `dirty_air_s` and `slipstream_s` for one circuit. An unknown circuit gets z = 0 (the average circuit), and a season without data uses the circuit's other seasons. Monza 2024: 0.43 s nose to tail, 0.18 s at 0.5 s, −0.07 s at 1 s, −0.05 s at 1.5 s for an equal car (pooled: 0.25, 0.13, 0, 0). Monaco: about 0.07 s from 0 to 1 s, 0.05 s at 1.5 s.
+
+- **Selection** (`choose_follow_model`, rule set before the run): the covariate with the lowest race-CV RMSE among full-throttle share (race, qualifying), DRS share, DRS zones, top speed and average speed is kept only if it beats the pooled model in race CV, cross-season (2023 → 2024 and back) and leave-circuit-out. A shrunk per-circuit residual on the same two shapes (prior sd 0.025–0.2 s) is kept only if it beats the covariate model in race CV and cross-season.
+- **Out-of-sample error**, held-up laps within 2.5 s (RMSE / MAE, s; Monza laps RMSE):
+
+  | Model | Race CV | Cross-season | Leave-circuit-out | Monza: race CV / cross-season / LCO |
+  |---|---|---|---|---|
+  | Pooled (Phase 6b) | 0.4471 / 0.3138 | 0.4465 / 0.3135 | 0.4481 / 0.3145 | 0.4035 / 0.4026 / 0.4044 |
+  | **Top speed (chosen)** | **0.4469 / 0.3137** | **0.4455 / 0.3122** | **0.4478 / 0.3142** | 0.4042 / 0.3998 / 0.4042 |
+  | Top speed + circuit residual (best, sd 0.025) | 0.4472 / 0.3142 | 0.4458 / 0.3127 | — | 0.4041 / 0.3953 / — |
+
+  The other covariates and prior sds are in `docs/overtaking_research.md` §3.4. The gain is small: in a race-cluster bootstrap the covariate model is better in 63% (race CV), 93% (cross-season) and 71% (leave-circuit-out) of draws, and every 95% interval includes 0. The per-circuit residual fits Monza better as the prior widens, but overall race-CV error rises with every prior sd, so it is not used. The model still over-predicts Monza's held-up loss by 0.11 s/lap: its tow is stable across both seasons (free fit −0.23 s slipstream in 2023 and 2024), but the covariates explain little of it, and most other circuits are unstable between seasons.
+
 **Pass probability.** `overtake_probability(features, model)` is a per-lap logistic regression. It is fitted on 14,460 battles within 2.5 s (1,077 passes) and stored in `config/overtake_model.json`.
 
 | Term | Coefficient (± se) | Odds ratio |
@@ -549,7 +581,7 @@ Calibration by decile (CV, predicted/observed, %): deciles 1–6 are all under 1
 **API.** These functions are for the integration and driver-profile phases:
 
 - `overtake_probability(features, model)` takes scalars or arrays: `gap_s`, `pace_advantage_s`, `tyre_age_diff`, `drs_available`. Optional inputs are `defender_drs_available` (default False), `circuit_overtake_factor` (default 1), `attacker_rating` and `defender_rating`. The two ratings are logit offsets that default to 0 and are where driver profiles plug in. It returns 0 beyond 2.5 s.
-- `load_overtake_model()`, `circuit_overtake_factor(model, circuit)`, `drs_available(gap_s, racing_lap_index, season=2024)`, `traffic_penalty(gap_s, pace_advantage_s)`, `follow_loss(gap_s, pace_advantage_s, defender_loss_s)`, `follow_weight(gap_s)`, `sample_gap(quantiles, rng)` (one draw from the gap quantiles above).
+- `load_overtake_model()`, `circuit_overtake_factor(model, circuit)`, `drs_available(gap_s, racing_lap_index, season=2024)`, `traffic_penalty(gap_s, pace_advantage_s)`, `follow_loss(gap_s, pace_advantage_s, defender_loss_s, params)`, `circuit_follow_params(follow, circuit, season, features)`, `follow_weight(gap_s)`, `sample_gap(quantiles, rng)` (one draw from the gap quantiles above).
 
 **Limitations.**
 
@@ -557,10 +589,10 @@ Calibration by decile (CV, predicted/observed, %): deciles 1–6 are all under 1
 - The line gap is only a proxy for the gap at the DRS detection point.
 - The pace advantage comes from a whole-race fit, so form changes within a race are noise.
 - Team orders, defending style and damage are not modelled, beyond leaving out laps more than 5 s slow.
-- The following model is pooled. Monza follows more cheaply than average (slipstream), but the two Monza races disagree and a per-circuit scale does not improve race-grouped CV (see Race Simulator, Phase 6b).
+- The following model depends on the circuit only through its top speed (Phase 6d), and that gain is within the noise. Monza follows about 0.1 s/lap more cheaply at 0.5–2.5 s than the covariate says. A per-circuit residual does not improve held-out races.
 - Each circuit factor comes from 2 races, and Shanghai and Imola from 1. Baku 2023 has a local yellow that is never cleared, so its laps count as yellow, and yellow laps are treated as racing.
 
-Run: `python -m src.overtake_data` (builds the dataset in about 2 s), then `python -m src.overtake_model` (measurements, fit, CV and ablation; writes the JSON and `circuits.json`; about 10 s)
+Run: `python -m src.overtake_data` (builds the dataset in about 2 s), then `python -m src.overtake_model` (measurements, fit, CV and ablation, follow-model comparison; writes the JSON and `circuits.json`; about 70 s). The circuit covariates come from `python -m src.circuit_features`.
 
 ## Driver Profiles
 

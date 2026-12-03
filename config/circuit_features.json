@@ -1,0 +1,563 @@
+{
+  "sources": {
+    "telemetry": "OpenF1 car_data (https://openf1.org) of the race's fastest lap (full_throttle_share, top_speed_kph, lap_length_km, average_speed_kph) and of the fastest qualifying lap (drs_zones, drs_share = share of the lap distance with the flap open; free DRS use in qualifying). Built by python -m src.circuit_features.",
+    "full_throttle_share": "share of the lap time with throttle >= 99%",
+    "missing": "null = wet qualifying (no dry DRS lap): the circuit's other season is used"
+  },
+  "circuits": {
+    "Austin": {
+      "2023": {
+        "race_fastest_lap_s": 98.139,
+        "qualifying_lap_s": 94.718,
+        "full_throttle_share": 0.5472,
+        "top_speed_kph": 303.0,
+        "lap_length_km": 5.4267,
+        "qualifying_full_throttle_share": 0.5866,
+        "drs_zones": 2,
+        "drs_share": 0.2391,
+        "average_speed_kph": 199.1
+      },
+      "2024": {
+        "race_fastest_lap_s": 97.33,
+        "qualifying_lap_s": 92.33,
+        "full_throttle_share": 0.4994,
+        "top_speed_kph": 311.0,
+        "lap_length_km": 5.4307,
+        "qualifying_full_throttle_share": 0.5941,
+        "drs_zones": 2,
+        "drs_share": 0.2417,
+        "average_speed_kph": 200.9
+      }
+    },
+    "Baku": {
+      "2023": {
+        "race_fastest_lap_s": 103.37,
+        "qualifying_lap_s": 100.203,
+        "full_throttle_share": 0.5959,
+        "top_speed_kph": 321.0,
+        "lap_length_km": 5.9363,
+        "qualifying_full_throttle_share": 0.6398,
+        "drs_zones": 2,
+        "drs_share": 0.2237,
+        "average_speed_kph": 206.7
+      },
+      "2024": {
+        "race_fastest_lap_s": 105.255,
+        "qualifying_lap_s": 101.365,
+        "full_throttle_share": 0.5368,
+        "top_speed_kph": 326.0,
+        "lap_length_km": 5.8968,
+        "qualifying_full_throttle_share": 0.6068,
+        "drs_zones": 2,
+        "drs_share": 0.2341,
+        "average_speed_kph": 201.7
+      }
+    },
+    "Catalunya": {
+      "2023": {
+        "race_fastest_lap_s": 76.33,
+        "qualifying_lap_s": 72.272,
+        "full_throttle_share": 0.5716,
+        "top_speed_kph": 308.0,
+        "lap_length_km": 4.6006,
+        "qualifying_full_throttle_share": 0.6661,
+        "drs_zones": 2,
+        "drs_share": 0.2714,
+        "average_speed_kph": 217.0
+      },
+      "2024": {
+        "race_fastest_lap_s": 77.115,
+        "qualifying_lap_s": 71.383,
+        "full_throttle_share": 0.5248,
+        "top_speed_kph": 327.0,
+        "lap_length_km": 4.5702,
+        "qualifying_full_throttle_share": 0.6904,
+        "drs_zones": 2,
+        "drs_share": 0.2634,
+        "average_speed_kph": 213.4
+      }
+    },
+    "Hungaroring": {
+      "2023": {
+        "race_fastest_lap_s": 80.504,
+        "qualifying_lap_s": 76.609,
+        "full_throttle_share": 0.4717,
+        "top_speed_kph": 301.0,
+        "lap_length_km": 4.2801,
+        "qualifying_full_throttle_share": 0.5569,
+        "drs_zones": 2,
+        "drs_share": 0.2114,
+        "average_speed_kph": 191.4
+      },
+      "2024": {
+        "race_fastest_lap_s": 80.305,
+        "qualifying_lap_s": 75.227,
+        "full_throttle_share": 0.4595,
+        "top_speed_kph": 297.0,
+        "lap_length_km": 4.3132,
+        "qualifying_full_throttle_share": 0.5033,
+        "drs_zones": 2,
+        "drs_share": 0.215,
+        "average_speed_kph": 193.4
+      }
+    },
+    "Imola": {
+      "2024": {
+        "race_fastest_lap_s": 78.589,
+        "qualifying_lap_s": 74.746,
+        "full_throttle_share": 0.6425,
+        "top_speed_kph": 309.0,
+        "lap_length_km": 4.8503,
+        "qualifying_full_throttle_share": 0.6873,
+        "drs_zones": 1,
+        "drs_share": 0.1672,
+        "average_speed_kph": 222.2
+      }
+    },
+    "Interlagos": {
+      "2023": {
+        "race_fastest_lap_s": 72.486,
+        "qualifying_lap_s": 70.021,
+        "full_throttle_share": 0.5377,
+        "top_speed_kph": 307.0,
+        "lap_length_km": 4.2193,
+        "qualifying_full_throttle_share": 0.4573,
+        "drs_zones": 2,
+        "drs_share": 0.285,
+        "average_speed_kph": 209.6
+      },
+      "2024": {
+        "race_fastest_lap_s": 80.472,
+        "qualifying_lap_s": 83.405,
+        "full_throttle_share": 0.3959,
+        "top_speed_kph": 311.0,
+        "lap_length_km": 4.233,
+        "qualifying_full_throttle_share": null,
+        "drs_zones": null,
+        "drs_share": null,
+        "average_speed_kph": 189.4
+      }
+    },
+    "Jeddah": {
+      "2023": {
+        "race_fastest_lap_s": 91.906,
+        "qualifying_lap_s": 88.265,
+        "full_throttle_share": 0.6504,
+        "top_speed_kph": 316.0,
+        "lap_length_km": 6.0745,
+        "qualifying_full_throttle_share": 0.7432,
+        "drs_zones": 3,
+        "drs_share": 0.309,
+        "average_speed_kph": 237.9
+      },
+      "2024": {
+        "race_fastest_lap_s": 91.632,
+        "qualifying_lap_s": 87.472,
+        "full_throttle_share": 0.6292,
+        "top_speed_kph": 328.0,
+        "lap_length_km": 6.0868,
+        "qualifying_full_throttle_share": 0.7671,
+        "drs_zones": 3,
+        "drs_share": 0.3162,
+        "average_speed_kph": 239.1
+      }
+    },
+    "Las Vegas": {
+      "2023": {
+        "race_fastest_lap_s": 95.49,
+        "qualifying_lap_s": 92.726,
+        "full_throttle_share": 0.6103,
+        "top_speed_kph": 336.0,
+        "lap_length_km": 6.1006,
+        "qualifying_full_throttle_share": 0.6884,
+        "drs_zones": 2,
+        "drs_share": 0.2349,
+        "average_speed_kph": 230.0
+      },
+      "2024": {
+        "race_fastest_lap_s": 94.876,
+        "qualifying_lap_s": 92.312,
+        "full_throttle_share": 0.5252,
+        "top_speed_kph": 339.0,
+        "lap_length_km": 6.1039,
+        "qualifying_full_throttle_share": 0.6854,
+        "drs_zones": 2,
+        "drs_share": 0.2379,
+        "average_speed_kph": 231.6
+      }
+    },
+    "Lusail": {
+      "2023": {
+        "race_fastest_lap_s": 84.319,
+        "qualifying_lap_s": 83.778,
+        "full_throttle_share": 0.6289,
+        "top_speed_kph": 329.0,
+        "lap_length_km": 5.3522,
+        "qualifying_full_throttle_share": 0.6074,
+        "drs_zones": 1,
+        "drs_share": 0.143,
+        "average_speed_kph": 228.5
+      },
+      "2024": {
+        "race_fastest_lap_s": 82.384,
+        "qualifying_lap_s": 80.52,
+        "full_throttle_share": 0.6571,
+        "top_speed_kph": 305.0,
+        "lap_length_km": 5.3399,
+        "qualifying_full_throttle_share": 0.7233,
+        "drs_zones": 1,
+        "drs_share": 0.1221,
+        "average_speed_kph": 233.3
+      }
+    },
+    "Melbourne": {
+      "2023": {
+        "race_fastest_lap_s": 80.235,
+        "qualifying_lap_s": 76.732,
+        "full_throttle_share": 0.6672,
+        "top_speed_kph": 309.0,
+        "lap_length_km": 5.2121,
+        "qualifying_full_throttle_share": 0.7058,
+        "drs_zones": 4,
+        "drs_share": 0.4234,
+        "average_speed_kph": 233.9
+      },
+      "2024": {
+        "race_fastest_lap_s": 79.813,
+        "qualifying_lap_s": 75.915,
+        "full_throttle_share": 0.6459,
+        "top_speed_kph": 327.0,
+        "lap_length_km": 5.1971,
+        "qualifying_full_throttle_share": 0.7448,
+        "drs_zones": 4,
+        "drs_share": 0.4186,
+        "average_speed_kph": 234.4
+      }
+    },
+    "Mexico City": {
+      "2023": {
+        "race_fastest_lap_s": 81.334,
+        "qualifying_lap_s": 77.166,
+        "full_throttle_share": 0.3975,
+        "top_speed_kph": 323.0,
+        "lap_length_km": 4.1931,
+        "qualifying_full_throttle_share": 0.4834,
+        "drs_zones": 3,
+        "drs_share": 0.4172,
+        "average_speed_kph": 185.6
+      },
+      "2024": {
+        "race_fastest_lap_s": 78.336,
+        "qualifying_lap_s": 75.946,
+        "full_throttle_share": 0.4469,
+        "top_speed_kph": 333.0,
+        "lap_length_km": 4.2106,
+        "qualifying_full_throttle_share": 0.4851,
+        "drs_zones": 3,
+        "drs_share": 0.4134,
+        "average_speed_kph": 193.5
+      }
+    },
+    "Miami": {
+      "2023": {
+        "race_fastest_lap_s": 89.708,
+        "qualifying_lap_s": 86.814,
+        "full_throttle_share": 0.5344,
+        "top_speed_kph": 325.0,
+        "lap_length_km": 5.2707,
+        "qualifying_full_throttle_share": 0.5885,
+        "drs_zones": 3,
+        "drs_share": 0.3165,
+        "average_speed_kph": 211.5
+      },
+      "2024": {
+        "race_fastest_lap_s": 90.634,
+        "qualifying_lap_s": 87.241,
+        "full_throttle_share": 0.51,
+        "top_speed_kph": 321.0,
+        "lap_length_km": 5.2949,
+        "qualifying_full_throttle_share": 0.5922,
+        "drs_zones": 3,
+        "drs_share": 0.3158,
+        "average_speed_kph": 210.3
+      }
+    },
+    "Monte Carlo": {
+      "2023": {
+        "race_fastest_lap_s": 75.65,
+        "qualifying_lap_s": 71.365,
+        "full_throttle_share": 0.3275,
+        "top_speed_kph": 287.0,
+        "lap_length_km": 3.2617,
+        "qualifying_full_throttle_share": 0.4319,
+        "drs_zones": 1,
+        "drs_share": 0.1004,
+        "average_speed_kph": 155.2
+      },
+      "2024": {
+        "race_fastest_lap_s": 74.165,
+        "qualifying_lap_s": 70.27,
+        "full_throttle_share": 0.3485,
+        "top_speed_kph": 288.0,
+        "lap_length_km": 3.2647,
+        "qualifying_full_throttle_share": 0.4652,
+        "drs_zones": 1,
+        "drs_share": 0.108,
+        "average_speed_kph": 158.5
+      }
+    },
+    "Montreal": {
+      "2023": {
+        "race_fastest_lap_s": 74.481,
+        "qualifying_lap_s": 78.725,
+        "full_throttle_share": 0.6056,
+        "top_speed_kph": 306.0,
+        "lap_length_km": 4.3335,
+        "qualifying_full_throttle_share": null,
+        "drs_zones": null,
+        "drs_share": null,
+        "average_speed_kph": 209.5
+      },
+      "2024": {
+        "race_fastest_lap_s": 74.856,
+        "qualifying_lap_s": 71.742,
+        "full_throttle_share": 0.5501,
+        "top_speed_kph": 337.0,
+        "lap_length_km": 4.2717,
+        "qualifying_full_throttle_share": 0.6306,
+        "drs_zones": 3,
+        "drs_share": 0.4298,
+        "average_speed_kph": 205.4
+      }
+    },
+    "Monza": {
+      "2023": {
+        "race_fastest_lap_s": 85.072,
+        "qualifying_lap_s": 80.294,
+        "full_throttle_share": 0.6437,
+        "top_speed_kph": 323.0,
+        "lap_length_km": 5.7241,
+        "qualifying_full_throttle_share": 0.7423,
+        "drs_zones": 2,
+        "drs_share": 0.2567,
+        "average_speed_kph": 242.2
+      },
+      "2024": {
+        "race_fastest_lap_s": 81.432,
+        "qualifying_lap_s": 79.327,
+        "full_throttle_share": 0.7028,
+        "top_speed_kph": 339.0,
+        "lap_length_km": 5.7161,
+        "qualifying_full_throttle_share": 0.7466,
+        "drs_zones": 2,
+        "drs_share": 0.273,
+        "average_speed_kph": 252.7
+      }
+    },
+    "Sakhir": {
+      "2023": {
+        "race_fastest_lap_s": 93.996,
+        "qualifying_lap_s": 89.708,
+        "full_throttle_share": 0.5853,
+        "top_speed_kph": 302.0,
+        "lap_length_km": 5.3286,
+        "qualifying_full_throttle_share": 0.6362,
+        "drs_zones": 3,
+        "drs_share": 0.3052,
+        "average_speed_kph": 204.1
+      },
+      "2024": {
+        "race_fastest_lap_s": 92.608,
+        "qualifying_lap_s": 89.165,
+        "full_throttle_share": 0.553,
+        "top_speed_kph": 301.0,
+        "lap_length_km": 5.3163,
+        "qualifying_full_throttle_share": 0.6111,
+        "drs_zones": 3,
+        "drs_share": 0.3095,
+        "average_speed_kph": 206.7
+      }
+    },
+    "Shanghai": {
+      "2024": {
+        "race_fastest_lap_s": 97.81,
+        "qualifying_lap_s": 93.66,
+        "full_throttle_share": 0.4748,
+        "top_speed_kph": 334.0,
+        "lap_length_km": 5.3481,
+        "qualifying_full_throttle_share": 0.5649,
+        "drs_zones": 2,
+        "drs_share": 0.2283,
+        "average_speed_kph": 196.8
+      }
+    },
+    "Silverstone": {
+      "2023": {
+        "race_fastest_lap_s": 90.275,
+        "qualifying_lap_s": 86.72,
+        "full_throttle_share": 0.6344,
+        "top_speed_kph": 298.0,
+        "lap_length_km": 5.7911,
+        "qualifying_full_throttle_share": 0.6759,
+        "drs_zones": 2,
+        "drs_share": 0.2239,
+        "average_speed_kph": 230.9
+      },
+      "2024": {
+        "race_fastest_lap_s": 88.293,
+        "qualifying_lap_s": 85.819,
+        "full_throttle_share": 0.6591,
+        "top_speed_kph": 307.0,
+        "lap_length_km": 5.8098,
+        "qualifying_full_throttle_share": 0.6911,
+        "drs_zones": 2,
+        "drs_share": 0.2284,
+        "average_speed_kph": 236.9
+      }
+    },
+    "Singapore": {
+      "2023": {
+        "race_fastest_lap_s": 95.867,
+        "qualifying_lap_s": 90.984,
+        "full_throttle_share": 0.4161,
+        "top_speed_kph": 292.0,
+        "lap_length_km": 4.8769,
+        "qualifying_full_throttle_share": 0.5336,
+        "drs_zones": 3,
+        "drs_share": 0.2688,
+        "average_speed_kph": 183.1
+      },
+      "2024": {
+        "race_fastest_lap_s": 94.486,
+        "qualifying_lap_s": 89.525,
+        "full_throttle_share": 0.5075,
+        "top_speed_kph": 293.0,
+        "lap_length_km": 4.8712,
+        "qualifying_full_throttle_share": 0.5301,
+        "drs_zones": 4,
+        "drs_share": 0.3876,
+        "average_speed_kph": 185.6
+      }
+    },
+    "Spa-Francorchamps": {
+      "2023": {
+        "race_fastest_lap_s": 107.305,
+        "qualifying_lap_s": 106.168,
+        "full_throttle_share": 0.6203,
+        "top_speed_kph": 320.0,
+        "lap_length_km": 6.9289,
+        "qualifying_full_throttle_share": 0.6517,
+        "drs_zones": 2,
+        "drs_share": 0.1597,
+        "average_speed_kph": 232.5
+      },
+      "2024": {
+        "race_fastest_lap_s": 104.701,
+        "qualifying_lap_s": 113.159,
+        "full_throttle_share": 0.6729,
+        "top_speed_kph": 319.0,
+        "lap_length_km": 6.9083,
+        "qualifying_full_throttle_share": null,
+        "drs_zones": null,
+        "drs_share": null,
+        "average_speed_kph": 237.5
+      }
+    },
+    "Spielberg": {
+      "2023": {
+        "race_fastest_lap_s": 67.012,
+        "qualifying_lap_s": 64.391,
+        "full_throttle_share": 0.6688,
+        "top_speed_kph": 308.0,
+        "lap_length_km": 4.2437,
+        "qualifying_full_throttle_share": 0.7065,
+        "drs_zones": 3,
+        "drs_share": 0.4219,
+        "average_speed_kph": 228.0
+      },
+      "2024": {
+        "race_fastest_lap_s": 67.694,
+        "qualifying_lap_s": 64.314,
+        "full_throttle_share": 0.6565,
+        "top_speed_kph": 308.0,
+        "lap_length_km": 4.2705,
+        "qualifying_full_throttle_share": 0.6993,
+        "drs_zones": 3,
+        "drs_share": 0.4254,
+        "average_speed_kph": 227.1
+      }
+    },
+    "Suzuka": {
+      "2023": {
+        "race_fastest_lap_s": 94.183,
+        "qualifying_lap_s": 88.877,
+        "full_throttle_share": 0.5183,
+        "top_speed_kph": 306.0,
+        "lap_length_km": 5.7527,
+        "qualifying_full_throttle_share": 0.6436,
+        "drs_zones": 1,
+        "drs_share": 0.1308,
+        "average_speed_kph": 219.9
+      },
+      "2024": {
+        "race_fastest_lap_s": 93.706,
+        "qualifying_lap_s": 88.197,
+        "full_throttle_share": 0.5347,
+        "top_speed_kph": 322.0,
+        "lap_length_km": 5.7515,
+        "qualifying_full_throttle_share": 0.6667,
+        "drs_zones": 1,
+        "drs_share": 0.1223,
+        "average_speed_kph": 221.0
+      }
+    },
+    "Yas Marina Circuit": {
+      "2023": {
+        "race_fastest_lap_s": 86.993,
+        "qualifying_lap_s": 83.445,
+        "full_throttle_share": 0.5803,
+        "top_speed_kph": 304.0,
+        "lap_length_km": 5.1978,
+        "qualifying_full_throttle_share": 0.6553,
+        "drs_zones": 2,
+        "drs_share": 0.2784,
+        "average_speed_kph": 215.1
+      },
+      "2024": {
+        "race_fastest_lap_s": 85.637,
+        "qualifying_lap_s": 82.595,
+        "full_throttle_share": 0.6099,
+        "top_speed_kph": 317.0,
+        "lap_length_km": 5.1821,
+        "qualifying_full_throttle_share": 0.6552,
+        "drs_zones": 2,
+        "drs_share": 0.2821,
+        "average_speed_kph": 217.8
+      }
+    },
+    "Zandvoort": {
+      "2023": {
+        "race_fastest_lap_s": 73.837,
+        "qualifying_lap_s": 70.567,
+        "full_throttle_share": 0.5548,
+        "top_speed_kph": 303.0,
+        "lap_length_km": 4.2384,
+        "qualifying_full_throttle_share": 0.5873,
+        "drs_zones": 2,
+        "drs_share": 0.2869,
+        "average_speed_kph": 206.6
+      },
+      "2024": {
+        "race_fastest_lap_s": 73.817,
+        "qualifying_lap_s": 69.673,
+        "full_throttle_share": 0.5262,
+        "top_speed_kph": 310.0,
+        "lap_length_km": 4.1921,
+        "qualifying_full_throttle_share": 0.5656,
+        "drs_zones": 2,
+        "drs_share": 0.2944,
+        "average_speed_kph": 204.4
+      }
+    }
+  }
+}

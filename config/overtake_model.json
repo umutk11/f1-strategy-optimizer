@@ -124,9 +124,17 @@
   },
   "follow": {
     "follow_gap_s": 4.0,
-    "follow_share": 0.956,
-    "tow_share": 0.486,
-    "dirty_air_s": 0.237
+    "follow_share": 0.953,
+    "tow_share": 0.488,
+    "dirty_air_s": 0.251,
+    "covariate": "top_speed_kph",
+    "covariate_mean": 313.8261,
+    "covariate_sd": 13.707,
+    "dirty_air_per_sd_s": 0.16,
+    "slipstream_per_sd_s": -0.061,
+    "slipstream_gap_s": 2.5,
+    "circuit_prior_sd": null,
+    "circuit_residuals": {}
   },
   "thresholds": {
     "traffic_gap_s": 2.75,

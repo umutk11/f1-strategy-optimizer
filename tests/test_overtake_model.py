@@ -14,8 +14,10 @@ from src.overtake_model import (
     PASS_GAP_QUANTILES_S,
     TRAFFIC_GAP_S,
     TRAFFIC_PARAMS,
+    circuit_follow_params,
     circuit_overtake_factor,
     drs_available,
+    fit_circuit_follow_model,
     fit_follow_model,
     fit_overtake_model,
     follow_loss,
@@ -161,6 +163,87 @@ def test_fit_follow_model_recovers_planted_parameters():
         assert fitted[key] == pytest.approx(planted[key], abs=0.05)
 
 
+# full-throttle share per circuit-season; "Middle" is the average
+FLAT_OUT = {"Fast": 0.75, "Middle": 0.6, "Twisty": 0.45}
+SYNTHETIC_FEATURES = {"circuits": {
+    name: {"2023": {"full_throttle_share": share}, "2024": {"full_throttle_share": share}}
+    for name, share in FLAT_OUT.items()}}
+PLANTED_FOLLOW = {**FOLLOW_PARAMS, "dirty_air_per_sd_s": -0.1, "slipstream_per_sd_s": -0.15}
+
+
+def synthetic_circuit_laps(rows=30_000, seed=4):
+    # held-up laps at three circuits whose dirty air and slipstream depend on
+    # the full-throttle share (planted coefficients per sd of the covariate)
+    rng = np.random.default_rng(seed)
+    circuit = rng.choice(list(FLAT_OUT), rows)
+    shares = np.array(list(FLAT_OUT.values()))
+    z = (pd.Series(circuit).map(FLAT_OUT).to_numpy() - shares.mean()) / shares.std()
+    laps = synthetic_held_up_laps(rows, seed)
+    gap = laps["gap_s"].to_numpy()
+    laps["time_lost_s"] += (PLANTED_FOLLOW["dirty_air_per_sd_s"] * z * np.clip(1 - gap, 0, 1)
+                            + PLANTED_FOLLOW["slipstream_per_sd_s"] * z * np.clip(1 - gap / 2.5, 0, 1))
+    return laps.assign(circuit=circuit, season=rng.choice([2023, 2024], rows))
+
+
+@pytest.fixture(scope="module")
+def circuit_follow():
+    return fit_circuit_follow_model(synthetic_circuit_laps(), SYNTHETIC_FEATURES, "full_throttle_share")
+
+
+def test_covariate_follow_model_recovers_planted_coefficients(circuit_follow):
+    for key in ("dirty_air_per_sd_s", "slipstream_per_sd_s", "dirty_air_s", "follow_share", "tow_share"):
+        assert circuit_follow[key] == pytest.approx(PLANTED_FOLLOW[key], abs=0.05)
+    assert circuit_follow["follow_gap_s"] == FOLLOW_PARAMS["follow_gap_s"]
+
+
+def test_slipstream_gain_only_where_the_lap_is_flat_out(circuit_follow):
+    def loss(name, gap):
+        return follow_loss(gap, 0.0, 0.0, circuit_follow_params(circuit_follow, name, 2024, SYNTHETIC_FEATURES))
+
+    # a car 1.5 s behind, as fast as the car ahead, gains a tow on the fast
+    # track and loses a little on the twisty one; from 2.5 s back nothing
+    assert loss("Fast", 1.5) < -0.05
+    assert loss("Twisty", 1.5) > 0
+    assert loss("Fast", 0.5) < loss("Middle", 0.5) < loss("Twisty", 0.5)
+    assert loss("Fast", 2.5) == loss("Twisty", 2.5) == 0.0
+
+
+def test_unknown_circuit_falls_back_to_the_average_circuit(circuit_follow):
+    unknown = circuit_follow_params(circuit_follow, "Nowhere", 2024, SYNTHETIC_FEATURES)
+    middle = circuit_follow_params(circuit_follow, "Middle", 2024, SYNTHETIC_FEATURES)
+    assert unknown["slipstream_s"] == 0.0 == pytest.approx(middle["slipstream_s"], abs=1e-12)
+    assert unknown["dirty_air_s"] == circuit_follow["dirty_air_s"]
+    # a season without data takes the circuit's other seasons
+    assert circuit_follow_params(circuit_follow, "Fast", 2030, SYNTHETIC_FEATURES) == circuit_follow_params(
+        circuit_follow, "Fast", 2024, SYNTHETIC_FEATURES)
+    # the pooled model has no circuit terms
+    assert circuit_follow_params(FOLLOW_PARAMS, "Fast", 2024, SYNTHETIC_FEATURES) == FOLLOW_PARAMS
+
+
+def test_shrunk_circuit_residual_is_learned_and_shrinks(circuit_follow):
+    laps = synthetic_circuit_laps()
+    # plant an extra slipstream gain at one circuit, beyond the covariate
+    laps.loc[laps["circuit"].eq("Middle"), "time_lost_s"] -= 0.2 * np.clip(
+        1 - laps.loc[laps["circuit"].eq("Middle"), "gap_s"] / 2.5, 0, 1)
+    wide = fit_circuit_follow_model(laps, SYNTHETIC_FEATURES, "full_throttle_share", circuit_prior_sd=0.2)
+    narrow = fit_circuit_follow_model(laps, SYNTHETIC_FEATURES, "full_throttle_share", circuit_prior_sd=0.005)
+    middle = wide["circuit_residuals"]["Middle"]
+    assert middle["slipstream_s"] < -0.1
+    assert abs(narrow["circuit_residuals"]["Middle"]["slipstream_s"]) < abs(middle["slipstream_s"]) / 3
+    # the residual reaches the circuit's parameters
+    params = circuit_follow_params(wide, "Middle", 2024, SYNTHETIC_FEATURES)
+    assert params["slipstream_s"] == pytest.approx(middle["slipstream_s"], abs=1e-9)
+
+
+def test_circuit_follow_model_json_round_trip(circuit_follow, tmp_path):
+    path = tmp_path / "follow.json"
+    save_model({"follow": circuit_follow}, path)
+    loaded = load_overtake_model(path)["follow"]
+    assert loaded == circuit_follow
+    assert circuit_follow_params(loaded, "Fast", 2024, SYNTHETIC_FEATURES) == circuit_follow_params(
+        circuit_follow, "Fast", 2024, SYNTHETIC_FEATURES)
+
+
 def test_follow_loss_behaviour():
     # nose to tail a faster car takes on almost all of its advantage and the
     # defender's own loss; a slower car is towed; nothing from 4 s back
@@ -177,7 +260,7 @@ def test_follow_loss_behaviour():
 def test_saved_model_matches_constants_and_circuit_config():
     model = load_overtake_model()
     assert model["traffic"] == TRAFFIC_PARAMS
-    assert model["follow"] == FOLLOW_PARAMS
+    assert {key: model["follow"][key] for key in FOLLOW_PARAMS} == FOLLOW_PARAMS
     assert model["coefficients"]["drs_train"] < 0
     assert model["thresholds"]["min_follow_gap_s"] == MIN_FOLLOW_GAP_S
     monza = load_circuit("monza")

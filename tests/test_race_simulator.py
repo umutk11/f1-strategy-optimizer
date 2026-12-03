@@ -7,6 +7,7 @@ from src.overtake_model import (
     FOLLOW_GAP_QUANTILES_S,
     MAX_ATTACK_GAP_S,
     PASS_GAP_QUANTILES_S,
+    circuit_follow_params,
     circuit_overtake_factor,
     follow_loss,
     load_overtake_model,
@@ -256,6 +257,12 @@ def resolve(setup, race, seed=0):
     return {d: race_car(race, d).total_time + t for d, t in final.items()}
 
 
+def circuit_follow(setup):
+    # the follow parameters resolve_traffic uses at the setup's circuit
+    return circuit_follow_params(setup.overtake_model["follow"], setup.circuit["pit_model_circuit"],
+                                 setup.circuit.get("season", 2024), setup.circuit_features)
+
+
 def test_fast_car_close_behind_is_held_up_and_the_penalty_is_recorded():
     setup = synthetic_setup(base_pace=PAIR_PACE, overtake_factor=NO_PASS)
     race = lap_start(setup, [0.7])
@@ -292,9 +299,23 @@ def test_slower_car_close_behind_is_towed_not_held_up():
     resolve(setup, race)
 
     # dirty air minus the measured tow; the car ahead had a normal lap
-    follow = setup.overtake_model["follow"]
+    follow = circuit_follow(setup)
     assert race_car(race, "SLO").traffic_penalty == pytest.approx(follow_loss(0.5, -2.0, 0.0, follow))
     assert race_car(race, "SLO").traffic_penalty < 0
+
+
+def test_following_cost_depends_on_the_circuit():
+    # an equal car 1.5 s back is towed on a high-speed circuit and loses a
+    # little on a slow one; an unknown circuit gets the average circuit (0 at 1.5 s)
+    def penalty(circuit):
+        setup = synthetic_setup(base_pace={"AAA": 80.0, "BBB": 80.0}, overtake_factor=NO_PASS)
+        setup.circuit["pit_model_circuit"] = circuit
+        race = lap_start(setup, [1.5])
+        resolve(setup, race)
+        return race_car(race, "BBB").traffic_penalty
+
+    assert penalty("Las Vegas") < 0 < penalty("Monte Carlo")
+    assert penalty("Nowhere") == 0.0
 
 
 def test_a_train_passes_the_leaders_delay_back():
@@ -305,7 +326,7 @@ def test_a_train_passes_the_leaders_delay_back():
 
     end = resolve(setup, race)
 
-    follow = setup.overtake_model["follow"]
+    follow = circuit_follow(setup)
     fa1 = race_car(race, "FA1").traffic_penalty
     assert fa1 > 1.0
     assert race_car(race, "FA2").traffic_penalty == pytest.approx(follow_loss(0.8, 0.0, fa1, follow))
