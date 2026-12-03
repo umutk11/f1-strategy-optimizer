@@ -14,11 +14,11 @@ from src.pace_model import (
     mean_absolute_error,
     predict_lap_time,
     predict_lap_times,
-    sample_lap_noise,
     select_clean_laps,
     sum_std,
     total_time_std,
 )
+from src.pace_variability import ar1_path
 
 
 CIRCUIT = {"fuel_s_per_kg": 0.03, "start_fuel_kg": 110, "total_laps": 50}
@@ -145,9 +145,7 @@ def test_dirty_air_penalty_only_applies_close_behind():
 
 
 def ar1_residual_laps(std, phi, n_laps=4000, seed=1):
-    rng = np.random.default_rng(seed)
-    noise = NoiseModel(driver_std={"AAA": std}, default_std=std, autocorrelation=phi)
-    residuals = sample_lap_noise(noise, "AAA", n_laps, rng)
+    residuals = ar1_path(std, phi, n_laps, np.random.default_rng(seed))
     return pd.DataFrame({
         "Driver": "AAA",
         "StintNumber": 1,
@@ -163,20 +161,12 @@ def test_fit_noise_model_recovers_std_and_autocorrelation():
     assert noise.autocorrelation == pytest.approx(0.3, abs=0.05)
 
 
-def test_sample_lap_noise_is_reproducible_with_seed():
-    noise = NoiseModel(driver_std={"AAA": 0.5}, default_std=0.5, autocorrelation=0.3, pace_offset_std=0.2)
-
-    first = sample_lap_noise(noise, "AAA", 10, np.random.default_rng(7))
-    second = sample_lap_noise(noise, "AAA", 10, np.random.default_rng(7))
-
-    assert np.array_equal(first, second)
-
-
 def test_total_time_std_matches_simulated_totals():
+    # legacy noise: AR(1) laps plus one offset held over the 10 laps
     noise = NoiseModel(driver_std={"AAA": 0.5}, default_std=0.5, autocorrelation=0.3, pace_offset_std=0.2)
     rng = np.random.default_rng(3)
 
-    totals = [sample_lap_noise(noise, "AAA", 10, rng).sum() for _ in range(20000)]
+    totals = [ar1_path(0.5, 0.3, 10, rng).sum() + 10 * rng.normal(0.0, 0.2) for _ in range(20000)]
 
     assert np.std(totals) == pytest.approx(total_time_std(noise, "AAA", 10), rel=0.03)
 

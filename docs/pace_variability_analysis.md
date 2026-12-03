@@ -1,6 +1,6 @@
 # Pace Variability: the Time Structure of a Driver's Deviation
 
-Purpose: decide how a driver's lap times wander around the clean-air pace model in the simulator, and replace the race-long pace offset (`NoiseModel.pace_offset_std` = 0.33 s/lap, Monza 2024) with a process measured on many races. Code: `src/pace_variability.py` (`python -m src.pace_variability` prints every table below and writes `config/pace_variability.json`). The simulator itself is not changed here.
+Purpose: decide how a driver's lap times wander around the clean-air pace model in the simulator, and replace the race-long pace offset (`NoiseModel.pace_offset_std` = 0.33 s/lap, Monza 2024) with a process measured on many races. Code: `src/pace_variability.py` (`python -m src.pace_variability` prints every table below and writes `config/pace_variability.json`). The simulator uses it from Phase 6c (section 7).
 
 ## 1. Data and the in-sample trap
 
@@ -120,6 +120,10 @@ The time structure (AR(1) and the slope-to-lap ratio) is pooled. One REML scale 
 
 Monza by season (raw): 2023 0.888 on 338 laps, 2024 0.994 on 472 laps. Monza 2023 + 2024 with its own REML fit: lap std 0.472 s, AR(1) 0.582, slope 0.0172. That is within the season-to-season spread of the pooled fit, so the shrunk pooled values are used: **Monza lap std 0.470 s, AR(1) 0.534, slope 0.0133 s/lap per lap.** All circuits are in `config/pace_variability.json` under `circuit_scale` (OpenF1 circuit names, the same as `pit_model_circuit` in `config/circuits.json`).
 
+### 3.6 Per driver
+
+The same scale, fitted per driver (all circuits, time structure pooled) and shrunk the same way (`choose_shrinkage(..., by="driver")`). Cross-season REML log-likelihood of the other season's laps by k: 0 → −9954.4, 250 → −9771.5, **500 → −9756.8**, 1000 → −9782.0, 4000 → −9874.8, no driver scale → −9947.9. So **k = 500 laps**, and a driver scale predicts the other season better than none (+191). A one-off check on the forecast windows (scale from one season, windows of the other) agrees: 80% coverage moves from 82.9% to 81.5% and z_rms from 0.955 to 0.999. The raw scales are stable across seasons (VER 0.76 / 0.71, NOR 0.83 / 0.82, SAR 1.33 / 1.48). Shrunk scales go from VER 0.791, SAI 0.870, PER 0.872, NOR 0.877, RUS 0.882 to BOT 1.179 and SAR 1.207. They are in `config/pace_variability.json` under `driver_scale` and multiply the circuit-scaled stds (`sample_pace_deviation(..., scale)`). This keeps the driver-specific spread that TUM uses (section 6), now measured out of sample.
+
 ## 4. Chosen process
 
 ```text
@@ -160,10 +164,11 @@ Std of a summed n-lap total (s), the quantity `total_time_std` gives:
 - **Bekker and Lotz** (2009), "Planning Formula One race strategies using discrete-event simulation", *J. Oper. Res. Soc.* 60, 952–961: the first strategy simulator, sector-based, with random car failures, passing and pit stops. Their lap-time noise model could not be checked from the available sources.
 - **Bell, Smith, Sabel and Jones** (2016), "Formula for success: multilevel modelling of Formula One driver and constructor performance, 1950–2014", *J. Quant. Anal. Sports* 12(2): on race results, team effects outweigh driver effects. Here, inside a race and around a fitted per-driver pace, the deviation is mostly the driver's own, and teammates share only about 5%. The two results measure different things: car speed is in the pace model, not in the noise.
 
-## 7. Integration notes (for the next phase)
+## 7. Integration (Phase 6c)
 
-- `race_simulator.build_setup`: load `circuit_params(load_params(), circuit["pit_model_circuit"])` (Monza: lap std 0.470, AR(1) 0.534, slope 0.0133). Stop calling `estimate_pace_offset_std`. Keep `fit_noise_model(...)` only for `driver_std` if driver-specific lap noise is kept (as TUM does). Then use `scale = driver_std[d] / default_std` in `sample_pace_deviation`, or `scale = 1`.
-- `simulate_race`: replace `sample_lap_noise(...)` with `sample_pace_deviation(components, total_laps, rng, scale)`. In `raw_lap_time`, add `deviation.at(lap_number, tyre_life)` with the tyre life that `predict_lap_time` uses on that lap (the old set on an out-lap).
-- `form` (the driver's race pace in `expected_lap_time`) is today the mean of the sampled noise. Use `deviation.noise.mean() + deviation.degradation_slope × 17.8` (17.8 = mean tyre life of clean-air laps in the data; 16.1 at Monza). That is the race mean that the per-race fit behind the battle data's `pace_advantage_s` absorbs. `relative_lap_rank` still uses the lap std.
-- `pace_model.NoiseModel.pace_offset_std` and `estimate_pace_offset_std` are then unused by the simulator. `pace_validation.interval_coverage` can score `total_std(components, n, tyre_life)` as a fourth variant.
-- `total_std(components, n_laps, tyre_life=None, scale=1.0)` replaces `total_time_std` wherever the std of a multi-lap total is needed (strategy risk).
+- `race_simulator.build_setup` loads `circuit_params(load_params(), circuit["pit_model_circuit"])` (Monza: lap std 0.470, AR(1) 0.534, slope 0.0133) and `driver_scale(params, driver)` for each car (section 3.6). The Monza 2024 `fit_noise_model` / `estimate_pace_offset_std` are no longer used by the simulator. `pace_model.sample_lap_noise` was removed. `NoiseModel`, `estimate_pace_offset_std` and `total_time_std` remain for the legacy rows of `pace_validation` and the comparison in section 5.
+- `simulate_race` draws `sample_pace_deviation(components, total_laps, rng, scale)` per driver. `raw_lap_time` adds `deviation.at(lap_number, tyre_life)` with the tyre life that `predict_lap_time` uses on that lap (the old set on an out-lap). Lap 1 keeps the start model.
+- **The draw is centred on its race mean** (`centred_deviation`: `noise.mean() + degradation_slope × mean tyre life`, the mean `TyreLife` of the race's clean laps, 13.4 at Monza 2024). The integration note proposed keeping that mean as the driver's `form` in the expected lap. But the simulator's pace model is fitted on the same race, so its driver term already holds the realised race mean, exactly as the per-race fit behind the battle data's `pace_advantage_s` does. A new race mean would count the race-level spread twice. With centring, the expected lap needs no form, and the pace advantage is the per-race fit's. Over 60 races the centred draw lowers the top-6 bias from +9.2 to +7.8 s and the share of early fast attackers from 32% to 25%. A forecast of a race not yet run (pace from other data) must draw the race mean, plus the error of the estimated pace (the forecast-window variance `aᵀCa`, section 1).
+- `relative_lap_rank` uses lap std × √(scale_att² + scale_def²).
+- `pace_validation.interval_coverage` scores `total_std(components, n, tyre_life, driver scale)` as a fourth variant. On Monza 2024 (76 windows) it gives 69.7%, against 75.0% for the legacy offset, which was measured on that race's own windows. Both count only lap noise.
+- `total_std(components, n_laps, tyre_life=None, scale=1.0)` replaces `total_time_std` wherever the std of a multi-lap total is needed (strategy risk, Phase 8).

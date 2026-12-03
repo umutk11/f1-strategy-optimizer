@@ -11,7 +11,8 @@ from src.overtake_model import (
     follow_loss,
     load_overtake_model,
 )
-from src.pace_model import NoiseModel, PaceModel, load_circuit
+from src.pace_model import PaceModel, load_circuit
+from src.pace_variability import PaceDeviation, sample_pace_deviation
 from src.pit_data import DRY_COMPOUNDS
 from src.pit_decision import load_model, with_max_stint_limits
 from src.race_simulator import (
@@ -20,6 +21,8 @@ from src.race_simulator import (
     battle_probability,
     build_setup,
     pace_drop,
+    centred_deviation,
+    raw_lap_time,
     resolve_traffic,
     restrict_compound_choice,
     simulate_race,
@@ -33,7 +36,7 @@ BASE_PACE = {"AAA": 80.0, "BBB": 82.0, "CCC": 90.0}
 
 
 def synthetic_setup(start_tyre_age=None, base_pace=BASE_PACE, total_laps=TOTAL_LAPS,
-                    overtake_factor=1.0, grid_slot_s=0.0):
+                    overtake_factor=1.0, grid_slot_s=0.0, pace_components=None, driver_scale=None):
     pace_model = PaceModel(
         driver_base_pace=base_pace,
         compound_offset={"MEDIUM": 0.0, "HARD": 0.0},
@@ -50,7 +53,8 @@ def synthetic_setup(start_tyre_age=None, base_pace=BASE_PACE, total_laps=TOTAL_L
     return RaceSetup(
         circuit=circuit,
         pace_model=pace_model,
-        noise_model=NoiseModel(driver_std={}, default_std=0.0, autocorrelation=0.0),
+        pace_components=pace_components or {},
+        mean_tyre_life=10.0,
         start_model=StartModel(loss_s=0.0, grid_slot_s=grid_slot_s, noise_std=0.0),
         pit_model=restrict_compound_choice(pit_model, pace_model.compound_offset),
         grid=pd.DataFrame({
@@ -60,6 +64,7 @@ def synthetic_setup(start_tyre_age=None, base_pace=BASE_PACE, total_laps=TOTAL_L
         }),
         start_compounds={driver: "MEDIUM" for driver in base_pace},
         start_tyre_age=start_tyre_age or {driver: 0 for driver in base_pace},
+        driver_scale=driver_scale or {},
     )
 
 
@@ -150,6 +155,49 @@ def test_pace_drop_matches_rolling_mean_definition():
     assert pace_drop([80.0, 80.0, 80.0, 81.0, 82.0]) == pytest.approx(1.0)
 
 
+DEVIATION = {"lap_std": 0.5, "lap_autocorrelation": 0.5, "driver_slope_std": 0.05}
+
+
+def test_clean_air_lap_adds_the_deviation_at_the_tyre_life_in_use():
+    setup = synthetic_setup()
+    deviation = PaceDeviation(noise=np.arange(10) * 0.1, degradation_slope=0.02)
+    aaa = CarState(driver="AAA", team="T0", lap=4, total_time=320.0, compound="MEDIUM", tyre_age=7)
+    rng = np.random.default_rng(0)
+
+    # lap 1 is the start model alone
+    assert raw_lap_time(setup, aaa, 1, deviation, 0, rng) == pytest.approx(80.0)
+    assert raw_lap_time(setup, aaa, 5, deviation, 0, rng) == pytest.approx(80.0 + 0.4 + 0.02 * 8)
+    # out-lap: the old set, one lap older, not the new one
+    aaa.lap_end_times.append(aaa.total_time)
+    apply_pit_stop(aaa, "HARD", 0.0, 20.0)
+    assert raw_lap_time(setup, aaa, 5, deviation, 0, rng) == pytest.approx(80.0 + 0.4 + 0.02 * 8)
+
+
+@pytest.mark.parametrize("scale", [1.0, 2.0])
+def test_race_laps_follow_the_drawn_deviation_and_nothing_else(scale):
+    # one car, no stop: every lap after the start is the base pace plus the
+    # process drawn first from the race rng, centred on its race mean (no
+    # race-constant offset on top)
+    setup = synthetic_setup(base_pace={"AAA": 80.0}, pace_components=DEVIATION, driver_scale={"AAA": scale})
+    result = simulate_race(setup, np.random.default_rng(5), forced_strategies={"AAA": NO_STOP})
+
+    drawn = centred_deviation(sample_pace_deviation(DEVIATION, TOTAL_LAPS, np.random.default_rng(5), scale),
+                              setup.mean_tyre_life)
+    lap_times = np.diff([0.0, *car(result, "AAA").lap_end_times])
+    # tyre life = lap number on a new starting set
+    assert lap_times[1:] == pytest.approx([80.0 + drawn.at(lap, lap) for lap in range(2, TOTAL_LAPS + 1)])
+
+
+def test_centred_deviation_has_no_race_mean_at_the_mean_tyre_life():
+    deviation = PaceDeviation(noise=np.array([0.2, -0.4, 0.5]), degradation_slope=0.01)
+
+    centred = centred_deviation(deviation, 15.0)
+
+    assert centred.degradation_slope == deviation.degradation_slope
+    assert centred.noise.mean() + 15.0 * centred.degradation_slope == pytest.approx(0.0)
+    assert centred.at(2, 15.0) - deviation.at(2, 15.0) == pytest.approx(-(0.1 + 0.15))
+
+
 def test_seeded_race_is_reproducible(monza_setup):
     first = simulate_race(monza_setup, np.random.default_rng(7))
     second = simulate_race(monza_setup, np.random.default_rng(7))
@@ -204,7 +252,7 @@ def resolve(setup, race, seed=0):
     # clean-air laps are the base pace (no noise, fuel or tyre effects);
     # returns each car's line-crossing time
     lap_times = {c.driver: setup.pace_model.driver_base_pace[c.driver] for c in race.cars}
-    final = resolve_traffic(setup, race, lap_times, {c.driver: 0.0 for c in race.cars}, np.random.default_rng(seed))
+    final = resolve_traffic(setup, race, lap_times, np.random.default_rng(seed))
     return {d: race_car(race, d).total_time + t for d, t in final.items()}
 
 

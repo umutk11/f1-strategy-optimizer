@@ -19,6 +19,7 @@ from src.pace_model import (
     select_clean_laps,
     total_time_std,
 )
+from src.pace_variability import circuit_params, driver_scale, load_params, total_std
 
 
 SPLIT_LAPS = (30, 35, 40, 45)
@@ -52,10 +53,14 @@ def lap_mae(clean_laps, circuit, use_dirty_air=True):
     return pd.concat(errors).mean()
 
 
-def interval_coverage(clean_laps, circuit):
-    # share of real outcomes inside the model's 80% interval, for three noise models
+def interval_coverage(clean_laps, circuit, variability=None):
+    # share of real outcomes inside the model's 80% interval: three noise
+    # models fitted on the race's own earlier laps, and the multi-race
+    # process the simulator uses (pace_variability, fitted on 45 races)
+    variability = load_params() if variability is None else variability
+    components = circuit_params(variability, circuit["pit_model_circuit"])
     lap_covered = []
-    total_covered = {"independent": [], "ar1": [], "ar1_offset": []}
+    total_covered = {"independent": [], "ar1": [], "ar1_offset": [], "driver_slope": []}
 
     for train, test in rolling_splits(clean_laps):
         model = fit_pace_model(train, circuit)
@@ -78,6 +83,9 @@ def interval_coverage(clean_laps, circuit):
             for name, noise in variants.items():
                 limit = Z_80 * total_time_std(noise, driver, len(group))
                 total_covered[name].append(total_error <= limit)
+            limit = Z_80 * total_std(components, len(group), group.sort_values("LapNumber")["TyreLife"],
+                                     driver_scale(variability, driver))
+            total_covered["driver_slope"].append(total_error <= limit)
 
     result = {"lap": pd.concat(lap_covered).mean()}
     result.update({name: np.mean(values) for name, values in total_covered.items()})
@@ -99,6 +107,7 @@ def main():
     print(f"  window total, independent laps:        {coverage['independent']:.1%}")
     print(f"  window total, AR(1) laps:              {coverage['ar1']:.1%}")
     print(f"  window total, AR(1) + pace offset:     {coverage['ar1_offset']:.1%}")
+    print(f"  window total, AR(1) + driver slope:    {coverage['driver_slope']:.1%}  (simulator, 45-race fit)")
 
 
 if __name__ == "__main__":

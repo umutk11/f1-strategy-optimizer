@@ -38,8 +38,9 @@ class NoiseModel:
     driver_std: dict
     default_std: float
     autocorrelation: float
-    # how far a driver's average pace over the coming laps can drift from the
-    # fitted pace (form, tyre set, pace management); drawn once per scenario
+    # legacy (Phase 6b and earlier): a per-lap offset held over the coming
+    # laps, from estimate_pace_offset_std. Kept for the pace_validation
+    # comparison; the simulator uses src.pace_variability instead.
     pace_offset_std: float = 0.0
 
 
@@ -211,6 +212,8 @@ def fit_noise_model(predicted_laps, pace_offset_std=0.0):
 
 
 def estimate_pace_offset_std(clean_laps, circuit, window=8, n_splits=3, min_train_laps=15):
+    # Legacy: over 45 races this offset is ~0 once the error of the estimated
+    # pace is counted (docs/pace_variability_analysis.md); kept for comparison.
     # In-sample residuals cannot show this drift: the driver term absorbs it.
     # So refit on earlier laps, predict the next `window` laps, and measure how
     # far each driver's mean error is beyond what lap noise alone explains.
@@ -238,19 +241,6 @@ def estimate_pace_offset_std(clean_laps, circuit, window=8, n_splits=3, min_trai
     if not excess_variances:
         return 0.0
     return float(np.sqrt(max(0.0, np.mean(excess_variances))))
-
-
-def sample_lap_noise(noise_model, driver, n_laps, rng):
-    # noise for a driver's next n laps: one pace offset plus AR(1) lap noise
-    std = noise_model.driver_std.get(driver, noise_model.default_std)
-    phi = noise_model.autocorrelation
-    innovations = rng.normal(0.0, std * np.sqrt(1 - phi**2), n_laps)
-    noise = np.empty(n_laps)
-    previous = rng.normal(0.0, std)
-    for i in range(n_laps):
-        previous = phi * previous + innovations[i]
-        noise[i] = previous
-    return noise + rng.normal(0.0, noise_model.pace_offset_std)
 
 
 def total_time_std(noise_model, driver, n_laps):
@@ -321,7 +311,7 @@ def main():
     print(f"Fuel effect from data:   {estimate_fuel_effect_from_data(clean_laps):.4f} s/lap")
     print(f"Dirty-air penalty (gap < {DIRTY_AIR_GAP_S} s): {model.dirty_air_penalty:.3f} s")
     print(f"\nNoise: grid std {noise.default_std:.3f} s, lap-to-lap autocorrelation {noise.autocorrelation:.3f}")
-    print(f"Pace offset std for future laps: {noise.pace_offset_std:.3f} s/lap")
+    print(f"Pace offset std for future laps (legacy, not simulated): {noise.pace_offset_std:.3f} s/lap")
     print("Driver noise std (s):", {k: round(v, 2) for k, v in sorted(noise.driver_std.items(), key=lambda x: x[1])})
     print(f"\nMAE: {mean_absolute_error(predicted):.3f} s")
     print("\nWorst 10 predictions:")

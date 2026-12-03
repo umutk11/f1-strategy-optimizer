@@ -129,6 +129,134 @@
     }
   },
   "shrinkage_laps": 1000,
+  "driver_scale": {
+    "ALB": {
+      "scale": 0.975,
+      "raw_scale": 0.958,
+      "laps": 730
+    },
+    "ALO": {
+      "scale": 0.963,
+      "raw_scale": 0.946,
+      "laps": 1047
+    },
+    "BEA": {
+      "scale": 0.992,
+      "raw_scale": 0.903,
+      "laps": 40
+    },
+    "BOT": {
+      "scale": 1.179,
+      "raw_scale": 1.304,
+      "laps": 820
+    },
+    "COL": {
+      "scale": 0.976,
+      "raw_scale": 0.89,
+      "laps": 129
+    },
+    "DEV": {
+      "scale": 1.014,
+      "raw_scale": 1.055,
+      "laps": 174
+    },
+    "DOO": {
+      "scale": 1.001,
+      "raw_scale": 1.02,
+      "laps": 24
+    },
+    "GAS": {
+      "scale": 1.052,
+      "raw_scale": 1.09,
+      "laps": 718
+    },
+    "HAM": {
+      "scale": 0.981,
+      "raw_scale": 0.97,
+      "laps": 829
+    },
+    "HUL": {
+      "scale": 1.028,
+      "raw_scale": 1.045,
+      "laps": 877
+    },
+    "LAW": {
+      "scale": 1.072,
+      "raw_scale": 1.292,
+      "laps": 187
+    },
+    "LEC": {
+      "scale": 0.94,
+      "raw_scale": 0.912,
+      "laps": 1019
+    },
+    "MAG": {
+      "scale": 1.127,
+      "raw_scale": 1.219,
+      "laps": 757
+    },
+    "NOR": {
+      "scale": 0.877,
+      "raw_scale": 0.819,
+      "laps": 952
+    },
+    "OCO": {
+      "scale": 1.084,
+      "raw_scale": 1.151,
+      "laps": 680
+    },
+    "PER": {
+      "scale": 0.872,
+      "raw_scale": 0.81,
+      "laps": 931
+    },
+    "PIA": {
+      "scale": 0.923,
+      "raw_scale": 0.882,
+      "laps": 886
+    },
+    "RIC": {
+      "scale": 1.05,
+      "raw_scale": 1.117,
+      "laps": 395
+    },
+    "RUS": {
+      "scale": 0.882,
+      "raw_scale": 0.826,
+      "laps": 960
+    },
+    "SAI": {
+      "scale": 0.87,
+      "raw_scale": 0.816,
+      "laps": 1089
+    },
+    "SAR": {
+      "scale": 1.207,
+      "raw_scale": 1.399,
+      "laps": 640
+    },
+    "STR": {
+      "scale": 1.013,
+      "raw_scale": 1.022,
+      "laps": 671
+    },
+    "TSU": {
+      "scale": 1.066,
+      "raw_scale": 1.114,
+      "laps": 737
+    },
+    "VER": {
+      "scale": 0.791,
+      "raw_scale": 0.737,
+      "laps": 1668
+    },
+    "ZHO": {
+      "scale": 1.091,
+      "raw_scale": 1.147,
+      "laps": 884
+    }
+  },
+  "driver_shrinkage_laps": 500,
   "extra_constant_offset_std": 0.0,
   "all_racing_laps_components": {
     "lap_std": 0.53312,

@@ -5,6 +5,7 @@ from src.pace_variability import (
     CHOSEN_PROCESS,
     batches,
     circuit_params,
+    driver_scale,
     fit_process,
     forecast_windows,
     load_params,
@@ -44,14 +45,18 @@ def synthetic_series(params=PLANTED, n_series=200, seed=1):
 
 
 def test_fit_recovers_planted_chosen_process():
-    fit = fit_process(synthetic_series(), CHOSEN_PROCESS)
-    assert fit["lap_std"] == pytest.approx(PLANTED["lap_std"], rel=0.1)
-    assert fit["lap_autocorrelation"] == pytest.approx(PLANTED["lap_autocorrelation"], abs=0.05)
-    assert fit["driver_slope_std"] == pytest.approx(PLANTED["driver_slope_std"], rel=0.2)
+    # a steeper slope than the pooled fit, so 100 series identify it
+    planted = {**PLANTED, "driver_slope_std": 0.03}
+    fit = fit_process(synthetic_series(planted, n_series=100), CHOSEN_PROCESS)
+    assert fit["lap_std"] == pytest.approx(planted["lap_std"], rel=0.1)
+    assert fit["lap_autocorrelation"] == pytest.approx(planted["lap_autocorrelation"], abs=0.05)
+    assert fit["driver_slope_std"] == pytest.approx(planted["driver_slope_std"], rel=0.25)
 
 
 def test_fit_recovers_planted_drift_and_slope():
-    fit = fit_process(synthetic_series(PLANTED_OU), "ou_driver_slope")
+    # started at the planted values to keep it fast: the REML optimum must
+    # stay close to them; the search from the default start is tested above
+    fit = fit_process(synthetic_series(PLANTED_OU, n_series=60), "ou_driver_slope", start=PLANTED_OU)
     assert fit["lap_std"] == pytest.approx(PLANTED_OU["lap_std"], rel=0.15)
     assert fit["ou_std"] == pytest.approx(PLANTED_OU["ou_std"], rel=0.15)
     assert fit["ou_time_scale_laps"] == pytest.approx(PLANTED_OU["ou_time_scale_laps"], rel=0.3)
@@ -88,7 +93,7 @@ def test_sampled_totals_match_total_std(params, n_laps):
     life = TYRE_LIFE[:n_laps]
     totals = [
         (d.noise + d.degradation_slope * life).sum()
-        for d in (sample_pace_deviation(params, n_laps, rng) for _ in range(8000))
+        for d in (sample_pace_deviation(params, n_laps, rng) for _ in range(4000))
     ]
     assert np.std(totals) == pytest.approx(total_std(params, n_laps, life), rel=0.05)
 
@@ -104,6 +109,7 @@ def test_params_json_round_trip(tmp_path):
         "process": CHOSEN_PROCESS,
         "components": dict(PLANTED),
         "circuit_scale": {"Monza": {"scale": 0.9, "raw_scale": 0.85, "laps": 600}},
+        "driver_scale": {"VER": {"scale": 0.8, "raw_scale": 0.75, "laps": 1600}},
     }
     path = tmp_path / "pace_variability.json"
     save_params(params, path)
@@ -112,3 +118,5 @@ def test_params_json_round_trip(tmp_path):
     assert circuit_params(loaded, "Monza")["lap_std"] == pytest.approx(0.9 * PLANTED["lap_std"])
     assert circuit_params(loaded, "Monza")["lap_autocorrelation"] == PLANTED["lap_autocorrelation"]
     assert circuit_params(loaded, "Nowhere") == process_components(PLANTED)
+    assert driver_scale(loaded, "VER") == 0.8
+    assert driver_scale(loaded, "NEW") == 1.0

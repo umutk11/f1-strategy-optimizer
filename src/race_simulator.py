@@ -36,19 +36,8 @@ from src.overtake_model import (
     overtake_probability,
     sample_gap,
 )
-from src.pace_model import (
-    NoiseModel,
-    PaceModel,
-    add_gap_ahead,
-    estimate_pace_offset_std,
-    fit_noise_model,
-    fit_pace_model,
-    load_circuit,
-    predict_lap_time,
-    predict_lap_times,
-    sample_lap_noise,
-    select_clean_laps,
-)
+from src.pace_model import PaceModel, add_gap_ahead, fit_pace_model, load_circuit, predict_lap_time, select_clean_laps
+from src.pace_variability import PaceDeviation, circuit_params, driver_scale, load_params, sample_pace_deviation
 from src.pit_data import FUEL_EFFECT_RACE_S, PACE_WINDOW_LAPS
 from src.pit_decision import choose_compound, decide_pit, load_model, target_laps, with_max_stint_limits
 from src.pit_model import sample_pit_loss, split_pit_loss
@@ -59,6 +48,10 @@ SEED = 0
 VALIDATION_RACES = 200
 # passes are also reported for laps before this one (about the first stint)
 EARLY_PASS_LAPS = 20
+# early battles within this gap with an attacker this much faster per lap
+CLOSE_BATTLE_S = 1.0
+FAST_ATTACKER_S = 0.3
+FAST_ATTACKER_LABEL = f"early battles within {CLOSE_BATTLE_S} s, attacker > {FAST_ATTACKER_S} s/lap faster %"
 OVERTAKE_LOG_COLUMNS = ["lap", "attacker", "defender", "gap", "pace_advantage", "drs", "probability", "success"]
 
 
@@ -74,7 +67,10 @@ class StartModel:
 class RaceSetup:
     circuit: dict
     pace_model: PaceModel
-    noise_model: NoiseModel
+    # clean-air pace deviation process (pace_variability.circuit_params)
+    pace_components: dict
+    # mean tyre life of the race's clean laps, to centre the deviation
+    mean_tyre_life: float
     start_model: StartModel
     # pit decision model with the circuit's max-stint limits applied
     pit_model: dict
@@ -85,6 +81,8 @@ class RaceSetup:
     start_tyre_age: dict
     overtake_model: dict = field(default_factory=load_overtake_model)
     driver_profiles: dict = field(default_factory=load_driver_profiles)
+    # driver -> factor on every std of pace_components (missing = 1)
+    driver_scale: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -137,9 +135,7 @@ def build_setup(circuit_key="monza", laps=None, results=None):
 
     clean = select_clean_laps(laps)
     pace_model = fit_pace_model(clean, circuit)
-    noise_model = fit_noise_model(
-        predict_lap_times(pace_model, clean), estimate_pace_offset_std(clean, circuit)
-    )
+    variability = load_params()
 
     # a driver without clean laps (TSU, out on lap 7) has no pace to simulate
     grid = results[results["Abbreviation"].isin(pace_model.driver_base_pace)]
@@ -157,12 +153,14 @@ def build_setup(circuit_key="monza", laps=None, results=None):
     return RaceSetup(
         circuit=circuit,
         pace_model=pace_model,
-        noise_model=noise_model,
+        pace_components=circuit_params(variability, circuit["pit_model_circuit"]),
+        mean_tyre_life=float(clean["TyreLife"].mean()),
         start_model=fit_start_model(first_laps, pace_model, grid_slot),
         pit_model=pit_model,
         grid=grid,
         start_compounds={d: start_compounds[d] for d in grid["Abbreviation"]},
         start_tyre_age={d: start_tyre_age[d] for d in grid["Abbreviation"]},
+        driver_scale={d: driver_scale(variability, d) for d in grid["Abbreviation"]},
     )
 
 
@@ -187,7 +185,7 @@ def start_of_lap_order(race):
     return order
 
 
-def raw_lap_time(setup, car, lap_number, noise, grid_slot, rng):
+def raw_lap_time(setup, car, lap_number, deviation, grid_slot, rng):
     # clean-air lap; traffic is added by resolve_traffic
     compound, tyre_life = car.compound, car.tyre_age + 1
     if car.pending_stop:
@@ -199,13 +197,22 @@ def raw_lap_time(setup, car, lap_number, noise, grid_slot, rng):
     if lap_number == 1:
         start = setup.start_model
         return pace + start.loss_s + start.grid_slot_s * grid_slot + rng.normal(0.0, start.noise_std)
-    return pace + noise
+    return pace + deviation.at(lap_number, tyre_life)
 
 
-def expected_lap_time(setup, car, lap_number, form):
-    # noise-free clean-air lap plus the driver's form this race, like the
-    # per-race clean-air fit behind the battle data's pace advantage
-    return predict_lap_time(setup.pace_model, car.driver, car.compound, car.tyre_age + 1, lap_number) + form
+def centred_deviation(deviation, mean_tyre_life):
+    # The pace model is fitted on this race, so its driver term already holds
+    # the driver's mean deviation over the race (as the per-race fit behind
+    # the battle data's pace advantage does). Only the deviation around that
+    # mean is drawn; a new race mean would count the race-level spread twice.
+    form = deviation.noise.mean() + deviation.degradation_slope * mean_tyre_life
+    return PaceDeviation(noise=deviation.noise - form, degradation_slope=deviation.degradation_slope)
+
+
+def expected_lap_time(setup, car, lap_number):
+    # noise-free clean-air lap, like the per-race clean-air fit behind the
+    # battle data's pace advantage
+    return predict_lap_time(setup.pace_model, car.driver, car.compound, car.tyre_age + 1, lap_number)
 
 
 def battle_probability(setup, attacker, defender, gap, pace_advantage, lap_number, defender_gap=None):
@@ -236,9 +243,8 @@ def relative_lap_rank(setup, attacker, defender, lap_noise, rng):
     # model's pass rate while passes fall on the laps where the attacker is
     # relatively quick (in the data the passed defender lost 1.1 s on the
     # lap, the held one 0.1 s). Without lap noise it is a plain draw.
-    stds = setup.noise_model.driver_std
-    default = setup.noise_model.default_std
-    std = math.hypot(stds.get(attacker.driver, default), stds.get(defender.driver, default))
+    lap_std = setup.pace_components.get("lap_std", 0.0)
+    std = lap_std * math.hypot(setup.driver_scale.get(attacker.driver, 1.0), setup.driver_scale.get(defender.driver, 1.0))
     if std == 0:
         return rng.random()
     relative = lap_noise[attacker.driver] - lap_noise[defender.driver]
@@ -255,7 +261,7 @@ def behind(end_time, ahead_time, gap_quantiles, rng):
     return ahead_time + sample_gap(gap_quantiles, rng)
 
 
-def resolve_traffic(setup, race, lap_times, form, rng):
+def resolve_traffic(setup, race, lap_times, rng):
     # Turns clean-air lap times into final ones. Cars on the same lap are
     # taken front to back in road order at the start of the lap; each one
     # fights the car directly ahead (the defender).
@@ -288,7 +294,7 @@ def resolve_traffic(setup, race, lap_times, form, rng):
     for cars in by_lap.values():
         cars.sort(key=lambda car: car.total_time)
         end = {car.driver: car.total_time + lap_times[car.driver] for car in cars}
-        expected = {car.driver: expected_lap_time(setup, car, lap, form[car.driver]) for car in cars}
+        expected = {car.driver: expected_lap_time(setup, car, lap) for car in cars}
         lap_noise = {car.driver: lap_times[car.driver] - expected[car.driver] for car in cars}
         # latest line crossing among the cars ahead of the defender
         ceiling = -np.inf
@@ -422,8 +428,13 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
     race = RaceState(circuit_name=circuit["circuit_name"], total_laps=circuit["total_laps"], cars=cars)
     total = race.total_laps
     grid_slot = {car.driver: car.position - 1 for car in cars}
-    noise = {car.driver: sample_lap_noise(setup.noise_model, car.driver, total, rng) for car in cars}
-    form = {driver: float(laps.mean()) for driver, laps in noise.items()}
+    deviation = {
+        car.driver: centred_deviation(
+            sample_pace_deviation(setup.pace_components, total, rng, setup.driver_scale.get(car.driver, 1.0)),
+            setup.mean_tyre_life,
+        )
+        for car in cars
+    }
     # pass draws get their own stream, so a change in the number of battles
     # does not shift the start and pit-stop draws
     traffic_rng = np.random.default_rng(rng.integers(2**63))
@@ -437,9 +448,9 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
         history[lap_number] = start_of_lap_order(race)
         running = [car for car in race.cars if car.status == RUNNING]
         lap_times = resolve_traffic(setup, race, {
-            car.driver: raw_lap_time(setup, car, lap_number, noise[car.driver][lap_number - 1], grid_slot[car.driver], rng)
+            car.driver: raw_lap_time(setup, car, lap_number, deviation[car.driver], grid_slot[car.driver], rng)
             for car in running
-        }, form, traffic_rng)
+        }, traffic_rng)
 
         # the race ends when the leader takes the flag; a lapped car whose
         # last crossing came after that has already finished, a lap down
@@ -540,13 +551,22 @@ def stop_stats(stop_counts, first_stop_laps):
     }
 
 
+def fast_attacker_share(lap, gap, pace_advantage):
+    # % of battles before EARLY_PASS_LAPS within CLOSE_BATTLE_S where the
+    # attacker is more than FAST_ATTACKER_S per lap faster
+    early = (lap < EARLY_PASS_LAPS) & (gap <= CLOSE_BATTLE_S)
+    return 100 * float((pace_advantage[early] > FAST_ATTACKER_S).mean())
+
+
 def real_passes(circuit):
     # passes at the line in the battle dataset (both cars racing): all, and
-    # before EARLY_PASS_LAPS
-    battles = pd.read_csv(BATTLES_PATH, usecols=["season", "circuit", "lap_number", "passed"])
+    # before EARLY_PASS_LAPS; and the early fast-attacker share
+    battles = pd.read_csv(BATTLES_PATH, usecols=["season", "circuit", "lap_number", "gap_s", "pace_advantage_s",
+                                                 "passed"])
     race = battles[battles["circuit"].eq(circuit["pit_model_circuit"]) & battles["season"].eq(circuit["season"])]
     early = race["lap_number"] < EARLY_PASS_LAPS
-    return int(race["passed"].sum()), int(race.loc[early, "passed"].sum())
+    share = fast_attacker_share(race["lap_number"], race["gap_s"], race["pace_advantage_s"])
+    return int(race["passed"].sum()), int(race.loc[early, "passed"].sum()), share
 
 
 def real_reference(laps, results, circuit, drivers):
@@ -557,18 +577,19 @@ def real_reference(laps, results, circuit, drivers):
     summary["times"] = lead_lap_times(race)
     pit_in = laps[laps["IsPitInLap"].astype(bool) & laps["Driver"].isin(drivers)]
     stops = pit_in.groupby("Driver")["LapNumber"]
-    passes, early_passes = real_passes(circuit)
+    passes, early_passes, fast_share = real_passes(circuit)
     return {
         **summary,
         **stop_stats(stops.size().reindex(drivers, fill_value=0).tolist(), stops.min().tolist()),
         "invalid strategies %": 0.0,
         "passes per race": passes,
         f"passes, laps 1-{EARLY_PASS_LAPS - 1}": early_passes,
+        FAST_ATTACKER_LABEL: fast_share,
     }
 
 
 def run_validation(setup, official, n_races=VALIDATION_RACES, seed=SEED):
-    rows, stop_counts, first_stops, invalid, winners, times = [], [], [], 0, [], []
+    rows, stop_counts, first_stops, invalid, winners, times, logs = [], [], [], 0, [], [], []
     for run in range(n_races):
         result = simulate_race(setup, np.random.default_rng(seed + run), scenario_id=f"sim_{run}")
         rows.append({
@@ -584,7 +605,9 @@ def run_validation(setup, official, n_races=VALIDATION_RACES, seed=SEED):
         invalid += len(result.invalid)
         winners.append(rows[-1]["winner"])
         times.append(lead_lap_times(result.race))
+        logs.append(result.overtake_log)
     table = pd.DataFrame(rows)
+    battles = pd.concat(logs)
     summary = {
         "winner": pd.Series(winners).value_counts(normalize=True).mul(100).round(0).head(4).to_dict(),
         "winner_time": table["winner_time"].median(),
@@ -595,6 +618,8 @@ def run_validation(setup, official, n_races=VALIDATION_RACES, seed=SEED):
         "invalid strategies %": 100 * invalid / len(stop_counts),
         "passes per race": table["passes"].mean(),
         f"passes, laps 1-{EARLY_PASS_LAPS - 1}": table["early_passes"].mean(),
+        FAST_ATTACKER_LABEL: fast_attacker_share(
+            battles["lap"], battles["gap"], battles["pace_advantage"]),
         "traffic time per car, s": table["traffic_s_per_car"].mean(),
         # median race time per driver over the races it finished on the lead lap
         "times": pd.DataFrame(times).median().to_dict(),
@@ -639,6 +664,10 @@ def main():
         f"Start model (lap 1): +{start.loss_s:.2f} s, +{start.grid_slot_s:.3f} s per grid slot, "
         f"noise std {start.noise_std:.2f} s"
     )
+    pace = setup.pace_components
+    print(f"Pace deviation: AR(1) std {pace['lap_std']:.3f} s, autocorrelation {pace['lap_autocorrelation']:.3f}, "
+          f"degradation slope std {pace['driver_slope_std']:.4f} s/lap per lap; "
+          f"driver scales {min(setup.driver_scale.values()):.2f}-{max(setup.driver_scale.values()):.2f}")
     print(f"Simulated drivers: {len(setup.grid)} (no pace data: "
           f"{sorted(set(results['Abbreviation']) - set(setup.grid['Abbreviation']))})\n")
 

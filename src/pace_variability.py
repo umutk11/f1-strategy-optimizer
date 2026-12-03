@@ -416,11 +416,11 @@ def shrink(scale, laps, shrinkage_laps):
     return float(np.exp(weight * np.log(scale)))
 
 
-def choose_shrinkage(residuals, params, grid=SHRINKAGE_GRID_LAPS):
-    # Circuits raced in both seasons: a scale from one season, shrunk by k,
-    # scored by the REML likelihood of the other season's race
+def choose_shrinkage(residuals, params, grid=SHRINKAGE_GRID_LAPS, by="circuit"):
+    # Circuits (or drivers) seen in both seasons: a scale from one season,
+    # shrunk by k, scored by the REML likelihood of the other season's laps
     scores = {k: 0.0 for k in grid}
-    for circuit, group in residuals.groupby("circuit"):
+    for _, group in residuals.groupby(by):
         seasons = sorted(group["season"].unique())
         if len(seasons) < 2:
             continue
@@ -433,11 +433,11 @@ def choose_shrinkage(residuals, params, grid=SHRINKAGE_GRID_LAPS):
     return min(grid, key=lambda k: -scores[k]), scores
 
 
-def circuit_scales(residuals, params, shrinkage_laps):
+def group_scales(residuals, params, shrinkage_laps, by="circuit"):
     rows = {}
-    for circuit, group in residuals.groupby("circuit"):
+    for name, group in residuals.groupby(by):
         raw = fit_scale(params, driver_series(group))
-        rows[circuit] = {"scale": round(shrink(raw, len(group), shrinkage_laps), 3),
+        rows[name] = {"scale": round(shrink(raw, len(group), shrinkage_laps), 3),
                          "raw_scale": round(raw, 3), "laps": int(len(group))}
     return rows
 
@@ -471,6 +471,12 @@ def circuit_params(params, circuit=None):
     # `circuit` is the OpenF1 circuit name, e.g. "Monza"
     scale = params.get("circuit_scale", {}).get(circuit, {}).get("scale", 1.0)
     return scaled(params["components"], scale)
+
+
+def driver_scale(params, driver):
+    # the driver's shrunk factor on every std (1 if unknown), passed to
+    # sample_pace_deviation(..., scale=...)
+    return params.get("driver_scale", {}).get(driver, {}).get("scale", 1.0)
 
 
 def sample_pace_deviation(components, n_laps, rng, scale=1.0):
@@ -592,7 +598,7 @@ def main():
     shrinkage_laps, shrinkage_scores = choose_shrinkage(residuals, chosen)
     print("  cross-season REML log-lik by shrinkage k (laps):",
           {str(k): round(v, 1) for k, v in shrinkage_scores.items()}, "-> k =", shrinkage_laps)
-    scales = circuit_scales(residuals, chosen, shrinkage_laps)
+    scales = group_scales(residuals, chosen, shrinkage_laps)
     print(pd.DataFrame(scales).T.sort_values("scale").to_string())
     monza = residuals[residuals["circuit"] == "Monza"]
     for season in (2023, 2024):
@@ -600,6 +606,13 @@ def main():
         print(f"  Monza {season}: raw scale {fit_scale(chosen, driver_series(part)):.3f} on {len(part)} laps")
     monza_fit = fit_process(driver_series(monza), CHOSEN_PROCESS)
     print(f"  Monza 2023+2024, own REML fit: {round_dict(process_components(monza_fit), 4)}")
+
+    print("\n6b. Per-driver scale on every std, the same method by driver")
+    driver_shrinkage, driver_scores = choose_shrinkage(residuals, chosen, by="driver")
+    print("  cross-season REML log-lik by shrinkage k (laps):",
+          {str(k): round(v, 1) for k, v in driver_scores.items()}, "-> k =", driver_shrinkage)
+    drivers = group_scales(residuals, chosen, driver_shrinkage, by="driver")
+    print(pd.DataFrame(drivers).T.sort_values("scale").to_string())
 
     print("\n7. What it means for the Monza simulation: std of a car's mean deviation (s/lap)")
     monza_components = scaled(chosen, scales["Monza"]["scale"])
@@ -624,6 +637,8 @@ def main():
         "components": round_dict(chosen, 5),
         "circuit_scale": scales,
         "shrinkage_laps": shrinkage_laps if np.isfinite(shrinkage_laps) else None,
+        "driver_scale": drivers,
+        "driver_shrinkage_laps": driver_shrinkage if np.isfinite(driver_shrinkage) else None,
         "extra_constant_offset_std": extra,
         "all_racing_laps_components": round_dict(process_components(traffic_fit), 5),
         "data": {"source": "data/processed/pit_laps_2023_2024.csv.gz", "seasons": [2023, 2024],
