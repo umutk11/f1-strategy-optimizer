@@ -146,6 +146,7 @@ Opsiyonel ML iyileştirmesi
 [x] Daha iyi model varsa model dosyasını kaydet.
     (ML modeli daha kötü çıktı; kaydedilecek model yok.)
 [x] Daha kötü model varsa baseline ile devam et ve sebebini not et.
+[x] Tempo sapmasının zaman yapısını çok yarışlı veriden ölç.
 
 Kontrol noktası:
 [x] Bir araca, lastiğe ve tyre_age değerine göre temiz hava tur süresi tahmin edilebiliyor.

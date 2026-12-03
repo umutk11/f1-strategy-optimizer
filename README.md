@@ -173,6 +173,17 @@ ar1[t]       = autocorrelation × ar1[t-1] + innovation
 - **The main gain is the uncertainty:** with independent lap noise, an 8-lap total would fall outside the 80% range two times out of three. This would make risky strategies look safe. The full noise model is close to the target.
 - The dirty-air term barely changes out-of-sample MAE. It is kept because it corrects the compound estimates and gives the traffic model in Phase 6 a measured value.
 
+### Pace Variability
+
+`src/pace_variability.py` (`python -m src.pace_variability`) measures how a driver's clean-air laps wander around the per-race pace fit over 45 dry races (2023–2024 OpenF1, 17,844 clean-air laps, 747 driver-races). The full method and tables are in `docs/pace_variability_analysis.md`. It uses no in-sample residual sums: candidate processes are fitted by REML, with each driver's race mean integrated out. They are scored on rolling-origin forecast windows (5, 8, 15 and 25 laps and the rest of the race) in the season they were not fitted on.
+
+- **Chosen process:** AR(1) lap noise (std 0.481 s, autocorrelation 0.534) plus a driver-specific degradation slope (std 0.0136 s/lap per lap of tyre life), drawn once per driver and race. It has the best out-of-sample log score at every horizon, and its 80% coverage is 82–85%. Ornstein–Uhlenbeck drift (best in-race likelihood) and a random walk are too wide (86–89%). A stint offset is about 0.
+- **No race-constant offset:** across 45 races, the current estimator gives 0.000–0.013 s/lap (Monza 2024 alone gave 0.33 s/lap), and adding a constant does not improve the window likelihood.
+- **Who shares it:** about 6% of the deviation is common to the field and 5–6% to the car (teammates). The rest is the driver's own. Traffic laps would add 0.05 s² per lap, so the simulator uses the clean-air fit.
+- **Per circuit:** one scale on every std, shrunk with k = 1000 laps (chosen by cross-season prediction). Monza is 0.978: lap std 0.470 s, slope 0.0133.
+- **Effect at Monza:** the std of the difference in mean pace between two cars over laps 2–19 falls from 0.53 to 0.34 s/lap, and a car's race-total std falls from 18.1 to 11.9 s.
+- Parameters are in `config/pace_variability.json`. The API for the simulator is `sample_pace_deviation(components, n_laps, rng, scale)` (returns `.noise` and `.degradation_slope`, applied as `.at(lap, tyre_life)`) and `total_std(components, n_laps, tyre_life)`. These are not yet wired into the simulator.
+
 ## ML Pace Model Check
 
 `src/ml_pace_model.py` compares the baseline with scikit-learn's `HistGradientBoostingRegressor` (no new dependency, unlike XGBoost).

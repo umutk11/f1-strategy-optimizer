@@ -1,0 +1,236 @@
+{
+  "process": "driver_slope",
+  "description": "lap deviation = AR(1) lap noise + degradation_slope x tyre_life; slope ~ Normal(0, driver_slope_std) drawn once per driver and race; no race-constant offset",
+  "components": {
+    "lap_std": 0.48095,
+    "lap_autocorrelation": 0.53392,
+    "driver_slope_std": 0.01358
+  },
+  "circuit_scale": {
+    "Austin": {
+      "scale": 1.003,
+      "raw_scale": 1.006,
+      "laps": 967
+    },
+    "Baku": {
+      "scale": 0.975,
+      "raw_scale": 0.935,
+      "laps": 583
+    },
+    "Catalunya": {
+      "scale": 1.067,
+      "raw_scale": 1.127,
+      "laps": 1189
+    },
+    "Hungaroring": {
+      "scale": 1.044,
+      "raw_scale": 1.082,
+      "laps": 1221
+    },
+    "Imola": {
+      "scale": 1.048,
+      "raw_scale": 1.138,
+      "laps": 573
+    },
+    "Interlagos": {
+      "scale": 0.946,
+      "raw_scale": 0.856,
+      "laps": 553
+    },
+    "Jeddah": {
+      "scale": 0.947,
+      "raw_scale": 0.869,
+      "laps": 630
+    },
+    "Las Vegas": {
+      "scale": 1.047,
+      "raw_scale": 1.15,
+      "laps": 486
+    },
+    "Lusail": {
+      "scale": 1.013,
+      "raw_scale": 1.036,
+      "laps": 608
+    },
+    "Melbourne": {
+      "scale": 0.936,
+      "raw_scale": 0.847,
+      "laps": 665
+    },
+    "Mexico City": {
+      "scale": 0.956,
+      "raw_scale": 0.907,
+      "laps": 878
+    },
+    "Miami": {
+      "scale": 0.937,
+      "raw_scale": 0.85,
+      "laps": 665
+    },
+    "Monte Carlo": {
+      "scale": 1.123,
+      "raw_scale": 1.3,
+      "laps": 798
+    },
+    "Montreal": {
+      "scale": 0.951,
+      "raw_scale": 0.862,
+      "laps": 505
+    },
+    "Monza": {
+      "scale": 0.978,
+      "raw_scale": 0.952,
+      "laps": 810
+    },
+    "Sakhir": {
+      "scale": 0.949,
+      "raw_scale": 0.899,
+      "laps": 974
+    },
+    "Shanghai": {
+      "scale": 0.954,
+      "raw_scale": 0.793,
+      "laps": 257
+    },
+    "Silverstone": {
+      "scale": 1.011,
+      "raw_scale": 1.041,
+      "laps": 386
+    },
+    "Singapore": {
+      "scale": 1.091,
+      "raw_scale": 1.215,
+      "laps": 817
+    },
+    "Spa-Francorchamps": {
+      "scale": 1.012,
+      "raw_scale": 1.039,
+      "laps": 485
+    },
+    "Spielberg": {
+      "scale": 0.925,
+      "raw_scale": 0.865,
+      "laps": 1160
+    },
+    "Suzuka": {
+      "scale": 1.006,
+      "raw_scale": 1.013,
+      "laps": 790
+    },
+    "Yas Marina Circuit": {
+      "scale": 0.957,
+      "raw_scale": 0.913,
+      "laps": 944
+    },
+    "Zandvoort": {
+      "scale": 0.974,
+      "raw_scale": 0.945,
+      "laps": 900
+    }
+  },
+  "shrinkage_laps": 1000,
+  "extra_constant_offset_std": 0.0,
+  "all_racing_laps_components": {
+    "lap_std": 0.53312,
+    "lap_autocorrelation": 0.52273,
+    "driver_slope_std": 0.01086
+  },
+  "data": {
+    "source": "data/processed/pit_laps_2023_2024.csv.gz",
+    "seasons": [
+      2023,
+      2024
+    ],
+    "races": 45,
+    "laps": 17844,
+    "series": 747,
+    "clean_air_gap_s": 3.0,
+    "outlier_s": 2.0
+  },
+  "validation": {
+    "method": "fit on one season, rolling origin every 5 laps on the other; driver pace = mean of laps before the origin",
+    "horizons": {
+      "driver_slope": {
+        "15": {
+          "coverage_80": 0.821,
+          "loglik": -2.737,
+          "z_rms": 0.977
+        },
+        "25": {
+          "coverage_80": 0.831,
+          "loglik": -3.103,
+          "z_rms": 0.958
+        },
+        "5": {
+          "coverage_80": 0.847,
+          "loglik": -1.907,
+          "z_rms": 0.939
+        },
+        "8": {
+          "coverage_80": 0.839,
+          "loglik": -2.241,
+          "z_rms": 0.964
+        },
+        "rest": {
+          "coverage_80": 0.826,
+          "loglik": -3.121,
+          "z_rms": 0.963
+        }
+      },
+      "constant": {
+        "15": {
+          "coverage_80": 0.807,
+          "loglik": -2.753,
+          "z_rms": 1.029
+        },
+        "25": {
+          "coverage_80": 0.819,
+          "loglik": -3.125,
+          "z_rms": 1.029
+        },
+        "5": {
+          "coverage_80": 0.841,
+          "loglik": -1.914,
+          "z_rms": 0.957
+        },
+        "8": {
+          "coverage_80": 0.829,
+          "loglik": -2.251,
+          "z_rms": 0.994
+        },
+        "rest": {
+          "coverage_80": 0.803,
+          "loglik": -3.136,
+          "z_rms": 1.041
+        }
+      },
+      "ou": {
+        "15": {
+          "coverage_80": 0.866,
+          "loglik": -2.766,
+          "z_rms": 0.885
+        },
+        "25": {
+          "coverage_80": 0.877,
+          "loglik": -3.145,
+          "z_rms": 0.86
+        },
+        "5": {
+          "coverage_80": 0.853,
+          "loglik": -1.92,
+          "z_rms": 0.909
+        },
+        "8": {
+          "coverage_80": 0.864,
+          "loglik": -2.259,
+          "z_rms": 0.906
+        },
+        "rest": {
+          "coverage_80": 0.863,
+          "loglik": -3.152,
+          "z_rms": 0.874
+        }
+      }
+    }
+  }
+}
