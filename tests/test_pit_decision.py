@@ -6,11 +6,15 @@ from src.pit_decision import (
     FEATURES,
     choose_compound,
     circuit_max_stint_laps,
+    add_target_laps,
     decide_pit,
     fit_pit_model,
+    fit_race_life,
+    fit_target_stint_laps,
     forced_and_blocked,
     load_model,
     pit_probability,
+    race_life_offsets,
     save_model,
     with_max_stint_limits,
 )
@@ -24,6 +28,7 @@ def synthetic_laps(rows=20_000, seed=1):
     sc = rng.random(rows) < 0.05
     total_laps = 50
     laps = pd.DataFrame({
+        "race_id": rng.integers(0, 40, rows).astype(str),
         "circuit": rng.choice(["Alpha", "Beta"], rows),
         "compound": compound,
         "tyre_life": tyre_life,
@@ -172,3 +177,52 @@ def test_circuit_limits_fall_back_to_global_and_respect_a_scalar_mandate(model):
 
     assert circuit_max_stint_laps(table, "Monza") == {"SOFT": 28, "MEDIUM": 35, "HARD": 41}
     assert limits == {"SOFT": 28, "MEDIUM": 30, "HARD": 30}
+
+
+def test_worn_out_set_is_changed_on_the_expected_last_lap_unless_the_race_is_over(model):
+    # a lapped car's flag lap is only expected: it may still run the race's
+    # last lap, so the max-stint stop is not blocked there
+    limited = {**model, "constraints": {"max_stint_laps": {"HARD": 41}, "min_stops": None}}
+    car = state(compound="HARD", tyre_life=41, laps_remaining=0, total_laps=52)
+
+    assert forced_and_blocked({**car, "race_laps_remaining": 1}, limited)[0]
+    assert not forced_and_blocked({**car, "race_laps_remaining": 0}, limited)[0]
+    assert not forced_and_blocked(car, limited)[0]
+    assert not forced_and_blocked({**car, "tyre_life": 30, "race_laps_remaining": 1}, limited)[0]
+
+
+def stops_with_race_life(sd=0.3, races=40, stops_per_race=24, seed=3):
+    # green-flag stops at one circuit; each race's stops are spread around the
+    # compound's life (14/18/22 laps) x its own log-normal race factor
+    rng = np.random.default_rng(seed)
+    race_log_factor = rng.normal(0, sd, races)
+    race = np.repeat(np.arange(races), stops_per_race)
+    compound = np.resize(["SOFT", "MEDIUM", "HARD"], len(race))
+    base = pd.Series(compound).map({"SOFT": 14, "MEDIUM": 18, "HARD": 22}).to_numpy()
+    life = base * np.exp(race_log_factor[race] + rng.normal(0, 0.2, len(race)))
+    return pd.DataFrame({
+        "race_id": race.astype(str), "circuit": "Alpha", "compound": compound, "track_status": "green",
+        "pitted_this_lap": True, "tyre_life": life,
+    }), race_log_factor
+
+
+def test_race_life_spread_and_offsets_are_recovered():
+    stops, race_log_factor = stops_with_race_life()
+
+    life = fit_race_life(stops)
+    offsets = race_life_offsets(stops, fit_target_stint_laps(stops), life)
+
+    assert life["sd"] == pytest.approx(0.3, abs=0.08)
+    assert life["noise_var"] == pytest.approx(0.04, abs=0.01)
+    assert np.corrcoef([offsets[str(r)] for r in range(len(race_log_factor))], race_log_factor)[0, 1] > 0.95
+
+
+def test_race_offsets_scale_the_target():
+    stops, _ = stops_with_race_life(races=3)
+    targets = fit_target_stint_laps(stops)
+
+    laps = add_target_laps(stops.iloc[[1, 25]], targets, {"0": np.log(1.5)})
+
+    assert laps["race_id"].tolist() == ["0", "1"]
+    assert laps["target_laps"].tolist() == pytest.approx([1.5 * targets["circuits"]["Alpha"]["MEDIUM"],
+                                                          targets["circuits"]["Alpha"]["MEDIUM"]])

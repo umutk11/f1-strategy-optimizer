@@ -36,6 +36,8 @@ SIM_DRAWS = 100
 # stints, so about 1 real stint in 40 is longer (SC-stretched, low-wear races).
 MAX_STINT_QUANTILE = 0.975
 MAX_STINT_PRIOR_STINTS = 10
+# Gauss-Hermite nodes over the race tyre life of a held-out race
+RACE_LIFE_NODES = 15
 SEED = 0
 
 
@@ -131,10 +133,14 @@ def stops_of(laps):
     return laps[laps["pitted_this_lap"]]
 
 
+def green_stops(laps):
+    stops = stops_of(laps)
+    return stops[stops["track_status"].eq("green")]
+
+
 def fit_target_stint_laps(laps, prior_stops=TARGET_PRIOR_STOPS):
     # median tyre life at green-flag stops, per circuit shrunk to the global median
-    stops = stops_of(laps)
-    stops = stops[stops["track_status"].eq("green")]
+    stops = green_stops(laps)
     overall = stops.groupby("compound")["tyre_life"].median()
     per_circuit = stops.groupby(["circuit", "compound"])["tyre_life"].agg(["median", "size"])
     circuits = {}
@@ -152,13 +158,60 @@ def target_laps(targets, circuit, compound):
     return targets["circuits"].get(circuit, {}).get(compound, targets["global"][compound])
 
 
-def add_target_laps(laps, targets):
+def add_target_laps(laps, targets, race_offsets=None):
+    # race_offsets: race_id -> log race life factor (see race_life_offsets)
     laps = laps.copy()
     laps["target_laps"] = [
         target_laps(targets, circuit, compound)
         for circuit, compound in zip(laps["circuit"], laps["compound"])
     ]
+    if race_offsets:
+        laps["target_laps"] *= np.exp(laps["race_id"].map(race_offsets).fillna(0.0))
     return laps
+
+
+# Race tyre life: one factor per race moves every car's green-flag stops
+# above or below the circuit target (track, weather and the teams' own
+# practice running set it before the start: against a target fitted on the
+# other races, the Monza 2023 Medium stops came 13 % late, the 2024 ones 31 %
+# early). The hazard is fitted with each training race's factor; a simulated
+# race draws its own.
+
+def log_life_ratio(stops, targets):
+    target = [target_laps(targets, circuit, compound) for circuit, compound in zip(stops["circuit"], stops["compound"])]
+    return np.log(stops["tyre_life"].to_numpy(dtype=float) / np.array(target, dtype=float))
+
+
+def fit_race_life(laps):
+    # sd: spread of a race's mean log(stop life / target) with the target
+    # fitted on the other races, less the sampling noise of the mean.
+    # noise_var: spread of single stops around their race's mean.
+    stops = green_stops(laps)
+    rows = []
+    for race_id, race in stops.groupby("race_id"):
+        if len(race) > 1:
+            ratio = log_life_ratio(race, fit_target_stint_laps(stops[stops["race_id"] != race_id]))
+            rows.append((ratio.mean(), ratio.var(ddof=1), len(ratio)))
+    if len(rows) < 2:
+        return {"sd": 0.0, "noise_var": 0.0}
+    means, variances, sizes = (np.array(column) for column in zip(*rows))
+    race_variance = means.var(ddof=1) - (variances / sizes).mean()
+    return {"sd": round(float(np.sqrt(max(race_variance, 0.0))), 3), "noise_var": round(float(variances.mean()), 4)}
+
+
+def race_life_offsets(laps, targets, race_life):
+    # each race's mean log ratio, shrunk toward 0 when it has few stops
+    if race_life["sd"] == 0:
+        return {}
+    stops = green_stops(laps)
+    ratio = pd.Series(log_life_ratio(stops, targets), index=stops.index).groupby(stops["race_id"]).agg(["mean", "size"])
+    weight = ratio["size"] / (ratio["size"] + race_life["noise_var"] / race_life["sd"] ** 2)
+    return (ratio["mean"] * weight).to_dict()
+
+
+def sample_race_life_factor(model, rng, size=None):
+    # multiplier on every target stint of one simulated race
+    return np.exp(rng.normal(0.0, model.get("race_life", {}).get("sd", 0.0), size))
 
 
 def completed_stints(laps):
@@ -262,9 +315,10 @@ def sample_pace_drop(life, model, rng):
     return np.array(list(PACE_DROP_LEVELS.values()))[np.minimum(draws, len(PACE_DROP_LEVELS) - 1)]
 
 
-def fit_pit_model(laps, terms=FEATURES, c=REGULARISATION_C):
+def fit_pit_model(laps, terms=FEATURES, c=REGULARISATION_C, race_life=True):
     targets = fit_target_stint_laps(laps)
-    laps = add_target_laps(laps, targets)
+    life = fit_race_life(laps) if race_life else {"sd": 0.0, "noise_var": 0.0}
+    laps = add_target_laps(laps, targets, race_life_offsets(laps, targets, life))
     regression = LogisticRegression(C=c, max_iter=2000)
     regression.fit(design_matrix(laps, terms), laps["pitted_this_lap"].to_numpy())
     return {
@@ -272,6 +326,7 @@ def fit_pit_model(laps, terms=FEATURES, c=REGULARISATION_C):
         "coefficients": {t: round(float(w), 4) for t, w in zip(terms, regression.coef_[0])},
         "terms": {t: TERMS[t][0] for t in terms},
         "target_stint_laps": targets,
+        "race_life": life,
         "compound_choice": fit_compound_choice(laps),
         "pace_drop_shares": fit_pace_drop_shares(laps),
         "constraints": {"max_stint_laps": None, "min_stops": None},
@@ -308,7 +363,13 @@ def forced_and_blocked(features, model):
         compound = np.asarray(features["compound"])
         max_stint = np.reshape([max_stint.get(c, np.inf) for c in compound.ravel()], compound.shape)
     if max_stint is not None:
-        forced |= np.asarray(features["tyre_life"]) >= max_stint
+        worn_out = np.asarray(features["tyre_life"]) >= max_stint
+        forced |= worn_out
+        # A simulated lapped car's flag lap is a forecast: a leader's late
+        # stop can un-lap it, so a worn-out set is changed until the race
+        # distance is done, not only until the expected flag.
+        race_over = np.asarray(features.get("race_laps_remaining", laps_remaining)) <= 0
+        blocked = blocked & ~(worn_out & (lap_number > 1) & ~race_over)
     return forced & ~blocked, blocked
 
 
@@ -377,6 +438,47 @@ def calibration_table(y, p, bins=10):
     return table.rename(columns={"predicted": "predicted_%", "observed": "observed_%"})
 
 
+def race_log_likelihood(laps, model):
+    # sum over races of log P(the race's pit laps), with the race tyre life
+    # integrated out over its N(0, sd) prior
+    sd = model.get("race_life", {}).get("sd", 0.0)
+    nodes, weights = np.polynomial.hermite_e.hermegauss(RACE_LIFE_NODES) if sd > 0 else ([0.0], [1.0])
+    log_weights = np.log(np.asarray(weights) / np.sum(weights))
+    total = 0.0
+    for _, race in laps.groupby("race_id"):
+        race = add_target_laps(race, model["target_stint_laps"])
+        y = race["pitted_this_lap"].to_numpy()
+        per_node = []
+        for node in nodes:
+            p = pit_probability(race.assign(target_laps=race["target_laps"] * np.exp(sd * node)), model)
+            p = np.clip(p, 1e-12, 1 - 1e-12)
+            per_node.append(np.sum(np.where(y, np.log(p), np.log1p(-p))))
+        total += np.logaddexp.reduce(log_weights + np.array(per_node))
+    return total
+
+
+def held_out_race_log_loss(laps, fold_of, race_life=True):
+    # minus the held-out race log-likelihood per lap; without race life it
+    # equals the plain CV log-loss
+    total = 0.0
+    for fold in np.unique(fold_of):
+        model = fit_pit_model(laps[fold_of != fold], race_life=race_life)
+        total += race_log_likelihood(laps[fold_of == fold], model)
+    return -total / len(laps)
+
+
+def race_life_comparison(laps, fold_of):
+    rows = {}
+    for race_life in (False, True):
+        row = {f"{CV_FOLDS}-fold": held_out_race_log_loss(laps, fold_of, race_life)}
+        for train, test in [(2023, 2024), (2024, 2023)]:
+            model = fit_pit_model(laps[laps["season"].eq(train)], race_life=race_life)
+            held_out = laps[laps["season"].eq(test)]
+            row[f"{train} -> {test}"] = -race_log_likelihood(held_out, model) / len(held_out)
+        rows["with race tyre life" if race_life else "without race tyre life"] = row
+    return pd.DataFrame(rows).T
+
+
 def group_ablation(laps):
     # CV log-loss when each feature group is dropped (positive = group helps)
     full = scores(laps["pitted_this_lap"], cross_validated_predictions(laps)[0])["log_loss"]
@@ -390,11 +492,12 @@ def group_ablation(laps):
 
 # ---------------------------------------------------------------- simulation check
 
-def simulate_driver(driver_laps, model, rng, draws=SIM_DRAWS):
+def simulate_driver(driver_laps, model, rng, draws=SIM_DRAWS, life_factor=1.0):
     # Re-run one real driver lap by lap with model decisions. Track status,
     # gaps, position and rival/teammate stops come from the real race; tyre
     # state, stop count and compounds come from the simulation. Pace drop is
-    # drawn from its observed spread at the simulated tyre life.
+    # drawn from its observed spread at the simulated tyre life. life_factor
+    # is the race tyre life of each draw (sample_race_life_factor).
     first = driver_laps.iloc[0]
     compound = np.full(draws, first["compound"], dtype=object)
     tyre_life = np.full(draws, first["tyre_life"], dtype=float)
@@ -402,7 +505,7 @@ def simulate_driver(driver_laps, model, rng, draws=SIM_DRAWS):
     used = [{first["compound"]} for _ in range(draws)]
     records = []
     for lap in driver_laps.itertuples(index=False):
-        targets = np.array([target_laps(model["target_stint_laps"], lap.circuit, c) for c in compound])
+        targets = np.array([target_laps(model["target_stint_laps"], lap.circuit, c) for c in compound]) * life_factor
         state = {
             "compound": compound, "tyre_life": tyre_life, "target_laps": targets,
             "laps_remaining": lap.laps_remaining, "total_laps": lap.total_laps,
@@ -447,8 +550,10 @@ def simulate_races(all_laps, model, races, rng, draws=SIM_DRAWS):
     for (season, round_), race in all_laps.groupby(RACE_KEYS):
         if f"{season}-{round_:02d}" not in races:
             continue
+        # draw d of every driver shares one race tyre life
+        life_factor = sample_race_life_factor(model, rng, draws)
         for driver, driver_laps in race.groupby("driver"):
-            counts, stops = simulate_driver(driver_laps, model, rng, draws)
+            counts, stops = simulate_driver(driver_laps, model, rng, draws, life_factor)
             tag = {"race_id": f"{season}-{round_:02d}", "circuit": race["circuit"].iloc[0], "driver": driver}
             sim_counts.append(pd.DataFrame({**tag, "stops": counts}))
             sim_stops.append(stops.assign(**tag))
@@ -545,11 +650,13 @@ def main():
     p_full, fold_of = cross_validated_predictions(laps)
     p_life, _ = cross_validated_predictions(laps, tyre_life_only_terms())
     p_constant = constant_rate_predictions(laps, fold_of)
-    show(f"Grouped {CV_FOLDS}-fold CV by race", pd.DataFrame({
+    show(f"Grouped {CV_FOLDS}-fold CV by race (held-out races at the circuit target)", pd.DataFrame({
         "constant rate": scores(y, p_constant),
         "tyre life + compound": scores(y, p_life),
         "full model": scores(y, p_full),
     }).T, 5)
+    show("Held-out race log-likelihood, race tyre life integrated out (minus, per lap)",
+         race_life_comparison(laps, fold_of), 5)
     show("Calibration (CV predictions, deciles)", calibration_table(y, p_full), 2)
     show("Feature group ablation (CV log-loss without the group)", group_ablation(laps), 4)
 

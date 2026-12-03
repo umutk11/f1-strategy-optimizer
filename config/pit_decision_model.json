@@ -1,26 +1,26 @@
 {
-  "intercept": -6.5199,
+  "intercept": -6.5585,
   "coefficients": {
-    "life": 4.0082,
-    "life_over_0.5": -0.3228,
-    "life_over_1": -3.6959,
-    "soft": 0.393,
-    "hard": -0.5855,
-    "can_finish": 0.2104,
-    "final_laps": -2.4325,
-    "sc_first_2_laps": 2.0989,
-    "sc_first_2_laps_x_life": 1.8044,
-    "sc_later": 1.3667,
-    "vsc_first_2_laps": 1.7768,
-    "vsc_first_2_laps_x_life": 0.2862,
-    "behind_pitted_lag1": 1.0689,
-    "ahead_pitted_lag1": 0.3901,
-    "rival_pitted_lag2": 0.3384,
-    "teammate_pitted_last_lap": 1.1609,
-    "free_stop": 2.2941,
-    "pace_drop_0.5_1": 0.4521,
-    "pace_drop_1+": 1.0472,
-    "stops_so_far": -0.357
+    "life": 3.7701,
+    "life_over_0.5": 0.5604,
+    "life_over_1": -3.8775,
+    "soft": 0.4203,
+    "hard": -0.542,
+    "can_finish": -0.0198,
+    "final_laps": -2.462,
+    "sc_first_2_laps": 2.4922,
+    "sc_first_2_laps_x_life": 1.573,
+    "sc_later": 1.4498,
+    "vsc_first_2_laps": 2.1228,
+    "vsc_first_2_laps_x_life": -0.1227,
+    "behind_pitted_lag1": 1.0022,
+    "ahead_pitted_lag1": 0.3619,
+    "rival_pitted_lag2": 0.258,
+    "teammate_pitted_last_lap": 1.109,
+    "free_stop": 2.3585,
+    "pace_drop_0.5_1": 0.3294,
+    "pace_drop_1+": 0.875,
+    "stops_so_far": -0.4018
   },
   "terms": {
     "life": "tyre_life / target_laps",
@@ -167,6 +167,10 @@
       }
     }
   },
+  "race_life": {
+    "sd": 0.29,
+    "noise_var": 0.1444
+  },
   "compound_choice": {
     "SOFT": {
       "0-10": {
@@ -237,29 +241,29 @@
   },
   "pace_drop_shares": [
     [
-      0.919,
-      0.06,
-      0.021
+      0.918,
+      0.059,
+      0.023
     ],
     [
-      0.512,
-      0.306,
-      0.183
+      0.525,
+      0.304,
+      0.171
     ],
     [
-      0.265,
-      0.328,
-      0.407
+      0.294,
+      0.325,
+      0.381
     ],
     [
-      0.199,
-      0.264,
-      0.538
+      0.195,
+      0.271,
+      0.534
     ],
     [
-      0.246,
-      0.222,
-      0.531
+      0.175,
+      0.219,
+      0.606
     ]
   ],
   "constraints": {

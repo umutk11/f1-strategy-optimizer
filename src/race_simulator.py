@@ -41,7 +41,14 @@ from src.overtake_model import (
 from src.pace_model import PaceModel, add_gap_ahead, fit_pace_model, load_circuit, predict_lap_time, select_clean_laps
 from src.pace_variability import PaceDeviation, circuit_params, driver_scale, load_params, sample_pace_deviation
 from src.pit_data import FUEL_EFFECT_RACE_S, PACE_WINDOW_LAPS
-from src.pit_decision import choose_compound, decide_pit, load_model, target_laps, with_max_stint_limits
+from src.pit_decision import (
+    choose_compound,
+    decide_pit,
+    load_model,
+    sample_race_life_factor,
+    target_laps,
+    with_max_stint_limits,
+)
 from src.pit_model import sample_pit_loss, split_pit_loss
 from src.strategy import as_stints, pit_laps, strategy_from_pit_log, validate_strategy
 
@@ -356,7 +363,8 @@ def flag_lap(race, car):
     return race.total_laps - min(car.laps_down, 1)
 
 
-def pit_features(setup, race, cars, history, pitted, used, stint_times):
+def pit_features(setup, race, cars, history, pitted, used, stint_times, life_factor=1.0):
+    # life_factor: this race's tyre life (pit_decision.sample_race_life_factor)
     lap = race.current_lap
     starts = history[lap]
     last, before_last = pitted.get(lap - 1, set()), pitted.get(lap - 2, set())
@@ -373,9 +381,10 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times):
         "target_laps": np.array([
             target_laps(setup.pit_model["target_stint_laps"], circuit["pit_model_circuit"], car.compound)
             for car in cars
-        ]),
+        ]) * life_factor,
         "laps_remaining": total_laps - lap,
         "total_laps": total_laps,
+        "race_laps_remaining": race.total_laps - lap,
         # Phase 7 hook: SC/VSC status and laps under it
         "track_status": race.track_status.lower(),
         "neutral_lap_count": 0,
@@ -396,7 +405,7 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times):
     }
 
 
-def choose_stops(setup, race, history, pitted, used, stint_times, forced, rng):
+def choose_stops(setup, race, history, pitted, used, stint_times, forced, rng, life_factor=1.0):
     # {driver: (new compound, new tyre age)} for cars pitting at the end of this lap
     lap = race.current_lap
     running = [car for car in race.cars if car.status == RUNNING]
@@ -409,7 +418,7 @@ def choose_stops(setup, race, history, pitted, used, stint_times, forced, rng):
     deciding = [car for car in running if car.driver not in forced]
     if not deciding or lap >= race.total_laps:
         return stops
-    features = pit_features(setup, race, deciding, history, pitted, used, stint_times)
+    features = pit_features(setup, race, deciding, history, pitted, used, stint_times, life_factor)
     for car, pit in zip(deciding, np.atleast_1d(decide_pit(features, setup.pit_model, rng))):
         if pit:
             laps_remaining = flag_lap(race, car) - lap
@@ -447,6 +456,9 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
     # pass draws get their own stream, so a change in the number of battles
     # does not shift the start and pit-stop draws
     traffic_rng = np.random.default_rng(rng.integers(2**63))
+    # the race's tyre life for model-driven cars; a race of forced strategies
+    # draws nothing, so its other draws match runs without the pit model
+    life_factor = sample_race_life_factor(setup.pit_model, rng) if len(forced) < len(cars) else 1.0
     used = {car.driver: {car.compound} for car in cars}
     # fuel-corrected clean lap times of the current stint, for the pace drop
     stint_times = {car.driver: [] for car in cars}
@@ -471,6 +483,12 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
             if car.total_time >= finish_time:
                 car.status = FINISHED
                 car.pit_in = car.pit_out = False
+                if car.pending_stop:
+                    # a lapped car that pitted on its last lap took the flag
+                    # in the pit lane: the stop was never made
+                    car.compound, car.tyre_age = car.pending_stop["old_compound"], car.pending_stop["old_tyre_age"]
+                    car.pit_stops -= 1
+                    car.pending_stop = None
                 continue
             was_out_lap = car.pending_stop is not None
             complete_lap(car, lap_times[car.driver])
@@ -486,7 +504,7 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
         # end of its out-lap keeps both stops
         record_rejoins(race)
 
-        stops = choose_stops(setup, race, history, pitted, used, stint_times, forced, rng)
+        stops = choose_stops(setup, race, history, pitted, used, stint_times, forced, rng, life_factor)
         by_driver = {car.driver: car for car in race.cars}
         for driver, (compound, tyre_age) in stops.items():
             in_lap_loss, out_lap_loss = split_pit_loss(circuit, sample_pit_loss(circuit, rng))

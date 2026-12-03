@@ -260,51 +260,75 @@ Run: `python -m src.pit_model`
 
 `src/pit_decision.py` decides **when** a car pits and **which tyre** it fits. Following the TUM "virtual strategy engineer", there are two stages: a per-lap logistic regression for P(pit at the end of this lap | state), then a compound table. It is trained on the 44,460 dry model laps (1,237 stops, 41 races, 2023–2024) from `docs/pit_stop_analysis.md`, and the fitted model is in `config/pit_decision_model.json` (coefficients, term definitions, targets, compound table).
 
-**Tyre life is relative to a target.** `target_laps` is the median tyre life at green-flag stops for each compound and circuit, pulled toward the all-circuit median (S 14, M 18, H 22.5) with a weight of 10 stops. For Monza this gives M 16.9 and H 22.8. Using `life = tyre_life / target_laps` makes the model transfer across circuits.
+**Tyre life is relative to a target.** `target_laps` is the median tyre life at green-flag stops for each compound and circuit, pulled toward the all-circuit median (S 14, M 18, H 22.5) with a weight of 10 stops. For Monza this gives M 16.9 and H 22.8. Using `life = tyre_life / target_laps` makes the model transfer across circuits. (A weight of 20 or 40 stops was tried; with the race tyre life below, 10 gives the best held-out race likelihood: 0.09295 against 0.09320 and 0.09335.)
+
+**Race tyre life (Phase 5b).** The same circuit can run very different stints from one year to the next: at Monza the green-flag Medium stops came at a median of 20 laps in 2023 and 15 in 2024. One factor per race, shared by every car and compound, scales the target: `target × exp(u)`. The teams set it from the track, the weather and their own practice running, which the lap data does not show. It is fitted from the data, not tuned:
+
+- `fit_race_life`: for each race, the mean of log(stop life / target) over its green-flag stops, with the target fitted on the *other* races (as for a race not yet run). Their spread less the sampling noise of a race mean gives **sd = 0.29** (log scale; ±34% on the target). The spread of single stops around their race's mean is `noise_var` = 0.144. Compounds move together within a race (correlation of the race means: Soft–Medium 0.81, Medium–Hard 0.55), so one shared factor is used.
+- `race_life_offsets`: each training race's own factor is its mean log ratio, shrunk toward 0 by n / (n + noise_var / sd²) for n stops. The hazard is fitted with these per-race targets, so it describes stops *given* the race's tyre life (Monza 2023 +7%, Monza 2024 −13% against the shared Monza target).
+- A simulated race draws its factor once from N(0, 0.29) (`sample_race_life_factor`), shared by all cars. The simulation check draws one per race and draw, shared by the drivers of that draw.
+- **Why it is in:** without it the hazard is a mix of one-stop and two-stop races, so within a race it spreads the first stops too widely and adds second stops at random. With race-grouped 5-fold CV, the held-out log-likelihood of each race's pit laps (the factor integrated out over its distribution) improves from 0.09932 to **0.09295** per lap (−6.4%, more than any feature group adds). Across seasons it improves from 0.09803 to 0.09308 (train 2023, test 2024) and from 0.09968 to 0.09466 (train 2024, test 2023). An empirical distribution of the race factors (skewed, with a long tail of low-wear races) instead of the normal gave 0.09345, with fewer 3-stop races but a worse 1/2-stop split in the simulation check, so the normal was kept.
 
 **What drives a stop** (Monza Medium, 30 laps to go, P5, first stint; per-lap probability):
 
 | Tyre life | Green | SC lap 1 | VSC lap 1 | Car behind pitted last lap | Car ahead pitted | Pace drop > 1 s |
 |---|---|---|---|---|---|---|
-| 8 laps (life 0.5) | 1.0% | 16% | 6% | 2.8% | 1.4% | 2.7% |
-| 12 laps (0.7) | 2.3% | 41% | 15% | 6.5% | 3.4% | 6.3% |
-| 17+ laps (≥ 1.0) | 6.5% | 78–89% | 35–38% | 17% | 9% | 16% |
+| 8 laps (life 0.5) | 0.8% | 18% | 6% | 2.2% | 1.2% | 2.0% |
+| 12 laps (0.7) | 2.3% | 46% | 15% | 5.9% | 3.2% | 5.3% |
+| 17+ laps (≥ 1.0) | 7.5% | 83–91% | 38% | 18% | 10% | 16% |
+
+(At the race's own tyre life, `u` = 0. Before Phase 5b: 1.0 / 2.3 / 6.5% green.)
 
 - **Tyre life** sets the base hazard. It is a piecewise-linear curve in `life` that rises steeply up to the target and is flat after it.
-- **Safety Car** is the strongest trigger: the first two SC laps give odds ×8 plus ×6 per unit of `life`, so old tyres almost always come in. Later SC laps give ×3.9. A VSC gives ×5.9.
-- **Rivals:** if the car behind pitted last lap, the odds rise ×2.9 (covering the undercut). If the car ahead pitted, ×1.5. A rival stop two laps ago gives ×1.4, and a teammate stop last lap gives ×3.2. These mix reactions with shared timing, so they are upper bounds.
-- **End of race:** with 12 or fewer laps left the odds fall ×0.09. In the last 10% of laps, a green-flag top-10 car with a gap behind larger than the pit loss gets ×9.9 (the "free stop" for Softs and the fastest lap).
-- **Pace drop** (fuel-corrected): ×1.6 for 0.5–1 s and ×2.9 for more than 1 s. Each stop already made gives ×0.7. Soft gives ×1.5 and Hard ×0.56 against Medium at the same `life`.
-- **Hard constraints** apply on top of the probability. There is never a stop on lap 1 or on the final lap. A stop is forced when the two-compound rule (or an optional event `min_stops`) would otherwise be broken, that is, when stops still needed ≥ laps remaining. A stop is also forced at an optional event `max_stint_laps` (both are `None` at Monza).
+- **Safety Car** is the strongest trigger: the first two SC laps give odds ×12 plus ×4.8 per unit of `life`, so old tyres almost always come in. Later SC laps give ×4.3. A VSC gives ×8.4.
+- **Rivals:** if the car behind pitted last lap, the odds rise ×2.7 (covering the undercut). If the car ahead pitted, ×1.4. A rival stop two laps ago gives ×1.3, and a teammate stop last lap gives ×3.0. These mix reactions with shared timing, so they are upper bounds.
+- **End of race:** with 12 or fewer laps left the odds fall ×0.085. In the last 10% of laps, a green-flag top-10 car with a gap behind larger than the pit loss gets ×10.6 (the "free stop" for Softs and the fastest lap). "Current tyres can reach the flag" (`can_finish`) was ×1.23 before the race tyre life and is now ×0.98: it was standing in for races with long tyre life.
+- **Pace drop** (fuel-corrected): ×1.4 for 0.5–1 s and ×2.4 for more than 1 s. Each stop already made gives ×0.67. Soft gives ×1.5 and Hard ×0.58 against Medium at the same `life`.
+- **Hard constraints** apply on top of the probability. There is never a stop on lap 1 or on the final lap. A stop is forced when the two-compound rule (or an optional event `min_stops`) would otherwise be broken, that is, when stops still needed ≥ laps remaining. A stop is also forced at the maximum stint (Stint Limits) and at an optional event `max_stint_laps`. In the race simulator the max-stint stop is blocked only on the race's last lap, not on a lapped car's expected flag lap (Phase 5b, see Race Simulator).
 - **Compound choice** (`choose_compound`): the table counts which compound teams fitted, by current compound and laps remaining (0–10, 11–20, 21–35, 36+), and the choice is sampled from those counts. If only one dry compound has been used, the current compound is excluded. Softs dominate late stops, and Medium → Hard dominates early ones.
 - `decide_pit(state, model, rng)` and `pit_probability(state, model)` take one car (dict) or many (DataFrame / arrays) and use a seeded `numpy.random.Generator`.
 
-**Feature selection (grouped 5-fold CV by race; no race is split between train and test).** Every group in the table above raises the CV log-loss when it is dropped. The largest increases (×1000) come from SC +3.2, race end +2.9, tyre life +2.4, pace drop +2.3, compound +1.6, rivals +1.5 and VSC +1.1. Some terms were tried and dropped because they made CV no better or worse: "one compound used × race fraction" (the hard rule covers it), a top-3 position flag, a Hard-first-stint flag, gap-filtered rival stops, rival × tyre-life interactions and an extra life knot at 1.5. The two-stage end-of-race term (`laps_remaining ≤ 12` plus "current tyres can reach the flag") beat the variants tried with 3, 5, 8, 10 and 15 laps and with relative versions.
+**Feature selection (grouped 5-fold CV by race; no race is split between train and test).** Every group in the table above raises the CV log-loss when it is dropped. Since Phase 5b the per-lap CV scores a held-out race at `u` = 0 (its factor is unknown), so the largest increases (×1000) are SC +3.4, pace drop +3.0, race end +2.5, compound +2.0, rivals +1.8, VSC +1.3, teammate +1.2 and tyre life +0.9 (before: SC +3.2, race end +2.9, tyre life +2.4, pace drop +2.3). Some terms were tried and dropped because they made CV no better or worse: "one compound used × race fraction" (the hard rule covers it), a top-3 position flag, a Hard-first-stint flag, gap-filtered rival stops, rival × tyre-life interactions and an extra life knot at 1.5. The two-stage end-of-race term (`laps_remaining ≤ 12` plus "current tyres can reach the flag") beat the variants tried with 3, 5, 8, 10 and 15 laps and with relative versions.
+
+Tried in Phase 5b and not adopted (same CV; baseline 0.09932, train 2023 → test 2024 0.09803, 2024 → 2023 0.09968):
+
+- **A race-level tyre-condition signal** a strategist sees: the running race mean of the field's pace drop above the pooled expectation at the same compound and `life` (expectation fitted inside each fold), alone and × `life`: 0.09938 (2023 → 2024 0.09899, worse). At Monza it even points the wrong way: 2024 degraded *less* than expected (−0.15 s), yet its stops came earlier than 2023's. The 2023 Medium pace drop at 12–14 laps was 0.85 s against 0.39 s in 2024.
+- **The car's previous stint length / target** (a car that made its tyres last stops less?): 0.09958, and the coefficient has the wrong sign.
+- **`can_finish` thresholds** 1.4–2.0 (0.09948–0.09958), a continuous "stint to the flag / target" with knots (0.1016–0.1018), and "stopped × stint to the flag" (0.09920, but the simulation check was unchanged).
 
 | Model (CV) | Log-loss | Brier |
 |---|---|---|
 | Constant rate | 0.1271 | 0.02705 |
-| Tyre life + compound only | 0.1162 | 0.02651 |
-| **Full model** | **0.0993** | **0.02432** |
+| Tyre life + compound only | 0.1168 | 0.02655 |
+| Full model, held-out race at `u` = 0 | 0.1007 | 0.02451 |
+| Full model without race tyre life (Phase 5) | 0.0993 | 0.02432 |
+| **Full model, race tyre life integrated out** (race log-likelihood per lap) | **0.0930** | — |
 
-Calibration by decile of predicted risk (CV): 0.1/0.1, 0.9/1.2, 2.9/3.1, 5.9/6.0 and 16.6/14.4% (predicted/observed). The top decile is slightly over-predicted.
+Calibration by decile of predicted risk (CV, `u` = 0): 0.1/0.2, 0.8/1.0, 2.9/3.5, 6.2/6.0 and 17.9/13.9% (predicted/observed). The top decile is over-predicted, as a mix over races with unknown tyre life must be (Phase 5: 16.6/14.4%).
 
-**Simulation check.** For each held-out race (dry, no red flag, 37 races, all classified drivers), the model re-runs every driver 100 times from the real starting tyre. It uses the real SC/VSC laps, gaps, position, rival and teammate stops. The simulation picks the stops and compounds itself, and the pace drop is drawn from its observed spread at the simulated tyre life.
+**Simulation check.** For each held-out race (dry, no red flag, 37 races, all classified drivers), the model re-runs every driver 100 times from the real starting tyre. It uses the real SC/VSC laps, gaps, position, rival and teammate stops. The simulation picks the stops and compounds itself, and the pace drop is drawn from its observed spread at the simulated tyre life. Each draw of a race gets one race tyre life, shared by its drivers.
 
-| | Simulated | Real |
-|---|---|---|
-| 1 / 2 / 3+ stops | 41 / 49 / 9% | 41 / 49 / 9% |
-| First stop, race fraction p25 / median / p75 | 0.21 / 0.29 / 0.38 | 0.19 / 0.28 / 0.39 |
-| Stops under SC / VSC | 10.3 / 4.6% | 10.4 / 3.9% |
-| Median tyre life at stop S / M / H | 14 / 18 / 22 | 14 / 17.5 / 22 |
-| Monza 2023: 1 / 2 stops, mean stops | 68 / 30%, 1.33 | 67 / 33%, 1.33 |
-| Monza 2024: 1 / 2 stops, mean stops | 65 / 34%, 1.36 | 47 / 47%, 1.58 |
+| | Phase 5 | **Phase 5b (race tyre life)** | Real |
+|---|---|---|---|
+| 1 / 2 / 3+ stops | 41 / 49 / 9% | 42 / 46 / 12% | 41 / 49 / 9% (+2% no stop) |
+| Mean stops | 1.69 | 1.71 | 1.65 |
+| First stop, race fraction p25 / median / p75 | 0.21 / 0.29 / 0.38 | 0.21 / 0.29 / 0.40 | 0.19 / 0.28 / 0.39 |
+| Stops under SC / VSC | 10.3 / 4.6% | 10.4 / 4.4% | 10.4 / 3.9% |
+| Median tyre life at stop S / M / H | 14 / 18 / 22 | 14 / 18 / 22 | 14 / 17.5 / 22 |
+| Race-to-race spread (sd) of the two-stop share | 0.22 | 0.28 | 0.37 |
+| … of the race's median first stop (race fraction) | 0.066 | 0.095 | 0.123 |
+| Two-stop share vs first stop: slope between races / within a race | −2.14 / −1.09 | −2.44 / −1.06 | −2.49 / −0.98 |
+| Two-stop share when the first stop is at 35–40% / 40–50% of the race | 47 / 36% | 44 / 31% | 31 / 17% |
+| Monza 2023: 1 / 2 stops, mean stops | 68 / 30%, 1.33 | 61 / 34%, 1.44 | 67 / 33%, 1.33 |
+| Monza 2024: 1 / 2 stops, mean stops | 65 / 34%, 1.36 | 64 / 33%, 1.40 | 47 / 47%, 1.58 |
 
-Monza 2024 had more two-stoppers than the model expects, because Medium graining cut the Medium stint to 15 laps against a target of 20 learned from 2023. The simulation also fits Softs at Monza, which teams did not use. That is because the compound table is pooled over all circuits.
+(The spread and slope rows come from a 50-draw run of the same check: one value per race and draw in the simulation, one per race in reality.) The whole-field shares were already matched in Phase 5, so they move only within the noise of the real sample (≈ 3 points for 330 drivers, more with races as clusters); 3+ stops rise by 3 points. What changes is how strategies group by race: one-stop races and two-stop races, as in reality. Within a race the link between an early first stop and a second stop was already right (−1.09 against −0.98).
+
+**Why Monza 2024 is still off.** Monza 2024 had more two-stoppers and earlier first stops (Medium stops at a median of 15 laps, 2023: 20). Its race tyre life is −21% against a target fitted without it (log −0.23; −13% in-sample), about 0.8 sd: a likely draw, but not the expected one. No lap-data signal sees it in advance (the 2024 Mediums degraded *less* than in 2023 at the same age, see above), so the race-level draw is the honest model. The simulation also fits Softs at Monza, which teams did not use. That is because the compound table is pooled over all circuits.
 
 **SC pit loss.** Measured against the field's own lap times on the same two laps, an SC stop costs a median 0.64× the green loss (IQR 0.45–0.91, n = 119, no Monza SC in 2023–24), and a VSC stop 0.79×. TUM gives 0.49× for Monza. The decision model learns the SC effect from the stop rates directly and does not need a pit-loss factor, so none was added to `circuits.json`. The Safety Car phase should use about 0.5–0.65 × `pit_loss_s`.
 
-Run: `python -m src.pit_decision` (fits, saves the JSON, prints CV, calibration, ablation and the simulation check; about 75 s)
+Run: `python -m src.pit_decision` (fits, saves the JSON, prints CV, the race tyre life comparison, calibration, ablation and the simulation check; about 100 s)
 
 ## Stint Limits and Strategy Validity
 
@@ -320,6 +344,7 @@ Run: `python -m src.pit_decision` (fits, saves the JSON, prints CV, calibration,
 - Monza has no soft stints except one 2-lap stint, so its soft limit is mostly the global value.
 - The values are stored in `config/pit_decision_model.json` under `max_stint_laps` (global plus one entry per circuit). `python -m src.strategy` recomputes them from the data (deterministic), and `python -m src.pit_decision` writes the same table.
 - **In the simulation:** `with_max_stint_limits(model, "Monza")` sets the circuit's per-compound limits as `constraints.max_stint_laps`. `forced_and_blocked` then forces a stop when `tyre_life` reaches the limit for the current compound. A scalar event mandate still works and wins if it is stricter.
+- **Last lap (Phase 5b).** The race simulator passes `race_laps_remaining` (laps to the race distance). A stop at the limit is then blocked only on the race's last lap, not on a lapped car's expected flag lap: that flag lap is a forecast, and the car can still be un-lapped (see Race Simulator, Pit flow). The dataset check has no such key and is unchanged.
 
 **Strategy validity** (`src/strategy.py`). A strategy is a list of stints `(compound, laps, start_age=0)`. `validate_strategy(strategy, total_laps, max_stint_laps=None, require_two_compounds=True)` returns readable violations, and an empty list means the strategy is valid. `is_valid_strategy` returns a bool. The rules:
 
@@ -367,6 +392,8 @@ The grid term spreads P1 to P19 by 6.8 s, and pace differences add the rest. The
 - `track_status = "green"` and `neutral_lap_count = 0`. This is the hook for Phase 7.
 - **`pace_drop_s` is computed, not sampled.** It is the rolling 3-lap mean of the car's own simulated, fuel-corrected clean laps in this stint, minus its best value so far. It uses only earlier laps, which is the `pit_data.add_pace_drop` definition. The simulator has lap times, unlike the decision model's simulation check, so there is no need to draw this from its observed spread.
 - **Lapped cars:** `laps_remaining` counts to the car's own flag lap (one lap early when lapped), as in the dataset. This keeps the "two compounds before the flag" constraint in step with the finish rule.
+- **Max stint on the expected last lap (Phase 5b fix).** A lapped car's flag lap comes from its gap now, but the race ends when the leader takes the flag. In Phase 6c two cars were one lap down on lap 52 with their Hards at the 41-lap limit, so the stop was blocked there; a leader's stop on lap 52 then un-lapped them, they ran lap 53 and their Hard stint reached 42 laps (M11 → H42, invalid). Now the stop at the limit is blocked only on the race's last lap (`race_laps_remaining`). Either the car runs lap 53 on a new set, or it takes the flag in the pit lane on its in-lap, and then the stop is not made (`pit_stops`, compound and tyre age are restored). Both strategies are valid. Simpler rules were rejected: blocking voluntary stops on lap 52 does not help (random lap times can also un-lap a car), and a flag lap from the leader's projected finish is still a forecast. `test_lapped_car_at_max_stint_on_its_expected_last_lap_stays_valid` reproduces the M11 → H42 case (10 seeds; with the old rule all 10 are invalid).
+- **Race tyre life:** one factor per race is drawn at the start (`sample_race_life_factor`) and multiplies every model-driven car's target (see Pit Decision Model). A race of forced strategies only draws nothing, so its other draws are the same as before.
 
 A car that pits gets a compound from `choose_compound`, a loss from `sample_pit_loss`, split by `split_pit_loss`, and `apply_pit_stop`. The pooled compound table can pick Softs, but the Monza 2024 pace model has no Soft data (one clean lap), so `restrict_compound_choice` gives Softs a weight of zero. A stop is forced at Monza's maximum stint (M 26, H 41) and to satisfy the two-compound rule. The circuit name used by the pit models is in `config/circuits.json` (`"pit_model_circuit": "Monza"`).
 
@@ -429,25 +456,26 @@ A car that pits gets a compound from `choose_compound`, a loss from `sample_pit_
 - **Controlled test** (`test_rejoining_into_a_train_costs_race_time`): the same seed (so the same pit loss) is run twice. A car 1 s/lap faster stops on lap 21 and rejoins in a four-car train (within 2.5 s, 1.4 s on average). In the second run the train is retired on lap 2, so the car rejoins in clean air. The race time difference equals the summed `traffic_penalty`: mean **3.1 s** over 20 seeds (0–7.1 s; 0 when a long stop drops the car well behind the train). Phase 6: 2.1 s.
 - **At Monza** (100 races, 2,775 stops): traffic in the 5 laps after the out-lap is 2.6 s (median 2.0) after a rejoin less than 1 s behind a car, 2.4 s at 1–2.5 s, 1.5 s at 2.5–5 s, and 0.2 s with more than 5 s of clear road. That is about **2.5 s** for rejoining into traffic (Phase 6: 2.4 s).
 
-**Validation** (`python -m src.race_simulator`, 200 seeded races, 20–33 s on the same machine across runs (Phase 6d: 19.8 s, Phase 6c: 28.8 s, Phase 6: 29.8 s, Phase 5: 12.6 s). The real values are the real lap times run through the same timing code, so MAG's 10 s and RIC's 15 s time penalties are not included. Passes are from the battle dataset, both cars racing):
+**Validation** (`python -m src.race_simulator`, 200 seeded races, 20–36 s on the same machine across runs (Phase 5b: 36.4 s, and 30.2 s against 29.8 s for Phase 6d in a back-to-back run; Phase 6d: 19.8 s, Phase 6c: 28.8 s, Phase 6: 29.8 s, Phase 5: 12.6 s). The real values are the real lap times run through the same timing code, so MAG's 10 s and RIC's 15 s time penalties are not included. Passes are from the battle dataset, both cars racing):
 
-| | Phase 5 (no traffic) | Phase 6 (traffic + passes) | Phase 6b (following model + DRS trains) | Phase 6c (multi-race pace process) | **Phase 6d (circuit-aware following)** | Real Monza 2024 |
-|---|---|---|---|---|---|
-| Winner | PIA 34%, NOR 26%, LEC 24% | PIA 34%, NOR 32%, LEC 20%, SAI 6% | NOR 33%, PIA 30%, LEC 21%, SAI 6% | NOR 38%, PIA 36%, LEC 22%, RUS 2% | PIA 36%, NOR 34%, LEC 23%, RUS 3% | LEC |
-| Winner race time, median (p10–p90) | 4467.7 s (4448.9–4482.1) | 4474.6 s (4455.3–4491.4) | 4474.8 s (4453.9–4487.8) | 4478.6 s (4472.6–4495.2) | 4479.1 s (4473.2–4493.6) | 4480.7 s |
-| Race time bias per driver, official top 6 (sim median − real) | +1.4 s | +9.0 s | +8.0 s | +6.8 s | +6.1 s | — |
-| Race time bias per driver, all lead-lap drivers | −5.5 s (MAE 7.5 s) | +3.2 s (MAE 6.7 s) | +1.9 s (MAE 7.1 s) | +2.5 s (MAE 6.0 s) | +2.1 s (MAE 5.9 s) | — |
-| P1 → P10 gap, median (p10–p90) | 69.0 s (52.4–79.3) | 70.3 s (54.7–79.9) | 71.9 s (56.4–81.3) | 70.6 s (53.8–80.3) | 71.2 s (54.0–80.5) | 67.5 s |
-| Finishing order vs official: Spearman / mean abs. position error | 0.84 / 2.4 places | 0.84 / 2.4 places | 0.83 / 2.5 places | 0.87 / 2.1 places | 0.87 / 2.1 places | 1.00 / 0.2 (penalties) |
-| On-track passes per race | 0 | 45.0 | 40.1 | 37.4 | 37.4 | 32 (2023: 21) |
-| … on laps 1–19 | 0 | ≈ 17 | 15.1 | 13.6 | 13.1 | 5 (2023: 6) |
-| Early battles within 1 s (laps 2–19) with the attacker > 0.3 s/lap faster | — | — | 38% (60 races) | 25% | 25% | 14% (2023: 14%, all circuits: 33%) |
-| Official top 6: laps within 1 s of the car ahead | — | — | — | 84.3 | 86.7 | 36 (battle dataset) |
-| Traffic time per car | 0 | 12.1 s | 9.6 s | 7.8 s | 7.7 s | ≈ 3.6 s |
-| 1 / 2 / 3+ stops | 54 / 44 / 2% | 57 / 41 / 2% | 57 / 41 / 2% | 58 / 40 / 2% | 57 / 41 / 2% | 47 / 47 / 5% |
-| Mean stops | 1.48 | 1.45 | 1.45 | 1.44 | 1.44 | 1.58 |
-| First stop lap p25 / median / p75 | 15 / 19 / 24 | 16 / 20 / 25 | 16 / 19 / 25 | 16 / 20 / 25 | 16 / 20 / 25 | 13 / 15 / 19 |
-| Invalid strategies | 0% | 0% | 0% | 0.05% (2 of 3,800 cars) | 0% | 0% |
+| | Phase 5 (no traffic) | Phase 6 (traffic + passes) | Phase 6b (following model + DRS trains) | Phase 6c (multi-race pace process) | Phase 6d (circuit-aware following) | **Phase 5b (race tyre life, last-lap rule)** | Real Monza 2024 |
+|---|---|---|---|---|---|---|---|
+| Winner | PIA 34%, NOR 26%, LEC 24% | PIA 34%, NOR 32%, LEC 20%, SAI 6% | NOR 33%, PIA 30%, LEC 21%, SAI 6% | NOR 38%, PIA 36%, LEC 22%, RUS 2% | PIA 36%, NOR 34%, LEC 23%, RUS 3% | PIA 40%, NOR 34%, LEC 22%, RUS 2% | LEC |
+| Winner race time, median (p10–p90) | 4467.7 s (4448.9–4482.1) | 4474.6 s (4455.3–4491.4) | 4474.8 s (4453.9–4487.8) | 4478.6 s (4472.6–4495.2) | 4479.1 s (4473.2–4493.6) | 4479.2 s (4472.7–4494.6) | 4480.7 s |
+| Race time bias per driver, official top 6 (sim median − real) | +1.4 s | +9.0 s | +8.0 s | +6.8 s | +6.1 s | +6.2 s | — |
+| Race time bias per driver, all lead-lap drivers | −5.5 s (MAE 7.5 s) | +3.2 s (MAE 6.7 s) | +1.9 s (MAE 7.1 s) | +2.5 s (MAE 6.0 s) | +2.1 s (MAE 5.9 s) | +2.2 s (MAE 5.5 s) | — |
+| P1 → P10 gap, median (p10–p90) | 69.0 s (52.4–79.3) | 70.3 s (54.7–79.9) | 71.9 s (56.4–81.3) | 70.6 s (53.8–80.3) | 71.2 s (54.0–80.5) | 69.7 s (56.6–79.2) | 67.5 s |
+| Finishing order vs official: Spearman / mean abs. position error | 0.84 / 2.4 places | 0.84 / 2.4 places | 0.83 / 2.5 places | 0.87 / 2.1 places | 0.87 / 2.1 places | 0.87 / 2.1 places | 1.00 / 0.2 (penalties) |
+| On-track passes per race | 0 | 45.0 | 40.1 | 37.4 | 37.4 | 36.7 | 32 (2023: 21) |
+| … on laps 1–19 | 0 | ≈ 17 | 15.1 | 13.6 | 13.1 | 13.2 | 5 (2023: 6) |
+| Early battles within 1 s (laps 2–19) with the attacker > 0.3 s/lap faster | — | — | 38% (60 races) | 25% | 25% | 25% | 14% (2023: 14%, all circuits: 33%) |
+| Official top 6: laps within 1 s of the car ahead | — | — | — | 84.3 | 86.7 | 85.1 | 36 (battle dataset) |
+| Traffic time per car | 0 | 12.1 s | 9.6 s | 7.8 s | 7.7 s | 7.6 s | ≈ 3.6 s |
+| 1 / 2 / 3+ stops | 54 / 44 / 2% | 57 / 41 / 2% | 57 / 41 / 2% | 58 / 40 / 2% | 57 / 41 / 2% | 57 / 40 / 3% | 47 / 47 / 5% |
+| Mean stops | 1.48 | 1.45 | 1.45 | 1.44 | 1.44 | 1.46 | 1.58 |
+| First stop lap p25 / median / p75 | 15 / 19 / 24 | 16 / 20 / 25 | 16 / 19 / 25 | 16 / 20 / 25 | 16 / 20 / 25 | 15 / 20 / 25 | 13 / 15 / 19 |
+| Invalid strategies | 0% | 0% | 0% | 0.05% (2 of 3,800 cars) | 0% | 0% (rule fixed) | 0% |
+| LEC / SAI two-stop share | — | — | — | ≈ 40% | 36 / 32% | 40 / 38% | 0 / 0% (one-stop) |
 
 - **Phase 6b: better, but traffic is still about 2.7 × the real race.** Traffic per car fell from 12.1 to 9.6 s, passes from 45 to 40, and the lead-lap bias from +3.2 to +1.9 s. Per driver (sim median − real): LEC +12.5, SAI +14.0, HAM +8.1, VER +6.7, PIA +4.5, NOR +2.3 s, so the front is still too slow. `traffic_penalty` in the snapshots is now final − clean-air lap with the follow model, so a towed car can have a negative value.
 - **What is left is in the battle states, not in the per-lap cost.** Phase 6b now loses what the pooled data loses for a given gap, pace and defender lap (table above). The pass model is calibrated on the real Monza races: on their battles it predicts 4.8 early passes in 2024 (real 5) and 5.2 in 2023 (real 6). But the simulated early battles have faster attackers. Within 1 s on laps 2–19, the attacker is more than 0.3 s/lap faster in 38% of simulated battles, against 14% in both real Monza races (33% pooled over all circuits). The mean pace advantage in early battles under 0.75 s is +0.2 s in the sim and −0.1 s in reality. Measured contributions (60 races each; the same 60 races with nothing removed give 15.8 early passes and 8.9 s of traffic):
@@ -469,13 +497,24 @@ A car that pits gets a compound from `choose_compound`, a loss from `sample_pit_
   - *Not the cause:*
     - Lap-1 reordering is realistic: the mean |position after lap 1 − grid slot| is 1.42 places in the sim against 1.37 in the real race, so the 1.0 s start noise is kept. Without it, the top-6 bias would be +5.9 s and faster attackers 17%, but the field would leave lap 1 in grid order more than it really does.
     - The pit decision model's `pace_drop_s` input. Its sim quantiles (p25 / p50 / p75 / p90: 0.13 / 0.56 / 1.04 / 1.49 s) sit between real Monza 2023 (0.20 / 0.68 / 1.31 / 1.91) and 2024 (0.03 / 0.40 / 0.98 / 1.54). Stops are unchanged (58 / 40 / 2%), and the median first stop is lap 20 (Phase 6b: 19). The more persistent lap noise (autocorrelation 0.53 against 0.30) does not change stop timing.
-- **Invalid strategies (2 of 3,800 cars), an old rule interaction now hit by other random draws.** A car a lap down by gap has `flag_lap` 52, so its forced stop at the 41-lap Hard limit is blocked on lap 52. A front-runner then makes a voluntary stop at the end of lap 52 (pit model draw, 25–34 s loss), which un-laps the car. It has to run lap 53, and its Hard stint reaches 42 laps (both cases: M11 → H42). This is for Phase 7: decide the flag lap from the leader's projected finish, or block voluntary stops on the last lap.
+- **Invalid strategies (2 of 3,800 cars), an old rule interaction now hit by other random draws.** A car a lap down by gap has `flag_lap` 52, so its forced stop at the 41-lap Hard limit is blocked on lap 52. A front-runner then makes a voluntary stop at the end of lap 52 (pit model draw, 25–34 s loss), which un-laps the car. It has to run lap 53, and its Hard stint reaches 42 laps (both cases: M11 → H42). Fixed in Phase 5b (Pit flow, "Max stint on the expected last lap").
 
 **Phase 6d: circuit-aware following.** The following cost now depends on the circuit through its top speed (Overtaking Model, `docs/overtaking_research.md` §3). Nothing was fitted to Monza 2024: its two races enter the 45-race fit like any other, through one covariate value each.
 
 - **Effect** (200 races, table above): top-6 bias +6.8 → +6.1 s, lead-lap bias +2.5 → +2.1 s (MAE 6.0 → 5.9 s), traffic 7.8 → 7.7 s per car, early passes 13.6 → 13.1. Small, because the measured circuit effect is small (about −0.05 s/lap at 1–2.5 s at Monza, and more loss nose to tail).
 - **Why the front-runners sit within 1 s so long** (new row; 40-race breakdown): of 87.6 laps per race, 35.3 are behind cars outside the top 6, mostly RUS (13.2), who starts P3 with near top-6 race pace. In the real race he was P7 after lap 1 and two-stopped from lap 11, and the top 6 spent only 3 laps within 1 s of a midfield car (all passed on the lap). The other 52.3 are top-6 pairs at equal pace (pass chance 1–5% per lap at 0.5–1 s) against 33 in reality, where the one-stop / two-stop split opened the gaps. So the excess comes from the lap-1 draw and the strategies, not from the following cost. The pass model's Monza factor (0.87) is calibrated on the real Monza battles (4.8 early passes predicted, 5 real), and a Monza held-up gap distribution would put cars even closer (median 0.34 s vs 0.56 s pooled), so neither was changed.
-- **For the pit-timing work:** first stop median lap 20 vs 15, fewer two-stops than real (41% vs 47%), the real one-stoppers LEC and SAI get a second stop in about 40% of races, and the `flag_lap` rule (Phase 6c, invalid strategies). The 2 invalid cars of Phase 6c did not occur in this run of 200 races, but the rule is unchanged.
+- **For the pit-timing work:** first stop median lap 20 vs 15, fewer two-stops than real (41% vs 47%), the real one-stoppers LEC and SAI get a second stop in about 40% of races, and the `flag_lap` rule (Phase 6c, invalid strategies). The 2 invalid cars of Phase 6c did not occur in this run of 200 races, but the rule is unchanged. (See Phase 5b below.)
+
+**Phase 5b: pit timing and the last-lap rule.** Why the first stop came at lap 20 (real 15) and why the real one-stoppers LEC and SAI got a second stop, measured part by part. "Replay" is the decision model's own check on the real Monza 2024 states (`simulate_driver`, 200 draws per driver, real gaps, rival stops and positions).
+
+- **(a) The pit model itself.** The Phase 5 model replayed on Monza 2024 gives 52 / 45 / 3% stops (mean 1.51), first stop lap 15 / 18 / 24, and LEC / SAI a second stop in 47 / 45% of draws. Held out (Monza 2024 not in training): mean 1.36 and first stop at lap 20. So 3 of the 5 laps are in the model with the race in training, all 5 without it.
+- **(b) Simulated vs real inputs** (100 races, laps of the first Medium stint). The sim gives lap 19–20, the replay 18, so about 1.5 laps come from the simulated state. *Pace drop is not the cause:* the sim's is higher early (0.25 / 0.52 / 0.66 s at 5–10 / 10–13 / 13–16 laps of life, real 0.04 / 0.18 / 0.67 s), and the mean predicted hazard by life matches (1.2 / 3.7 / 8.3% vs 1.1 / 3.0 / 10.3%). *Rival reactions are:* in the real race a car at 10–16 laps of life had a neighbour that pitted the lap before on 12–24% of laps, in the sim on 4–9%. The real early stops (HUL lap 5, GAS 10, RUS and RIC 11, ALO 12) set off a cascade. The replay without the reaction terms gives the sim's numbers (median lap 20, mean 1.43). The reaction features are built as in `pit_data` (same start-of-lap order, same lags), so this is the cascade, not a feature mismatch. Position, gap and `track_status` (all green) do not differ in a way that matters.
+- **(c) The target and the race's tyre life.** Green-flag stops at Monza: 2023 M 20 / H 24.5 laps, 2024 M 15 / H 22 (pooled Monza target M 16.9 / H 22.8). Replay with 2024-only targets: first stop lap 17, mean 1.56; with 2023-only: lap 20, mean 1.42. This year-to-year difference is the race tyre life, now in the model. Given Monza 2024's own in-sample factor (0.872), the full simulator gives 48 / 49 / 3% stops (real 47 / 47 / 5%), first stop lap 15 / 18 / 23, and LEC / SAI two-stop 46 / 51%. The default draws the factor, because the strategists' knowledge of it is not in the data.
+- **(d) Compound choice.** Medium starters always get Hards at the first stop (the two-compound rule and no Softs at Monza), as all 15 real Medium starters did. At the second stop the sim fits Hard 51% / Medium 49%, the real race 7 Hard / 3 Medium. This changes pace, not the number of stops.
+- **(e) `can_finish` / `final_laps`.** They hold second stops back, not add them: without them the replay gives 32 / 58 / 10% stops and LEC / SAI two-stop 66 / 68%. Over the held-out races, 10% of simulated second stops fall in the last quarter of the race against 5.5% real. LEC stopped at lap 15 (28% of the race). In the data, 75% of cars with a first stop at 25–30% stop again, so his one-stop was the unlikely outcome. SAI stopped at 36% (real two-stop rate 31% in that bin).
+- **Per-car "plan"?** No: within a race the data and the model link an early first stop to a second stop equally (slope −0.98 and −1.09). The gap was *between* races (one-stop races and two-stop races), which the race tyre life now gives (Pit Decision Model, simulation check).
+- **Changes:** the race tyre life (fitted on the 41 races, sd 0.29) and the last-lap rule. Nothing was tuned to Monza 2024.
+- **Effect at Monza** (200 races, table above): the medians barely move (57 / 40 / 3% stops, first stop 15 / 20 / 25), because the factor is drawn and Monza 2024 is a −0.8 sd race. The range is wider, and LEC / SAI two-stop goes from 36 / 32% to 40 / 38%. Top-6 bias +6.2 s (LEC +11.6, PIA +2.9, NOR +0.7, SAI +11.4, HAM +5.6, VER +4.9 s); lead-lap MAE 5.9 → 5.5 s. No strategy is invalid.
 
 **Limitations (Phase 6):**
 
@@ -487,6 +526,7 @@ A car that pits gets a compound from `choose_compound`, a loss from `sample_pit_
 - There are no Safety Car or VSC periods: the status is always green. The hooks are `track_status` / `neutral_lap_count` and the racing-lap index for DRS (Phase 7).
 - One race at a time: Monte Carlo is a loop over seeds (Phase 9).
 - No penalties, damage or random retirements. A car more than one lap down is treated as finishing one lap down (rare: about 1 race in 200 here).
+- Pit strategy: the race tyre life is drawn, so a single known race (Monza 2024, −0.8 sd) is reproduced only on average; the rival-reaction cascade depends on early stops; the second-stop compound mix is pooled (Medium too often at Monza); 3+ stop races are 3 points too common in the held-out check.
 - The out-lap and cold tyres are inside the pit loss. There is no separate warm-up model.
 
 Outputs: `outputs/simulated_race_snapshots.csv` (with `traffic_penalty`), `outputs/simulated_pit_log.csv` and `outputs/simulated_overtake_log.csv` (seed 0).

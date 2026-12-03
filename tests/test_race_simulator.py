@@ -141,6 +141,27 @@ def test_model_driven_car_is_forced_to_stop_at_max_stint(seed):
     assert "AAA" not in result.invalid
 
 
+@pytest.mark.parametrize("seed", range(10))
+def test_lapped_car_at_max_stint_on_its_expected_last_lap_stays_valid(seed):
+    # Regression (M11 -> H42): CCC is one lap down at the end of lap 52 with
+    # the Hards at the 41-lap limit, so lap 52 looked like its last; the
+    # leader's stop on lap 52 un-laps it and it runs lap 53. The worn-out set
+    # must be changed on lap 52 (or the car takes the flag in the pit lane).
+    setup = synthetic_setup(base_pace={"AAA": 80.0, "CCC": 81.25}, total_laps=53)
+    limits = {"SOFT": 26, "MEDIUM": 11, "HARD": 41}
+    setup.pit_model = {**setup.pit_model, "intercept": -50.0,
+                       "constraints": {**setup.pit_model["constraints"], "max_stint_laps": limits}}
+    result = simulate_race(setup, np.random.default_rng(seed),
+                           forced_strategies={"AAA": [Stint("MEDIUM", 52), Stint("HARD", 1)]})
+    ccc = car(result, "CCC")
+    strategy = result.strategies["CCC"]
+
+    assert result.snapshots.query("driver == 'CCC' and lap == 52")["laps_down"].item() == 1
+    assert strategy[:2] == [Stint("MEDIUM", 11), Stint("HARD", 41)]
+    assert validate_strategy(strategy, ccc.lap, limits) == []
+    assert len(strategy) - 1 == ccc.pit_stops
+
+
 def test_retired_car_stops_running():
     result = run(synthetic_setup(), retirements={"CCC": 3})
 

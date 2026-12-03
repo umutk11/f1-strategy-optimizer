@@ -204,6 +204,7 @@ FAZ 5 — PIT-STOP VE LASTİK STINT SİMÜLASYONU
 [x] Pit sonrası hangi araçların arasına döndüğünü logla.
 [x] Soft/Medium/Hard için izin verilen maksimum stint uzunluklarını tanımla.
 [x] Pit stratejisi geçerlilik kontrolü yaz.
+[x] Pit zamanlamasını ve son tur kuralını düzelt (Faz 5b).
 
 Kontrol noktası:
 [x] Araç pite girdiğinde zaman kaybediyor, yeni lastikle doğru konumda geri dönüyor.
