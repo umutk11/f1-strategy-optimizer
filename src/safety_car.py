@@ -42,6 +42,9 @@ MIN_REFERENCE_LAPS = 3
 RESTART_GAP_GROUPS = {"P2": (2, 2), "P3-P5": (3, 5), "P6-P10": (6, 10), "P11+": (11, 99)}
 # wider restart gaps (damaged or stray cars, 1%) are left out of the sampling pools
 RESTART_GAP_MAX_S = 3.0
+# SC gap steps: gaps this wide (stragglers, cars far behind after a stop) are
+# left out of the fit
+GAP_STEP_MAX_S = 60.0
 SIM_DRAWS = 2000
 
 
@@ -466,6 +469,59 @@ def bunching(race, top=10):
     return pd.DataFrame(rows)
 
 
+def sc_gap_pairs(race):
+    # Each lead-lap car's gap to the car ahead at the line at the start of
+    # SC lap k and of lap k - 1 (k = 1: the end of the call lap); the
+    # restart (k = laps) is the reset, so it is not a step
+    laps = add_lapped(race["laps"], race["starts"])
+    rows = []
+    for event in closed_events(race["events"], "sc").itertuples():
+        gaps = {}
+        for lap in range(max(event.start_lap, 2), event.end_lap + 1):
+            order = lead_lap_order(laps, lap)
+            gaps[lap] = pd.Series(np.diff(order["LapStartSeconds"].to_numpy()), index=order["Driver"].iloc[1:])
+        for lap in range(event.start_lap + 1, event.end_lap + 1):
+            if lap - 1 not in gaps:
+                continue
+            both = gaps[lap].index.intersection(gaps[lap - 1].index)
+            for driver in both:
+                rows.append({"season": race["season"], "round": race["round"], "start_lap": event.start_lap,
+                             "step": "first" if lap - 1 == event.start_lap else "middle", "driver": driver,
+                             "gap_before_s": gaps[lap - 1][driver], "gap_after_s": gaps[lap][driver]})
+    return pd.DataFrame(rows, columns=["season", "round", "start_lap", "step", "driver", "gap_before_s",
+                                       "gap_after_s"])
+
+
+def fit_gap_step(pairs):
+    # least squares gap_after = intercept + slope * gap_before
+    pairs = pairs[(pairs["gap_before_s"] < GAP_STEP_MAX_S) & (pairs["gap_after_s"] < GAP_STEP_MAX_S)]
+    design = np.column_stack([np.ones(len(pairs)), pairs["gap_before_s"]])
+    (intercept, slope), *_ = np.linalg.lstsq(design, pairs["gap_after_s"].to_numpy(), rcond=None)
+    return {"intercept": round(float(intercept), 3), "slope": round(float(slope), 3), "n": int(len(pairs))}
+
+
+def fit_gap_steps(pairs):
+    return {step: fit_gap_step(pairs[pairs["step"].eq(step)]) for step in ("first", "middle")}
+
+
+def gap_step_check(pairs):
+    # Season held out: mean absolute error of the gap after a step for the
+    # fitted step and for gaps kept as they are (Phase 7b, no bunching
+    # before the restart)
+    pairs = pairs[(pairs["gap_before_s"] < GAP_STEP_MAX_S) & (pairs["gap_after_s"] < GAP_STEP_MAX_S)]
+    rows = {}
+    for train, test in [(2023, 2024), (2024, 2023)]:
+        steps = fit_gap_steps(pairs[pairs["season"].eq(train)])
+        for step in ("first", "middle"):
+            held = pairs[pairs["season"].eq(test) & pairs["step"].eq(step)]
+            predicted = queue_gaps(held["gap_before_s"], {"sc_gap_step": steps[step]})
+            rows[f"{train} -> {test}, {step}"] = {
+                "n": len(held), "mae_fitted_s": float(np.abs(predicted - held["gap_after_s"]).mean()),
+                "mae_unchanged_s": float(np.abs(held["gap_before_s"] - held["gap_after_s"]).mean()),
+            }
+    return pd.DataFrame(rows).T
+
+
 def vsc_gap_change(race):
     # gap to the leader at the start of the VSC call lap and of the restart
     # lap, for lead-lap cars that did not pit in between
@@ -658,6 +714,14 @@ def drs_delay_laps(params, season=None):
     # green laps without DRS after an SC restart (the restart lap counts as one)
     delays = params["drs_delay_laps"]
     return int(delays.get(str(season), delays["default"]))
+
+
+def queue_gaps(gaps, params):
+    # SC bunching: gap to the car ahead at the end of a full SC lap before
+    # the in-lap, from the gap at its start (the queue forms behind the SC).
+    # The in-lap ends at the restart gaps (sample_restart_gaps).
+    fit = params["sc_gap_step"]
+    return fit["intercept"] + fit["slope"] * np.asarray(gaps, dtype=float)
 
 
 def sample_restart_gaps(n_cars, rng, params):
@@ -951,6 +1015,11 @@ def main():
     show("Gap to the car ahead at the line on the SC restart lap (s)", restart_gap_table(gaps), 3)
     bunch = bunching_table(concat([bunching(r) for r in races]))
     show("Bunching: top 10 at the start of each lap from the SC call (k = 0)", bunch, 3)
+    pairs = concat([sc_gap_pairs(r) for r in races])
+    gap_steps = fit_gap_steps(pairs)
+    print(f"\nSC gap steps, gap after = intercept + slope x gap before (lead-lap cars): {gap_steps}")
+    gap_check = gap_step_check(pairs)
+    show("SC gap steps, season held out (mean absolute error, s)", gap_check, 3)
     vsc_gaps = concat([vsc_gap_change(r) for r in races])
     vsc_ratio = float((vsc_gaps["gap_after_s"] / vsc_gaps["gap_before_s"]).median())
     vsc_change = float((vsc_gaps["gap_after_s"] - vsc_gaps["gap_before_s"]).median())
@@ -1003,6 +1072,13 @@ def main():
         "restart_gaps_s": {"groups": restart_gap_groups(gaps), "max_gap_s": RESTART_GAP_MAX_S,
                            "summary": rounded(restart_gap_table(gaps), 3)},
         "bunching": rounded(bunch, 3),
+        "sc_gap_step": {**gap_steps["middle"],
+                        "note": "gap to the car ahead at the end of each full SC lap before the in-lap = intercept "
+                                "+ slope x gap at its start (lead-lap cars); the in-lap ends at restart_gaps_s; "
+                                "the call lap keeps its gaps (a fitted call-lap step was not better than unchanged "
+                                "gaps with a season held out)",
+                        "call_lap_step_not_applied": gap_steps["first"],
+                        "season_check": rounded(gap_check, 3)},
         "vsc_gap_ratio": round(vsc_ratio, 4),
         "drs_delay_laps": {**{str(k): v for k, v in drs_modes.items()}, "default": int(drs_modes.iloc[-1])},
         "restart_pass_rate_vs_green": {k: round(float(v), 3) for k, v in passes["vs_green"].items()},

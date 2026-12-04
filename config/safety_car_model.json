@@ -666,6 +666,39 @@
       "spread_share": 0.145
     }
   },
+  "sc_gap_step": {
+    "intercept": 1.343,
+    "slope": 0.22,
+    "n": 495,
+    "note": "gap to the car ahead at the end of each full SC lap before the in-lap = intercept + slope x gap at its start (lead-lap cars); the in-lap ends at restart_gaps_s; the call lap keeps its gaps (a fitted call-lap step was not better than unchanged gaps with a season held out)",
+    "call_lap_step_not_applied": {
+      "intercept": 1.403,
+      "slope": 1.09,
+      "n": 126
+    },
+    "season_check": {
+      "2023 -> 2024, first": {
+        "n": 71.0,
+        "mae_fitted_s": 1.815,
+        "mae_unchanged_s": 2.064
+      },
+      "2023 -> 2024, middle": {
+        "n": 253.0,
+        "mae_fitted_s": 0.946,
+        "mae_unchanged_s": 1.593
+      },
+      "2024 -> 2023, first": {
+        "n": 55.0,
+        "mae_fitted_s": 2.64,
+        "mae_unchanged_s": 2.602
+      },
+      "2024 -> 2023, middle": {
+        "n": 242.0,
+        "mae_fitted_s": 1.047,
+        "mae_unchanged_s": 1.841
+      }
+    }
+  },
   "vsc_gap_ratio": 0.966,
   "drs_delay_laps": {
     "2023": 2,

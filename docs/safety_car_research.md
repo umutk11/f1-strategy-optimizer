@@ -156,6 +156,19 @@ Every lead-lap car's lap time divided by the median of its own clean green laps 
 - Before the restart they are at their minimum.
 - The rows mix SC lengths, so the middle laps are noisy (k = 4 is 0.55).
 
+**Lap-by-lap gap steps (Phase 7c, `sc_gap_pairs`, `fit_gap_step`).** The spread table mixes SC lengths and pit stops, so the per-lap process is fitted on single gaps instead: for every lead-lap car (no pit-out lap at either lap start), its gap to the car ahead at the line at the start of SC lap k against the same car's gap one lap earlier. The restart (k = laps) is the reset above, so it is not a step. Gaps of 60 s or more (3 pairs: stragglers) are left out. Least squares, gap after = a + b × gap before:
+
+| Step | pairs | a (s) | b | queue gap a / (1 − b) | MAE, season held out: fitted / gaps unchanged (s) |
+|---|---|---|---|---|---|
+| End of the call lap (k = 1) | 126 | 1.403 | 1.090 | – | 2023 → 2024: 1.82 / 2.06; 2024 → 2023: 2.64 / 2.60 |
+| **End of each full SC lap before the in-lap** (k = 2 … laps − 1) | 495 | **1.343** | **0.220** | **1.72 s** | 2023 → 2024: **0.95** / 1.59; 2024 → 2023: **1.05** / 1.84 |
+
+By gap before a full SC lap (median gap after): 0.6 s → 1.05 s, 1.0 → 1.2, 1.5 → 1.5, 2.4 → 2.0, 3.7 → 2.0, 7.4 → 2.1, 16 → 2.4 s.
+
+- **Each full SC lap closes 78% of the distance to a queue gap of about 1.7 s** (median gap on those laps 1.6 s). A gap that is already smaller opens up to it: the cars keep a safe distance in the queue. Only the in-lap brings the field to the 0.46 s restart line-up. With a season held out, this step halves the error of keeping the gaps (Phase 7b).
+- **The call-lap step is not used.** Time gaps do grow on the call lap (median ratio 1.57, a + b × gap with b = 1.09), but with a season held out the fit is not better than unchanged gaps (one season better, one worse). So the call lap keeps its gaps.
+- `queue_gaps(gaps, params)` applies the step; `config/safety_car_model.json → sc_gap_step` holds a, b, n, the call-lap fit (not applied) and the season check.
+
 **VSC preserves gaps.** For 145 car-periods (lead-lap cars that did not pit), the gap to the leader after / before the VSC is a median **0.966**, with a median change of −0.45 s and a median absolute change of 1.9 s. Gaps shrink slightly, because the delta time is not exact and the green part of the call and end laps differs per car. So a VSC can keep gaps (× ~0.97).
 
 **Lapped cars.** In 20 SC periods, lapped cars at the call appear only twice: Lusail 2024 lap 35, with 2 cars and the message "LAPPED CARS MAY NOW OVERTAKE THE SAFETY CAR: 44, 77" (that SC lasted 5 laps against a median of 4), and Melbourne 2023 lap 1. **No car was ever lapped at a restart.** The regulations since 2022 say all lapped cars unlap, and the SC comes in at the end of the following lap. The data agree. The simulator should move every lapped car to the back of the lead lap at the restart (it gains one lap). It can optionally add one SC lap when lapped cars exist (n = 1, not fitted).
@@ -203,7 +216,7 @@ This is the rule change for 2024 (one lap instead of two), the same as `overtake
 - `circuit_sc_params(model, circuit=None)` → the model with the circuit's hazards. Takes `"monza"` (a `circuits.json` key) or `"Monza"` (the pit-model circuit name). An unknown circuit gets the global hazard.
 - `sample_neutralisations(params, total_laps, rng) -> list[Neutralisation]`. `Neutralisation(kind, start_lap, laps)` has `.end_lap` and `.restart_lap`. Periods do not overlap, are sampled lap by lap, and are cut at the flag (so `end_lap ≤ total_laps`).
 - `lap_role(periods, lap) -> (period, role)`. role is `first`, `middle`, `last`, `single` or `restart`; `(None, None)` on green laps.
-- `lap_time_factor(params, kind, role)`, `pit_loss_factor(params, kind)`, `sample_restart_gaps(n_cars, rng, params)` (gaps for P2..Pn) and `drs_delay_laps(params, season=None)`.
+- `lap_time_factor(params, kind, role)`, `pit_loss_factor(params, kind)`, `queue_gaps(gaps, params)` (one full SC lap of bunching, Phase 7c), `sample_restart_gaps(n_cars, rng, params)` (gaps for P2..Pn) and `drs_delay_laps(params, season=None)`.
 
 ## 9. Notes for the integration (Phase 7b)
 
@@ -211,7 +224,7 @@ Implemented in Phase 7b; the choices made (pit loss at a period's edge, gap rese
 
 - **Leader laps.** A period is defined on the leader's laps. A car behind may still be finishing lap N−1 when the call comes on leader lap N. Applying the factors by lap number to every car is the simple approximation the factors were measured with: each car's own lap N.
 - **Calls at the end of the race.** Periods can be called on the last laps (2 VSCs were called on the final lap). A race can finish under SC: the period is cut, and there is no restart.
-- **Gaps under SC.** Use the factors for lap times on the call lap and while the field bunches. Reset the gaps with `sample_restart_gaps` at the restart lap in the race order at that time, with lapped cars moved to the back of the lead lap.
+- **Gaps under SC.** Use the factors for lap times on the call lap and while the field bunches. Reset the gaps with `sample_restart_gaps` at the restart lap in the race order at that time, with lapped cars moved to the back of the lead lap. Since Phase 7c the field also closes up on each full SC lap before the in-lap (`queue_gaps`, §5), so the restart reset is the last step of the same process.
 - **Gaps under VSC.** Apply the VSC factor to every car (gaps × ~0.97).
 - **DRS** is off from the call lap to `restart_lap + drs_delay_laps − 1`, and back on the lap after a VSC.
 - **Pit stops.** Use `pit_loss_factor` for stops whose in-lap is neutralised. The pit-decision model already has SC/VSC hazard terms (`sc_lap_1`, `sc_lap_2+` etc. since Phase 7c, counted with `neutral_lap_count`), so set `track_status` / `neutral_lap_count` from the sampled periods.

@@ -539,13 +539,20 @@ A car that pits gets a compound from `choose_compound`, a loss from `sample_pit_
 
 - **Lap time.** On every lap of a period and on its restart lap, `(lap_time_factor − 1) × the car's green pace` (`predict_lap_time` on the tyre it drives) is added to the clean-air lap. The lap noise and, on lap 1, the start model stay on top. The pace process and the tyre age go on as on green laps: the deviation series is indexed by lap number, and `TyreLife` counts SC laps in the data the pace and pit models were fitted on (an SC lap wears the tyre less, which is not modelled). Pace drop for the pit model uses green laps only, as `pit_data.add_pace_drop` does.
 - **No racing on neutralised laps.** `resolve_traffic` is skipped: no battles, no dirty air, `traffic_penalty` 0. `neutralised_laps` keeps the order: a car that would come within the smallest held-up gap of the car ahead is put a measured held-up gap behind it (the same floor as `resolve_traffic`). Out-lap cars are in the pit lane and are left out.
-- **SC bunching.** At the end of the SC's last lap (unless that is the flag) `bunch_field` resets every gap at the line to `sample_restart_gaps`, in the order at the line. The data show the field fully bunched at the restart of every SC whatever its length; the gradual closing up over the SC laps is not modelled, so a car stopping on the call lap or the next one rejoins a field about as spread as in reality then (top-10 spread 1.6× and 0.6× the spread at the call). A lapped car is behind every lead-lap car on the line, so the reset puts it at the back of the lead lap: it unlaps. Under VSC nothing is reset, and gaps change only by the factor times the pace difference (the data: × 0.97).
+- **SC bunching (gradual since Phase 7c).** One process at the line, after `update_timing` and before the lap's stops:
+  - the **call lap** keeps its gaps (only the lap-time factor; a fitted call-lap step did not beat unchanged gaps out of sample);
+  - each **full SC lap before the in-lap** closes every lead-lap gap to the car ahead with `queue_gaps`: gap → 1.343 + 0.220 × gap, so 78% of the distance to a 1.72 s queue gap goes per lap (fitted on 495 car-laps of the 41 dry races; with a season held out it halves the error of keeping the gaps, Safety Car Model §5);
+  - the **in-lap** ends at the restart line-up: `bunch_field` puts every car `sample_restart_gaps` behind the one ahead, in the order at the line. That is the end state of the same queue, not a second reset on top of it.
+  - A race that ends under SC finishes with the queue it has; there is no restart.
+  - **Lapped cars:** a car lapped at the call (taken from the last green lap's timing, since the slow SC laps hide it from `laps_down`) keeps its interval to the car ahead on the SC laps, so it follows the queue, and unlaps at the restart: the reset puts it at the back of the lead lap.
+  - **A stop under SC** is placed by its time: the in-lap share of the ×0.636 loss is added after the lap's bunching step, so the car rejoins where its loss puts it (usually at the back of the queue around it). The next laps then close its gap like any other, so it keeps the places it lost but not the time. With the queue formed, a stop later in the SC costs more places (table below).
+  - Under VSC nothing changes: gaps move only by the factor times the pace difference (the data: × 0.97).
 - **Pit loss.** The whole loss of a stop at the end of a neutralised lap is × 0.636 (SC) or × 0.795 (VSC); both the in-lap and the out-lap share scale. That ratio is field-relative and measured on stops whose in- and out-lap have the same status. Stops across a period's edge cost a green stop or more in the same data (green in-lap and SC out-lap 1.13×, n = 10; VSC in-lap and green out-lap 1.16×, n = 6), so they get the green loss. A stop on an SC's last lap counts as under SC, since its out-lap starts behind the SC (no SC stop in the data has a green out-lap). A stop on a VSC's last lap gets the green loss.
 - **DRS.** `racing_lap_index` counts from lap 1 or the last SC restart lap, so DRS is off from the call lap to `restart_lap + drs_delay_laps − 1` (the overtaking model's lockout: 2 laps in 2023, 1 in 2024; on neutral laps there are no battles anyway). A VSC does not restart the count: DRS is back on the lap after it. The DRS-train term uses the same index.
 - **Restart passing.** The overtaking model was not fitted on restart laps. Measured first, without any extra term (80 Monza races with a forced 3–5 lap SC): the bunched restart gaps alone give 1.49× / 1.38× / 1.19× the green-lap pass rate per car on the restart lap and the next two, against 4.87× / 2.27× / 1.27× position swaps in the 41-race data. So `RESTART_PASS_MULTIPLIER` multiplies the pass chance by the ratio of the two, 3.27 on the restart lap and 1.64 on the next (the third lap is within noise). With it: 4.35× / 2.15× / 1.00× (restart lap 0.178 passes per car, data 0.175). Nothing here uses Monza 2024, which had no SC.
 - **Red flags** are in the SC hazard and run as SCs: the free tyre change and the standing restart are not simulated.
 
-**Checkpoint (Phase 7).** `test_checkpoint_same_strategy_gives_a_different_result_with_a_safety_car`: the same seed and the same forced LEC strategy (M15 → H38), green against an SC on laps 30–33. Green: LEC P3, 4501.2 s, winner PIA, P1 → P10 74.1 s, no SC stops. With the SC: LEC P5, 4658.6 s, winner NOR, P1 → P10 32.1 s, 13 of 37 stops under the SC. The other new tests check: no position change and no battles on neutralised laps, the restart gaps come from the measured pools, the race can end under SC (no restart, no reset), a lapped car unlaps at the restart, a VSC keeps the gaps, the pit-loss rule above, DRS off for the right laps (2023 and 2024), the restart multiplier, sampled periods reproducible by seed, and a sampled race without periods identical to a forced green one.
+**Checkpoint (Phase 7).** `test_checkpoint_same_strategy_gives_a_different_result_with_a_safety_car`: the same seed and the same forced LEC strategy (M15 → H38), green against an SC on laps 30–33. Green: LEC P3, 4501.2 s, winner PIA, P1 → P10 74.1 s, no SC stops. With the SC (Phase 7c): LEC P2, 4651.5 s, winner HAM, P1 → P10 32.5 s, 12 of 39 stops under the SC (7b: LEC P5, 4658.6 s, NOR, 32.1 s, 13 of 37). The other new tests check: no position change and no battles on neutralised laps, the restart gaps come from the measured pools, the race can end under SC (no restart, no reset), a lapped car unlaps at the restart, a VSC keeps the gaps, the pit-loss rule above, DRS off for the right laps (2023 and 2024), the restart multiplier, sampled periods reproducible by seed, and a sampled race without periods identical to a forced green one. Phase 7c adds: the gaps follow `queue_gaps` lap by lap and end at the restart pools, a race that ends under SC finishes in a closed-up queue, a lapped car keeps its interval until it unlaps, and a car stopping on the call lap rejoins behind the queue and has its deficit closed before the restart.
 
 **Validation with SC/VSC** (`python -m src.race_simulator`, 200 seeded races in 32.0 s; the forced-green run of the same seeds is Phase 5b exactly). Subsets: no SC/VSC (69 races), at least one SC (106), VSC only (25). Monza 2024 had no SC or VSC, so only the green subset is compared with the real race:
 
@@ -588,9 +595,38 @@ A car that pits gets a compound from `choose_compound`, a loss from `sample_pit_
 - **The call-lap share is fixed:** 72% of SC stops at the end of the call lap (51% before, 74% real), and fewer SC stops a lap late, so the share of stops under SC falls from 14.6% to 13.1%. In the simulator the call lap gives 72% because a Monza SC usually catches cars that are due a stop; in the replay of the 37 real races it is 58% (Pit Decision Model).
 - **The green subset changes a little,** because every coefficient moves slightly in the refit (e.g. `life` 3.77 → 3.82, car behind pitted ×2.72 → ×2.92). Against the 7b green subset (PIA 43 / NOR 26 / LEC 23%, 4480.0 s, top 6 +8.2 s, lead-lap +3.6 s (6.5), Spearman 0.87, position error 2.1, stops 54 / 43 / 3%, first stop lap 20): the winner shares move within the noise of 69 races, the top-6 bias is the same and the first stop comes one lap earlier.
 
+**Gradual SC bunching (Phase 7c), same 200 seeds.** It changes only the SC races: the green and VSC-only subsets are identical to the refit table above.
+
+| SC races (106) | Refit only (gaps reset at the restart) | **Gradual bunching** |
+|---|---|---|
+| Winner | PIA 41%, NOR 26%, LEC 25% | PIA 33%, LEC 31%, NOR 25% |
+| Winner race time, median (p10–p90) | 4689.4 s (4594.5–4810.5) | 4688.0 s (4593.4–4804.3) |
+| P1 → P10 gap, median (p10–p90) | 54.4 s (12.7–71.9) | 51.8 s (14.0–71.3) |
+| Spearman / mean abs. position error | 0.82 / 2.5 | 0.81 / 2.5 |
+| 1 / 2 / 3+ stops | 45 / 49 / 7% | 45 / 48 / 7% |
+| Stops under SC / VSC | 24.0 / 1.8% | 24.3 / 1.4% |
+| SC stops at the end of the call lap | 72% | 72% |
+| Passes per race | 42.4 | 44.0 |
+| Traffic time per car | 10.0 s | 10.4 s |
+
+All 200 races: stops under SC / VSC 13.3 / 2.5% (real pooled 10.4 / 3.9%), SC stops on the call lap 72% (real 74%), 1 / 2 / 3+ stops 49 / 46 / 5%, first stop lap 14 / 19 / 24, P1 → P10 62.6 s, winner time 4589.7 s.
+
+Places lost per stop (position after the out-lap − before the in-lap), all stops of the 200 races:
+
+| Stop | Refit only: stops / places lost | **Gradual bunching** |
+|---|---|---|
+| Green | 5,018 / 5.9 | 5,018 / 6.0 |
+| End of the SC call lap | 561 / 2.7 | 566 / 2.7 |
+| End of a later SC lap | 222 / 6.0 | 225 / **7.2** |
+| VSC | 160 / 4.9 | 147 / 4.8 |
+
+- A stop on the call lap still costs few places: the field has not closed up yet. A stop later in the SC now costs more places than one on the call lap (7.2 against 6.0 with the old gaps), because the queue has formed: the same 16 s pit loss now covers more cars. This is the strategic point of bunching: wait one lap and the stop gets more expensive.
+- The SC races finish closer (P1 → P10 51.8 s instead of 54.4 s): a race that ends under SC now finishes in a queue, and every SC race reaches the restart with the field already closed up.
+- More passes (+1.6 per SC race) and more traffic: the queue releases more cars close together.
+
 **Limitations (Phase 7b):**
 
-- The closing up of the field over the SC laps is a single reset at the restart; on the SC laps before it, gaps change only by the lap-time factor (a slower car loses 1.5× its green deficit per SC lap). A race that ends under SC finishes with those gaps.
+- (Fixed in Phase 7c.) The closing up of the field over the SC laps was a single reset at the restart, so a race that ended under SC finished with green gaps. Since 7c the field closes up lap by lap (above); the step is deterministic (no noise per car), and the call lap keeps its gaps although in reality time gaps grow on it (×1.57 median), since no call-lap step beat unchanged gaps with a season held out.
 - The factors are field medians: the leader's SC laps (1.60× middle, 1.70× in-lap) are slightly slower than the field's, which is part of how the field closes up.
 - Tyres wear on SC laps as on green laps (`tyre_age` + 1 per lap).
 - (Fixed in Phase 7c.) The pit model pooled SC laps 1 and 2 (`sc_first_2_laps`), so too many SC stops came a lap late.
@@ -791,11 +827,11 @@ Run: `python -m src.driver_profiles` (CV, fit, diagnostics; writes `config/drive
 - **Duration (laps covered):** SC P(3, 4, 5, 6, 7) = 0.42, 0.20, 0.24, 0.11, 0.02 (empirical, mean 4.1). VSC is 1 + Poisson(0.67): P(1, 2, 3) = 0.51, 0.34, 0.11. 18% of VSCs turn into an SC, and these count as SCs.
 - **Red flags** (7 in dry races) are folded into the SC. The free tyre change is not modelled.
 - **Lap time / the car's green pace:** SC call lap 1.31, full SC laps 1.56, in-lap 1.52, restart lap 1.02. VSC call lap 1.26, one-lap VSC 1.18, ending lap 1.09, next lap 1.00.
-- **Gaps:** by the SC restart the field is fully bunched, at any SC length. The gap to the car ahead is a median 0.68 s for P2 and 0.44–0.48 s behind (`sample_restart_gaps`). A VSC keeps gaps (after / before 0.97). No car was ever lapped at a restart: lapped cars unlap, so the simulator moves them to the back of the lead lap.
+- **Gaps:** by the SC restart the field is fully bunched, at any SC length. The gap to the car ahead is a median 0.68 s for P2 and 0.44–0.48 s behind (`sample_restart_gaps`). Before that, each full SC lap closes a gap as gap → 1.343 + 0.220 × gap, toward a 1.72 s queue gap (`queue_gaps`, Phase 7c). A VSC keeps gaps (after / before 0.97). No car was ever lapped at a restart: lapped cars unlap, so the simulator moves them to the back of the lead lap.
 - **Pit loss:** ×0.64 under SC and ×0.79 under VSC (reuses `pit_decision.pit_loss_by_status`).
 - **DRS** is off for 2 laps after an SC restart in 2023 and for 1 lap in 2024 (every restart and every start). After a VSC it is back about 16 s after the VSC ends.
 - **Passing:** the SC restart lap has 4.9× the position swaps of a green lap, the next lap 2.3×.
-- **API:** `load_safety_car_model()`, `circuit_sc_params(model, "monza")`, `sample_neutralisations(params, total_laps, rng)` (returns `Neutralisation(kind, start_lap, laps)`), `lap_role(periods, lap)`, `lap_time_factor(params, kind, role)`, `pit_loss_factor(params, kind)`, `sample_restart_gaps(n_cars, rng, params)` and `drs_delay_laps(params, season)`.
+- **API:** `load_safety_car_model()`, `circuit_sc_params(model, "monza")`, `sample_neutralisations(params, total_laps, rng)` (returns `Neutralisation(kind, start_lap, laps)`), `lap_role(periods, lap)`, `lap_time_factor(params, kind, role)`, `pit_loss_factor(params, kind)`, `queue_gaps(gaps, params)`, `sample_restart_gaps(n_cars, rng, params)` and `drs_delay_laps(params, season)`.
 
 ## Tech Stack
 

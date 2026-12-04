@@ -56,6 +56,7 @@ from src.safety_car import (
     lap_time_factor,
     load_safety_car_model,
     pit_loss_factor,
+    queue_gaps,
     sample_neutralisations,
     sample_restart_gaps,
 )
@@ -416,17 +417,38 @@ def neutralised_laps(race, lap_times, rng):
     return final
 
 
-def bunch_field(race, params, rng):
-    # SC restart: the field is fully bunched at any SC length, so the gaps at
-    # the line are reset to measured restart gaps in the order at the line.
-    # A lapped car is behind every lead-lap car on the same line, so it lines
-    # up at the back of the lead lap: it unlaps.
-    queue = [car for car in race.cars if car.status == RUNNING]
-    line = queue[0].total_time if queue else 0.0
-    for car, gap in zip(queue[1:], sample_restart_gaps(len(queue), rng, params)):
+def set_line_gaps(queue, gaps):
+    # puts each car of `queue` (the order at the line) `gaps` behind the one ahead
+    line = queue[0].total_time
+    for car, gap in zip(queue[1:], gaps):
         line += gap
         car.total_time = line
         car.lap_end_times[-1] = line
+
+
+def close_up_field(race, params, lapped):
+    # End of a full SC lap before the in-lap: the queue forms behind the SC,
+    # each lead-lap gap to the car ahead closes as measured
+    # (safety_car.queue_gaps). A car lapped at the call (`lapped`: the slow
+    # SC laps would hide it from laps_down) keeps its interval to the car
+    # ahead, so it follows the queue; it unlaps at the restart (bunch_field).
+    queue = [car for car in race.cars if car.status == RUNNING]
+    if len(queue) < 2:
+        return
+    intervals = np.diff([car.total_time for car in queue])
+    lead_lap = np.array([car.driver not in lapped for car in queue[1:]])
+    set_line_gaps(queue, np.where(lead_lap, queue_gaps(intervals, params), intervals))
+
+
+def bunch_field(race, params, rng):
+    # End of the SC in-lap: the field is fully bunched at any SC length, so
+    # the gaps at the line become measured restart gaps in the order at the
+    # line; it is the end state of close_up_field's queue. A lapped car is
+    # behind every lead-lap car on the same line, so it lines up at the back
+    # of the lead lap: it unlaps.
+    queue = [car for car in race.cars if car.status == RUNNING]
+    if queue:
+        set_line_gaps(queue, sample_restart_gaps(len(queue), rng, params))
 
 
 def stop_loss_factor(params, periods, lap):
@@ -593,6 +615,9 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
         race.neutral_lap_count = lap_number - period.start_lap + 1 if neutral else 0
         if role == "restart" and period.kind == "sc":
             race.racing_start_lap = lap_number
+        if role == "first":
+            # laps down from the last green lap's timing
+            lapped_at_call = {car.driver for car in race.cars if car.laps_down > 0}
         history[lap_number] = start_of_lap_order(race)
         running = [car for car in race.cars if car.status == RUNNING]
         clean_air = {
@@ -639,8 +664,14 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
             elif lap_number == total:
                 car.status = FINISHED
         update_timing(race)
-        if neutral and period.kind == "sc" and lap_number == period.end_lap < total:
-            bunch_field(race, sc_params, sc_rng)
+        # SC bunching at the line, before this lap's stops: the call lap keeps
+        # its gaps, each full lap closes the queue up, and the in-lap ends at
+        # the restart gaps. A race that ends under SC keeps the queue it has.
+        if neutral and period.kind == "sc" and role != "first" and lap_number < total:
+            if lap_number == period.end_lap:
+                bunch_field(race, sc_params, sc_rng)
+            else:
+                close_up_field(race, sc_params, lapped_at_call)
             update_timing(race)
         # log out-laps before this lap's stops, so a car pitting again at the
         # end of its out-lap keeps both stops

@@ -9,6 +9,7 @@ from src.safety_car import (
     drs_delay_laps,
     empirical_pmf,
     fit_bin_rates,
+    fit_gap_step,
     lap_hazards,
     lap_role,
     lap_time_factor,
@@ -16,6 +17,7 @@ from src.safety_car import (
     load_safety_car_model,
     neutralisation_events,
     pit_loss_factor,
+    queue_gaps,
     risk_laps,
     sample_neutralisations,
     sample_restart_gaps,
@@ -120,6 +122,37 @@ def test_restart_gaps_and_drs_delay(model):
     assert drs_delay_laps(model, 2023) == 2
     assert drs_delay_laps(model, 2024) == 1
     assert drs_delay_laps(model) == 1
+
+
+def test_gap_step_fit_recovers_a_known_line():
+    rng = np.random.default_rng(0)
+    before = rng.uniform(0.3, 30.0, 400)
+    pairs = pd.DataFrame({"gap_before_s": np.append(before, 80.0),
+                          "gap_after_s": np.append(1.5 + 0.2 * before + rng.normal(0, 0.1, 400), 0.0)})
+
+    fit = fit_gap_step(pairs)
+
+    # the 80 s straggler is left out
+    assert fit["n"] == 400
+    assert fit["intercept"] == pytest.approx(1.5, abs=0.05)
+    assert fit["slope"] == pytest.approx(0.2, abs=0.01)
+
+
+def test_queue_closes_up_toward_the_measured_queue_gap(model):
+    step = model["sc_gap_step"]
+    queue_gap = step["intercept"] / (1 - step["slope"])
+    gaps = np.array([0.3, 2.0, 10.0, 40.0])
+
+    after = queue_gaps(gaps, model)
+
+    # each full SC lap removes most of the distance to the queue gap and
+    # keeps the order (slope in (0, 1), positive intercept)
+    assert 0 < step["slope"] < 0.5 and 1.0 < queue_gap < 2.5
+    assert np.all(np.abs(after - queue_gap) < np.abs(gaps - queue_gap))
+    assert np.all(np.diff(after) > 0)
+    assert queue_gaps(queue_gap, model) == pytest.approx(queue_gap)
+    # the queue is wider than the restart line-up the in-lap ends at
+    assert queue_gap > max(s["median"] for s in model["restart_gaps_s"]["summary"].values())
 
 
 def test_lap_role_follows_the_lap_convention():

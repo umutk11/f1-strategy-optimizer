@@ -38,6 +38,7 @@ from src.safety_car import (
     lap_time_factor,
     load_safety_car_model,
     pit_loss_factor,
+    queue_gaps,
 )
 from src.strategy import Stint, validate_strategy
 
@@ -548,21 +549,47 @@ def test_no_position_changes_on_neutralised_laps():
     assert lap_rows(result, 6).loc["FAS", "position"] == 1
 
 
-def test_restart_gaps_are_the_sampled_ones_and_a_race_can_end_under_sc():
+def test_the_field_closes_up_lap_by_lap_and_restarts_on_the_sampled_gaps():
+    # SC on laps 3-6: the call lap keeps the gaps, laps 4-5 close the queue
+    # up (queue_gaps), the in-lap ends at the restart gaps
     pace = {"AAA": 80.0, "BBB": 83.0, "CCC": 86.0}
     result = sc_race(pace, 10, [Neutralisation("sc", 3, 4)])
     pools = SC_MODEL["restart_gaps_s"]["groups"]
-    restart = lap_rows(result, 6)
+    middle = lap_time_factor(SC_MODEL, "sc", "middle")
+    interval = {lap: lap_rows(result, lap).loc["BBB", "interval_to_ahead"] for lap in (2, 3, 4, 5)}
 
+    assert interval[3] == pytest.approx(interval[2] + 3.0 * lap_time_factor(SC_MODEL, "sc", "first"), abs=2e-3)
+    for lap in (4, 5):
+        assert interval[lap] == pytest.approx(queue_gaps(interval[lap - 1] + 3.0 * middle, SC_MODEL), abs=2e-3)
+    assert interval[3] > interval[4] > interval[5] > RESTART_GAP_MAX_S
+    restart = lap_rows(result, 6)
     assert restart.loc["BBB", "interval_to_ahead"] in pools["P2"]
     assert restart.loc["CCC", "interval_to_ahead"] in pools["P3-P5"]
-    assert lap_rows(result, 5)["interval_to_ahead"].max() > 5.0
 
-    # cut at the flag: the race ends under SC, with no restart and no reset
+    # cut at the flag: the race ends under SC with the queue it has, no reset
+    green = lap_rows(sc_race(pace, 10, []), 10)
     ended = sc_race(pace, 10, [Neutralisation("sc", 8, 3)])
     last = lap_rows(ended, 10)
     assert (last["track_status"] == "SC").all() and (last["status"] == FINISHED).all()
-    assert last.loc["CCC", "gap_to_leader"] > 40.0
+    assert RESTART_GAP_MAX_S < last.loc["CCC", "interval_to_ahead"]
+    assert last.loc["CCC", "gap_to_leader"] < 0.5 * green.loc["CCC", "gap_to_leader"]
+
+
+def test_car_stopping_under_sc_rejoins_behind_the_queue_and_closes_up():
+    # AAA leads by 1.5 s per car and stops at the end of the call lap (lap 4)
+    pace = {"AAA": 80.0, "BBB": 80.5, "CCC": 81.0, "DDD": 81.5}
+    strategies = {"AAA": [Stint("MEDIUM", 4), Stint("HARD", 6)],
+                  **{d: [Stint("MEDIUM", 10)] for d in ("BBB", "CCC", "DDD")}}
+    result = sc_race(pace, 10, [Neutralisation("sc", 4, 4)], strategies)
+    stop = result.pit_log.set_index("driver").loc["AAA"]
+    out_lap = lap_rows(result, 5)
+
+    # the cheap SC stop still costs more than the queue gaps: AAA rejoins last
+    assert stop["pit_loss"] == pytest.approx(pit_loss_factor(SC_MODEL, "sc") * 25.0, rel=0.2)
+    assert stop["position_after"] == 4 and out_lap.loc["AAA", "position"] == 4
+    # then the queue takes most of its deficit away before the restart
+    assert out_lap.loc["AAA", "interval_to_ahead"] < 0.5 * (stop["pit_loss"] - 4.5)
+    assert lap_rows(result, 7).loc["AAA", "interval_to_ahead"] < RESTART_GAP_MAX_S
 
 
 def test_lapped_car_unlaps_at_the_sc_restart():
@@ -572,6 +599,9 @@ def test_lapped_car_unlaps_at_the_sc_restart():
     sc = sc_race(pace, 14, [Neutralisation("sc", 9, 3)])
 
     assert lap_rows(sc, 8).loc["CCC", "laps_down"] == 1
+    # behind the queue it keeps its interval until the restart
+    assert lap_rows(sc, 10).loc["CCC", "interval_to_ahead"] == pytest.approx(
+        lap_rows(sc, 9).loc["CCC", "interval_to_ahead"] + 9.0 * lap_time_factor(SC_MODEL, "sc", "middle"), abs=2e-3)
     restart = lap_rows(sc, 11)
     assert restart.loc["CCC", "laps_down"] == 0 and restart.loc["CCC", "position"] == 3
     assert restart.loc["CCC", "interval_to_ahead"] < RESTART_GAP_MAX_S
