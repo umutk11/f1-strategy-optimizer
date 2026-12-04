@@ -17,16 +17,27 @@ from src.pace_variability import PaceDeviation, sample_pace_deviation
 from src.pit_data import DRY_COMPOUNDS
 from src.pit_decision import load_model, with_max_stint_limits
 from src.race_simulator import (
+    RESTART_PASS_MULTIPLIER,
     RaceSetup,
     StartModel,
     battle_probability,
     build_setup,
     pace_drop,
     centred_deviation,
+    race_periods,
     raw_lap_time,
     resolve_traffic,
     restrict_compound_choice,
     simulate_race,
+)
+from src.safety_car import (
+    RESTART_GAP_MAX_S,
+    Neutralisation,
+    circuit_sc_params,
+    drs_delay_laps,
+    lap_time_factor,
+    load_safety_car_model,
+    pit_loss_factor,
 )
 from src.strategy import Stint, validate_strategy
 
@@ -458,3 +469,178 @@ def test_rejoining_into_a_train_costs_race_time(seed):
     assert cost > 0
     assert cost == pytest.approx(train.snapshots.query("driver == 'AAA'")["traffic_penalty"].sum(), abs=0.01)
     assert clean.snapshots.query("driver == 'AAA'")["traffic_penalty"].sum() == 0.0
+
+
+# ---------------------------------------------------------------- Safety Car / VSC (Phase 7b)
+
+SC_MODEL = circuit_sc_params(load_safety_car_model(), "Monza")
+
+
+def sc_race(base_pace, total_laps, periods, strategies=None, seed=0, overtake_factor=1.0, season=None,
+            grid_slot_s=0.0):
+    # every car on one set for the whole race unless told otherwise
+    setup = synthetic_setup(base_pace=base_pace, total_laps=total_laps, overtake_factor=overtake_factor,
+                            grid_slot_s=grid_slot_s)
+    if season is not None:
+        setup.circuit["season"] = season
+    strategies = strategies or {d: [Stint("MEDIUM", total_laps)] for d in base_pace}
+    return simulate_race(setup, np.random.default_rng(seed), forced_strategies=strategies,
+                         neutralisations=periods)
+
+
+def lap_rows(result, lap):
+    return result.snapshots[result.snapshots["lap"] == lap].set_index("driver")
+
+
+def test_checkpoint_same_strategy_gives_a_different_result_with_a_safety_car(monza_setup):
+    # Checkpoint (Phase 7): the same forced strategy and seed, green vs an SC on laps 30-33
+    strategy = {"LEC": [Stint("MEDIUM", 15), Stint("HARD", 38)]}
+    green = simulate_race(monza_setup, np.random.default_rng(3), forced_strategies=strategy, neutralisations=[])
+    sc = simulate_race(monza_setup, np.random.default_rng(3), forced_strategies=strategy,
+                       neutralisations=[Neutralisation("sc", 30, 4)])
+
+    assert set(green.snapshots["track_status"]) == {"GREEN"}
+    assert (sc.snapshots.query("30 <= lap <= 33")["track_status"] == "SC").all()
+    assert car(sc, "LEC").total_time - car(green, "LEC").total_time > 60.0
+    # the field is bunched, so the classification is closer
+    assert (lap_rows(sc, 53)["gap_to_leader"].max() < lap_rows(green, 53)["gap_to_leader"].max())
+    assert green.strategies["LEC"] == sc.strategies["LEC"] == strategy["LEC"]
+
+
+def test_green_race_is_unchanged_by_the_safety_car_model():
+    # a sampled race without periods makes exactly the draws of a forced green race
+    setup = synthetic_setup()
+    setup.safety_car = SC_MODEL
+    seeds = [s for s in range(40) if not race_periods(setup, TOTAL_LAPS, None,
+                                                      np.random.default_rng(s).spawn(1)[0])[0]]
+    sampled = run(setup, seed=seeds[0])
+    forced_green = run(setup, seed=seeds[0], neutralisations=[])
+    no_model = run(synthetic_setup(), seed=seeds[0])
+
+    pd.testing.assert_frame_equal(sampled.snapshots, forced_green.snapshots)
+    pd.testing.assert_frame_equal(sampled.snapshots, no_model.snapshots)
+
+
+def test_sampled_periods_are_reproducible_with_the_seed():
+    setup = synthetic_setup(total_laps=60)
+    setup.safety_car = SC_MODEL
+    draws = [race_periods(setup, 60, None, np.random.default_rng(s).spawn(1)[0])[0] for s in range(200)]
+    again = [race_periods(setup, 60, None, np.random.default_rng(s).spawn(1)[0])[0] for s in range(200)]
+
+    assert draws == again
+    assert 0.3 < np.mean([any(p.kind == "sc" for p in d) for d in draws]) < 0.7
+
+
+def test_no_position_changes_on_neutralised_laps():
+    # FAS is 2 s/lap faster, 1 s behind after lap 1 and passes for sure when
+    # racing; under the SC (laps 2-5) it cannot
+    result = sc_race(PAIR_PACE, 10, [Neutralisation("sc", 2, 4)], overtake_factor=SURE_PASS, grid_slot_s=3.0)
+    log = result.overtake_log
+
+    assert log.query("lap <= 5").empty
+    for lap in range(1, 6):
+        rows = lap_rows(result, lap)
+        assert rows.loc["SLO", "position"] == 1
+        assert rows.loc["FAS", "interval_to_ahead"] >= FOLLOW_GAP_QUANTILES_S[0] - 1e-6
+        assert (rows["traffic_penalty"] == 0).all()
+    # racing resumes at the restart
+    assert log.query("lap == 6")["success"].all()
+    assert lap_rows(result, 6).loc["FAS", "position"] == 1
+
+
+def test_restart_gaps_are_the_sampled_ones_and_a_race_can_end_under_sc():
+    pace = {"AAA": 80.0, "BBB": 83.0, "CCC": 86.0}
+    result = sc_race(pace, 10, [Neutralisation("sc", 3, 4)])
+    pools = SC_MODEL["restart_gaps_s"]["groups"]
+    restart = lap_rows(result, 6)
+
+    assert restart.loc["BBB", "interval_to_ahead"] in pools["P2"]
+    assert restart.loc["CCC", "interval_to_ahead"] in pools["P3-P5"]
+    assert lap_rows(result, 5)["interval_to_ahead"].max() > 5.0
+
+    # cut at the flag: the race ends under SC, with no restart and no reset
+    ended = sc_race(pace, 10, [Neutralisation("sc", 8, 3)])
+    last = lap_rows(ended, 10)
+    assert (last["track_status"] == "SC").all() and (last["status"] == FINISHED).all()
+    assert last.loc["CCC", "gap_to_leader"] > 40.0
+
+
+def test_lapped_car_unlaps_at_the_sc_restart():
+    # CCC loses 10 s/lap and is a lap down from lap 8
+    pace = {"AAA": 80.0, "BBB": 81.0, "CCC": 90.0}
+    green = sc_race(pace, 14, [])
+    sc = sc_race(pace, 14, [Neutralisation("sc", 9, 3)])
+
+    assert lap_rows(sc, 8).loc["CCC", "laps_down"] == 1
+    restart = lap_rows(sc, 11)
+    assert restart.loc["CCC", "laps_down"] == 0 and restart.loc["CCC", "position"] == 3
+    assert restart.loc["CCC", "interval_to_ahead"] < RESTART_GAP_MAX_S
+    assert car(green, "CCC").lap == 13 and car(sc, "CCC").lap == 14
+
+
+def test_vsc_keeps_the_gaps():
+    # gaps > 4 s, so no traffic: across the VSC each gap only grows by the
+    # VSC factor times the pace difference
+    pace = {"AAA": 80.0, "BBB": 85.0, "CCC": 92.0}
+    result = sc_race(pace, 8, [Neutralisation("vsc", 3, 2)])
+    factors = [lap_time_factor(SC_MODEL, "vsc", "first"), lap_time_factor(SC_MODEL, "vsc", "last")]
+
+    assert lap_rows(result, 2).loc["BBB", "gap_to_leader"] == pytest.approx(10.0)
+    assert lap_rows(result, 4).loc["BBB", "gap_to_leader"] == pytest.approx(10.0 + 5.0 * sum(factors), abs=1e-3)
+    assert list(lap_rows(result, 3)["track_status"]) == ["VSC"] * 3
+    assert lap_rows(result, 4)["neutral_lap_count"].eq(2).all()
+    assert lap_rows(result, 5)["track_status"].eq("GREEN").all()
+
+
+def test_pit_loss_is_reduced_under_sc_and_vsc():
+    pace = {"AAA": 80.0, "BBB": 83.0, "CCC": 90.0}
+    strategies = {"AAA": [Stint("MEDIUM", 5), Stint("HARD", 5)], "BBB": [Stint("MEDIUM", 10)],
+                  "CCC": [Stint("MEDIUM", 10)]}
+
+    def loss(periods):
+        result = sc_race(pace, 10, periods, strategies, seed=4)
+        return result.pit_log.loc[result.pit_log["driver"] == "AAA", "pit_loss"].item()
+
+    green = loss([])
+    assert loss([Neutralisation("sc", 4, 4)]) == pytest.approx(pit_loss_factor(SC_MODEL, "sc") * green)
+    # an SC's last lap counts as under SC
+    assert loss([Neutralisation("sc", 3, 3)]) == pytest.approx(pit_loss_factor(SC_MODEL, "sc") * green)
+    assert loss([Neutralisation("vsc", 5, 2)]) == pytest.approx(pit_loss_factor(SC_MODEL, "vsc") * green)
+    # the stop is across the edge of the period: a green stop
+    assert loss([Neutralisation("vsc", 4, 2)]) == pytest.approx(green)
+    assert loss([Neutralisation("sc", 6, 3)]) == pytest.approx(green)
+
+
+@pytest.mark.parametrize("season", [2023, 2024])
+def test_drs_is_off_until_the_restart_delay_has_passed(season):
+    # FAS is held up behind SLO all race; SC on laps 3-6, restart lap 7
+    result = sc_race(PAIR_PACE, 12, [Neutralisation("sc", 3, 4)], overtake_factor=NO_PASS, season=season,
+                     grid_slot_s=3.0)
+    log = result.overtake_log.set_index("lap")
+    delay = drs_delay_laps(SC_MODEL, season)
+    in_range = log["gap"] < 1.0
+
+    assert in_range.loc[7:7 + delay].all()
+    assert not log.loc[7:7 + delay - 1, "drs"].any()
+    assert log.loc[7 + delay:, "drs"].equals(in_range.loc[7 + delay:])
+    # after a VSC, DRS is back on the next lap
+    vsc = sc_race(PAIR_PACE, 12, [Neutralisation("vsc", 3, 2)], overtake_factor=NO_PASS, season=season,
+                  grid_slot_s=3.0)
+    vsc_log = vsc.overtake_log.set_index("lap").loc[5:]
+    assert vsc_log["gap"].lt(1.0).iloc[0] and vsc_log["drs"].equals(vsc_log["gap"] < 1.0)
+
+
+def test_restart_lap_passes_get_the_measured_multiplier():
+    setup = synthetic_setup(base_pace=PAIR_PACE, overtake_factor=0.2)
+
+    def pass_chance(racing_start_lap):
+        # outside DRS range, so the restart's DRS lockout does not matter
+        race = lap_start(setup, [1.5], lap=12)
+        race.racing_start_lap = racing_start_lap
+        resolve(setup, race)
+        return race.overtake_log[0]["probability"]
+
+    green = pass_chance(1)
+    assert pass_chance(12) == pytest.approx(green * RESTART_PASS_MULTIPLIER[0], rel=1e-2)
+    assert pass_chance(11) == pytest.approx(green * RESTART_PASS_MULTIPLIER[1], rel=1e-2)
+    assert pass_chance(10) == pytest.approx(green)

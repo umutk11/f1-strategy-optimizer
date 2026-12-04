@@ -30,6 +30,9 @@ SNAPSHOT_COLUMNS = [
     "pit_in",
     "pit_out",
     "traffic_penalty",
+    # appended in Phase 7b: "GREEN" / "SC" / "VSC" on the lap, and the lap of the period (0 on green laps)
+    "track_status",
+    "neutral_lap_count",
 ]
 
 
@@ -73,8 +76,13 @@ class RaceState:
     total_laps: int
     cars: list
     current_lap: int = 0
+    # status of the current lap: "GREEN", "SC" or "VSC" (a period's call lap to its last lap)
     track_status: str = "GREEN"
     safety_car: bool = False
+    # lap of the current SC/VSC period (1 = call lap), 0 on green laps
+    neutral_lap_count: int = 0
+    # first lap of the current racing run: lap 1 or the last SC restart lap
+    racing_start_lap: int = 1
     # one entry per completed pit stop, see record_rejoins
     pit_log: list = field(default_factory=list)
     # one entry per battle (attacker within MAX_ATTACK_GAP_S), see race_simulator.resolve_traffic
@@ -248,6 +256,8 @@ def timing_snapshot(race, scenario_id):
             "pit_in": car.pit_in,
             "pit_out": car.pit_out,
             "traffic_penalty": round(car.traffic_penalty, 3),
+            "track_status": race.track_status,
+            "neutral_lap_count": race.neutral_lap_count,
         }
         for car in race.cars
     ]
@@ -275,6 +285,7 @@ def replay_race(laps, results, circuit_name, total_laps, scenario_id="replay"):
             laps.loc[laps["LapNumber"] == lap_number, "IsSafetyCarLap"].any()
         )
         race.track_status = "SC" if race.safety_car else "GREEN"
+        race.neutral_lap_count = race.neutral_lap_count + 1 if race.safety_car else 0
 
         for car in race.cars:
             if (car.driver, lap_number) not in laps_by_key.index:

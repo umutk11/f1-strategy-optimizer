@@ -254,15 +254,16 @@ FAZ 7 — SAFETY CAR SENARYOLARI
 [x] SC çıkarsa başlangıç turunu örnekle.
 [x] SC süresini tur cinsinden örnekle.
 [x] SC/VSC parametrelerini veriyle kalibre et: hazard, süre, tur süresi, pit-loss, restart gap, DRS (Faz 7a).
-[] SC altında tüm araçların tur sürelerini yavaşlat.
-[] SC altında araçlar arasındaki farkları küçült.
-[] SC altında pit-loss değerini azalt.
-[] Her araç için SC altında pit kararı kuralı ekle.
-[] SC bittiğinde normal pace modeline geri dön.
-[] Timing table'da SC durumunu göster.
+[x] SC altında tüm araçların tur sürelerini yavaşlat.
+[x] SC altında araçlar arasındaki farkları küçült.
+[x] SC altında pit-loss değerini azalt.
+[x] Her araç için SC altında pit kararı kuralı ekle.
+[x] SC bittiğinde normal pace modeline geri dön.
+[x] SC/VSC periyotlarını yarış simülatörüne entegre et; restart gap, DRS, lapped car, restart geçiş çarpanı (Faz 7b).
+[x] Timing table'da SC durumunu göster.
 
 Kontrol noktası:
-[] Aynı strateji, SC olan ve olmayan iki senaryoda farklı sonuç üretiyor.
+[x] Aynı strateji, SC olan ve olmayan iki senaryoda farklı sonuç üretiyor.
 
 
 FAZ 8 — STRATEJİ ÜRETİMİ VE OPTİMİZASYON

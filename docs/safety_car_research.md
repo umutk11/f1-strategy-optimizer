@@ -207,6 +207,8 @@ This is the rule change for 2024 (one lap instead of two), the same as `overtake
 
 ## 9. Notes for the integration (Phase 7b)
 
+Implemented in Phase 7b; the choices made (pit loss at a period's edge, gap reset, restart pass multiplier) and the validation are in the README, Race Simulator, "Safety Car and VSC in the race".
+
 - **Leader laps.** A period is defined on the leader's laps. A car behind may still be finishing lap N−1 when the call comes on leader lap N. Applying the factors by lap number to every car is the simple approximation the factors were measured with: each car's own lap N.
 - **Calls at the end of the race.** Periods can be called on the last laps (2 VSCs were called on the final lap). A race can finish under SC: the period is cut, and there is no restart.
 - **Gaps under SC.** Use the factors for lap times on the call lap and while the field bunches. Reset the gaps with `sample_restart_gaps` at the restart lap in the race order at that time, with lapped cars moved to the back of the lead lap.

@@ -358,7 +358,7 @@ Run: `python -m src.pit_decision` (fits, saves the JSON, prints CV, the race tyr
 
 ## Race Simulator
 
-`src/race_simulator.py` runs a full race lap by lap from the models above. `build_setup("monza")` fits the pace and start models on Monza 2024. It loads the pace deviation process with Monza's scale and the per-driver scales, the pit decision model with Monza's stint limits, the overtaking model and the driver profiles. `simulate_race(setup, rng, forced_strategies=None, retirements=None)` returns the final `RaceState`, the per-lap timing snapshots, the pit log, the overtake log, each classified car's strategy and any strategy-rule violations.
+`src/race_simulator.py` runs a full race lap by lap from the models above. `build_setup("monza")` fits the pace and start models on Monza 2024. It loads the pace deviation process with Monza's scale and the per-driver scales, the pit decision model with Monza's stint limits, the overtaking model and the driver profiles. It also loads the circuit's SC/VSC model (`setup.safety_car`). `simulate_race(setup, rng, forced_strategies=None, retirements=None, neutralisations=None)` returns the final `RaceState`, the per-lap timing snapshots, the pit log, the overtake log, each classified car's strategy, any strategy-rule violations and the race's SC/VSC periods. `neutralisations=None` samples the periods, `[]` forces a green race and a list of `Neutralisation(kind, start_lap, laps)` forces those periods (see Safety Car and VSC in the race below).
 
 **Inputs.** The grid comes from the official `GridPosition`, and pit-lane starters go to the back. Starting compounds and tyre age come from the real lap 1 (age = `TyreLife` − 1, so ALO, STR, BOT and ZHO start on used sets). `forced_strategies={driver: [Stint, ...]}` makes a car run fixed pit laps and compounds while the rest use the decision model. Phase 8 will use this to score a chosen strategy. `retirements={driver: lap}` retires a car at the end of that lap. TSU has no clean laps (he was out on lap 7), so he has no pace and is left out: 19 cars are simulated.
 
@@ -389,7 +389,7 @@ The grid term spreads P1 to P19 by 6.8 s, and pace differences add the rest. The
 - position, the cars ahead and behind, and `gap_behind` are taken at the start of the lap, in same-lap classification order;
 - `ahead/behind_pitted_lag1/lag2` and `teammate_pitted_last_lap` come from the stops made at the end of earlier laps;
 - `stops_so_far`, `dry_compounds_used` (including the current set) and `pit_loss_s` (25.0 s from the config) are read from the state and the config;
-- `track_status = "green"` and `neutral_lap_count = 0`. This is the hook for Phase 7.
+- `track_status` (`"green"`, `"sc"`, `"vsc"`) and `neutral_lap_count` (1 on the call lap) come from the race's periods (Phase 7b), so the decision model's SC/VSC terms fire.
 - **`pace_drop_s` is computed, not sampled.** It is the rolling 3-lap mean of the car's own simulated, fuel-corrected clean laps in this stint, minus its best value so far. It uses only earlier laps, which is the `pit_data.add_pace_drop` definition. The simulator has lap times, unlike the decision model's simulation check, so there is no need to draw this from its observed spread.
 - **Lapped cars:** `laps_remaining` counts to the car's own flag lap (one lap early when lapped), as in the dataset. This keeps the "two compounds before the flag" constraint in step with the finish rule.
 - **Max stint on the expected last lap (Phase 5b fix).** A lapped car's flag lap comes from its gap now, but the race ends when the leader takes the flag. In Phase 6c two cars were one lap down on lap 52 with their Hards at the 41-lap limit, so the stop was blocked there; a leader's stop on lap 52 then un-lapped them, they ran lap 53 and their Hard stint reached 42 laps (M11 → H42, invalid). Now the stop at the limit is blocked only on the race's last lap (`race_laps_remaining`). Either the car runs lap 53 on a new set, or it takes the flag in the pit lane on its in-lap, and then the stop is not made (`pit_stops`, compound and tyre age are restored). Both strategies are valid. Simpler rules were rejected: blocking voluntary stops on lap 52 does not help (random lap times can also un-lap a car), and a flag lap from the leader's projected finish is still a forecast. `test_lapped_car_at_max_stint_on_its_expected_last_lap_stays_valid` reproduces the M11 → H42 case (10 seeds; with the old rule all 10 are invalid).
@@ -403,7 +403,7 @@ A car that pits gets a compound from `choose_compound`, a loss from `sample_pit_
 
 - **Who fights whom.** Cars on the same lap are taken front to back in road order at the start of the lap. Each car fights the car directly ahead of it (the defender). The gap is the start-of-lap interval.
 - **Pace advantage** = defender's expected clean-air lap − attacker's: `predict_lap_time` without the deviation. The deviation has no race mean, so this is the per-race clean-air fit behind the battle data's `pace_advantage_s` (until Phase 6b, each driver's mean noise over the race was added here as its form).
-- **Pass chance** (gap ≤ 2.5 s): `overtake_probability` with the gap, pace advantage, tyre-age difference, `drs_available(gap, lap, season)`, the circuit's `overtake_factor` and `battle_ratings`. DRS enters here: it is locked on lap 1 (the racing-lap index is the lap number until Phase 7 adds restarts), and within 1 s it is in the measured gap curve (×3.0 odds against a locked DRS). If the defender is itself within DRS range of the car ahead of it (a **DRS train**, Phase 6b), the odds are ×0.26.
+- **Pass chance** (gap ≤ 2.5 s): `overtake_probability` with the gap, pace advantage, tyre-age difference, `drs_available(gap, lap, season)`, the circuit's `overtake_factor` and `battle_ratings`. DRS enters here: it is locked on lap 1 and after an SC restart (the racing-lap index counts from the start or the last SC restart lap, Phase 7b), and within 1 s it is in the measured gap curve (×3.0 odds against a locked DRS). If the defender is itself within DRS range of the car ahead of it (a **DRS train**, Phase 6b), the odds are ×0.26.
 - **Pass or not.** The pass happens when the *rank* of the attacker's lap deviation against the defender's, Φ((dev_att − dev_def) / sd) with sd = lap std × √(scale_att² + scale_def²), is below the pass chance. The rank is uniform, so the pass rate is the model's. But passes fall on the laps where the attacker is relatively quick, as in the data (the passed defender lost 1.1 s on that lap, a held one 0.1 s). With an independent draw, traffic per car was 19.0 s instead of 15.7 s (60-race check, earlier variant), because a pass could happen on a lap where the attacker was relatively slow. Without lap noise (unit tests) it is a plain `rng` draw.
 - **Pass:** the attacker gains at most one place and loses only the direct dirty-air cost (0.24 s × (1 − gap/1.0)). The defender crosses the line behind it.
 - **No pass (following model, Phase 6b; circuit-aware since Phase 6d):** the attacker's lap follows the defender's *final* lap, as measured on held-up laps (`follow_loss` with `circuit_follow_params` for the race's circuit and season, see Overtaking Model):
@@ -516,6 +516,50 @@ A car that pits gets a compound from `choose_compound`, a loss from `sample_pit_
 - **Changes:** the race tyre life (fitted on the 41 races, sd 0.29) and the last-lap rule. Nothing was tuned to Monza 2024.
 - **Effect at Monza** (200 races, table above): the medians barely move (57 / 40 / 3% stops, first stop 15 / 20 / 25), because the factor is drawn and Monza 2024 is a −0.8 sd race. The range is wider, and LEC / SAI two-stop goes from 36 / 32% to 40 / 38%. Top-6 bias +6.2 s (LEC +11.6, PIA +2.9, NOR +0.7, SAI +11.4, HAM +5.6, VER +4.9 s); lead-lap MAE 5.9 → 5.5 s. No strategy is invalid.
 
+**Safety Car and VSC in the race (Phase 7b).** Each race samples its periods with `sample_neutralisations` (Safety Car Model), from a child stream of the race `rng` (`rng.spawn`). Spawning does not advance `rng`, so a race without periods makes exactly the draws it made before: `neutralisations=[]` over the 200 validation seeds gives the Phase 5b numbers to the last digit, and the green subset below is those same races. A setup without `safety_car` (the synthetic test setups) samples nothing. `RaceState.track_status` (`GREEN` / `SC` / `VSC`, from the call lap to the period's last lap), `neutral_lap_count` and `racing_start_lap` hold the status. The snapshots gain `track_status` and `neutral_lap_count` as their last two columns, and the pit log the status of each stop's in-lap.
+
+- **Lap time.** On every lap of a period and on its restart lap, `(lap_time_factor − 1) × the car's green pace` (`predict_lap_time` on the tyre it drives) is added to the clean-air lap. The lap noise and, on lap 1, the start model stay on top. The pace process and the tyre age go on as on green laps: the deviation series is indexed by lap number, and `TyreLife` counts SC laps in the data the pace and pit models were fitted on (an SC lap wears the tyre less, which is not modelled). Pace drop for the pit model uses green laps only, as `pit_data.add_pace_drop` does.
+- **No racing on neutralised laps.** `resolve_traffic` is skipped: no battles, no dirty air, `traffic_penalty` 0. `neutralised_laps` keeps the order: a car that would come within the smallest held-up gap of the car ahead is put a measured held-up gap behind it (the same floor as `resolve_traffic`). Out-lap cars are in the pit lane and are left out.
+- **SC bunching.** At the end of the SC's last lap (unless that is the flag) `bunch_field` resets every gap at the line to `sample_restart_gaps`, in the order at the line. The data show the field fully bunched at the restart of every SC whatever its length; the gradual closing up over the SC laps is not modelled, so a car stopping on the call lap or the next one rejoins a field about as spread as in reality then (top-10 spread 1.6× and 0.6× the spread at the call). A lapped car is behind every lead-lap car on the line, so the reset puts it at the back of the lead lap: it unlaps. Under VSC nothing is reset, and gaps change only by the factor times the pace difference (the data: × 0.97).
+- **Pit loss.** The whole loss of a stop at the end of a neutralised lap is × 0.636 (SC) or × 0.795 (VSC); both the in-lap and the out-lap share scale. That ratio is field-relative and measured on stops whose in- and out-lap have the same status. Stops across a period's edge cost a green stop or more in the same data (green in-lap and SC out-lap 1.13×, n = 10; VSC in-lap and green out-lap 1.16×, n = 6), so they get the green loss. A stop on an SC's last lap counts as under SC, since its out-lap starts behind the SC (no SC stop in the data has a green out-lap). A stop on a VSC's last lap gets the green loss.
+- **DRS.** `racing_lap_index` counts from lap 1 or the last SC restart lap, so DRS is off from the call lap to `restart_lap + drs_delay_laps − 1` (the overtaking model's lockout: 2 laps in 2023, 1 in 2024; on neutral laps there are no battles anyway). A VSC does not restart the count: DRS is back on the lap after it. The DRS-train term uses the same index.
+- **Restart passing.** The overtaking model was not fitted on restart laps. Measured first, without any extra term (80 Monza races with a forced 3–5 lap SC): the bunched restart gaps alone give 1.49× / 1.38× / 1.19× the green-lap pass rate per car on the restart lap and the next two, against 4.87× / 2.27× / 1.27× position swaps in the 41-race data. So `RESTART_PASS_MULTIPLIER` multiplies the pass chance by the ratio of the two, 3.27 on the restart lap and 1.64 on the next (the third lap is within noise). With it: 4.35× / 2.15× / 1.00× (restart lap 0.178 passes per car, data 0.175). Nothing here uses Monza 2024, which had no SC.
+- **Red flags** are in the SC hazard and run as SCs: the free tyre change and the standing restart are not simulated.
+
+**Checkpoint (Phase 7).** `test_checkpoint_same_strategy_gives_a_different_result_with_a_safety_car`: the same seed and the same forced LEC strategy (M15 → H38), green against an SC on laps 30–33. Green: LEC P3, 4501.2 s, winner PIA, P1 → P10 74.1 s, no SC stops. With the SC: LEC P5, 4658.6 s, winner NOR, P1 → P10 32.1 s, 13 of 37 stops under the SC. The other new tests check: no position change and no battles on neutralised laps, the restart gaps come from the measured pools, the race can end under SC (no restart, no reset), a lapped car unlaps at the restart, a VSC keeps the gaps, the pit-loss rule above, DRS off for the right laps (2023 and 2024), the restart multiplier, sampled periods reproducible by seed, and a sampled race without periods identical to a forced green one.
+
+**Validation with SC/VSC** (`python -m src.race_simulator`, 200 seeded races in 32.0 s; the forced-green run of the same seeds is Phase 5b exactly). Subsets: no SC/VSC (69 races), at least one SC (106), VSC only (25). Monza 2024 had no SC or VSC, so only the green subset is compared with the real race:
+
+| | Phase 5b (all green) | **7b: all** | **7b: no SC/VSC** | 7b: SC | 7b: VSC only | Real Monza 2024 |
+|---|---|---|---|---|---|---|
+| Winner | PIA 40%, NOR 34%, LEC 22% | PIA 41%, NOR 28%, LEC 24% | PIA 43%, NOR 26%, LEC 23% | PIA 41%, LEC 25%, NOR 25% | NOR 40%, PIA 36%, LEC 16% | LEC |
+| Winner race time, median (p10–p90) | 4479.2 s (4472.7–4494.6) | 4589.3 s (4476.3–4757.6) | 4480.0 s (4473.2–4495.2) | 4689.7 s (4593.1–4813.2) | 4510.8 s (4499.9–4554.0) | 4480.7 s |
+| Race time bias, official top 6 / lead-lap drivers (MAE) | +6.2 / +2.2 s (5.5) | — | +8.2 / +3.6 s (6.5) | — | — | — |
+| P1 → P10 gap, median (p10–p90) | 69.7 s (56.6–79.2) | 62.1 s (24.4–77.7) | 68.9 s (56.7–79.2) | 51.3 s (14.4–71.4) | 70.3 s (62.1–80.9) | 67.5 s |
+| Spearman / mean abs. position error | 0.87 / 2.1 | 0.85 / 2.3 | 0.87 / 2.1 | 0.82 / 2.5 | 0.88 / 2.0 | 1.00 / 0.2 |
+| On-track passes per race (laps 1–19) | 36.7 (13.2) | 40.7 (14.0) | 37.7 (13.2) | 44.0 (14.6) | 34.9 (13.6) | 32 (5) |
+| 1 / 2 / 3+ stops | 57 / 40 / 3% | 48 / 46 / 5% | 54 / 43 / 3% | 44 / 49 / 7% | 50 / 47 / 3% | 47 / 47 / 5% |
+| Mean stops | 1.46 | 1.57 | 1.49 | 1.64 | 1.53 | 1.58 |
+| First stop lap p25 / median / p75 | 15 / 20 / 25 | 14 / 19 / 24 | 15 / 20 / 25 | 14 / 18 / 24 | 15 / 19 / 25 | 13 / 15 / 19 |
+| Stops under SC / VSC | — | 14.6 / 2.5% | — | 26.5 / 1.4% | 0 / 14.4% | 10.4 / 3.9% (37 races, pit model check) |
+| SC stops at the end of the call lap | — | 51% | — | 51% | — | 74% (98 of 133, 2023–24 dry) |
+| Traffic time per car | 7.6 s | 9.0 s | 7.8 s | 10.1 s | 7.9 s | ≈ 3.6 s |
+| Invalid strategies | 0% | 0% | 0% | 0% | 0% | 0% |
+
+- **The green subset is unchanged.** Its races are the Phase 5b races of the same seeds. It differs from the Phase 5b column only because it is 69 of the 200 races (e.g. NOR wins 26% instead of 34%, top-6 bias +8.2 instead of +6.2 s).
+- **SC races** take 3.5 minutes longer (a 4-lap SC adds about 160 s of SC laps), finish closer (P1 → P10 51 s, p10 14 s after a late SC) and in a less predictable order. They have more stops (cheap SC stops: 2-stop 49%) and an earlier first stop, and 6 more passes per race (the restarts).
+- **Share of stops under SC: 14.6% against 10.4%.** The real figure pools 37 races at all circuits with the real SC timing. At Monza, with a 25 s stop and a 1–2 stop race, an SC on laps 10–30 catches most of the field due a stop (11–16 stops per SC). The 74% / 51% split of SC stops between the call lap and later is a pit-model limitation, not an integration effect: the model's `sc_first_2_laps` term treats the first two SC laps alike. Replaying the real states with the fitted model (`simulate_driver`, 20 draws) gives 42% / 39% / 19% on SC laps 1 / 2 / 3+, against 72% / 9% / 20% real; the sim gives 51% / 40% / 9%.
+
+**Limitations (Phase 7b):**
+
+- The closing up of the field over the SC laps is a single reset at the restart; on the SC laps before it, gaps change only by the lap-time factor (a slower car loses 1.5× its green deficit per SC lap). A race that ends under SC finishes with those gaps.
+- The factors are field medians: the leader's SC laps (1.60× middle, 1.70× in-lap) are slightly slower than the field's, which is part of how the field closes up.
+- Tyres wear on SC laps as on green laps (`tyre_age` + 1 per lap).
+- The pit model pools SC laps 1 and 2 (`sc_first_2_laps`), so too many SC stops come a lap late (above). A split call-lap term is a pit-model refit.
+- No safety car is called for a simulated incident (there are no simulated incidents); the hazard is per leader lap and global (Monza's diagnostic multiplier 0.67 is not applied).
+- Red flags run as SCs. VSC → SC upgrades are SCs from the VSC call.
+- `RESTART_PASS_MULTIPLIER` was measured at Monza (80 forced-SC races) against the pooled data ratio; at another circuit the model's own restart pass rate may differ.
+
 **Limitations (Phase 6):**
 
 - Traffic is still too costly at Monza (7.7 s vs ≈ 3.6 s per car), and the front-runners are about 6 s too slow (median). The causes are the front group's close-following laps (RUS in the front group, the strategy split; see Phase 6d) and the strategy of the real one-stoppers. Monza's measured tow is only partly explained by its top speed (about −0.1 s/lap at 0.5–2.5 s is left).
@@ -523,13 +567,13 @@ A car that pits gets a compound from `choose_compound`, a loss from `sample_pit_
 - The following model depends on the circuit only through its top speed. A per-circuit residual does not improve held-out races (see Overtaking Model).
 - At most one place is gained per car per lap. A chain of passes in one lap can leave a car behind one it has just passed, which is rare.
 - In-laps fight because stops are decided at the end of the lap. Out-lap traffic sits inside the pit loss.
-- There are no Safety Car or VSC periods: the status is always green. The hooks are `track_status` / `neutral_lap_count` and the racing-lap index for DRS (Phase 7).
+- SC/VSC periods are simulated since Phase 7b (see its limitations below).
 - One race at a time: Monte Carlo is a loop over seeds (Phase 9).
 - No penalties, damage or random retirements. A car more than one lap down is treated as finishing one lap down (rare: about 1 race in 200 here).
 - Pit strategy: the race tyre life is drawn, so a single known race (Monza 2024, −0.8 sd) is reproduced only on average; the rival-reaction cascade depends on early stops; the second-stop compound mix is pooled (Medium too often at Monza); 3+ stop races are 3 points too common in the held-out check.
 - The out-lap and cold tyres are inside the pit loss. There is no separate warm-up model.
 
-Outputs: `outputs/simulated_race_snapshots.csv` (with `traffic_penalty`), `outputs/simulated_pit_log.csv` and `outputs/simulated_overtake_log.csv` (seed 0).
+Outputs: `outputs/simulated_race_snapshots.csv` (with `traffic_penalty`, and `track_status` / `neutral_lap_count` appended at the end of the columns in Phase 7b), `outputs/simulated_pit_log.csv` and `outputs/simulated_overtake_log.csv` (seed 0).
 
 ## Overtaking Model
 
@@ -701,7 +745,7 @@ Run: `python -m src.driver_profiles` (CV, fit, diagnostics; writes `config/drive
 
 ## Safety Car Model
 
-`src/safety_car.py` (`python -m src.safety_car`, about 30 s) builds every SC and VSC period from the OpenF1 race-control messages of the **41 dry 2023–2024 races**. The 5 wet races (Monaco 2023, Zandvoort 2023, Montreal 2024, Silverstone 2024, Interlagos 2024) are left out. The model is written to `config/safety_car_model.json`, and the full method and tables are in `docs/safety_car_research.md`. The lap loop uses it from Phase 7b.
+`src/safety_car.py` (`python -m src.safety_car`, about 30 s) builds every SC and VSC period from the OpenF1 race-control messages of the **41 dry 2023–2024 races**. The 5 wet races (Monaco 2023, Zandvoort 2023, Montreal 2024, Silverstone 2024, Interlagos 2024) are left out. The model is written to `config/safety_car_model.json`, and the full method and tables are in `docs/safety_car_research.md`. The lap loop uses it since Phase 7b (Race Simulator, "Safety Car and VSC in the race").
 
 - **Laps are leader laps.** A period called on `start_lap` and ending (SC in-lap / VSC ending) on `end_lap` covers `laps = end_lap − start_lap + 1` laps. The call lap is only partly neutralised, and `end_lap + 1` is the green restart lap.
 - **Call hazard per lap:** SC 0.226 on lap 1 and 0.0079 on later laps; VSC 0.036 and 0.0058. A third of all SCs start on lap 1. Race-phase bins, a post-restart bump, empirical-Bayes circuit multipliers and a street-circuit flag were tested with leave-one-race-out and season-held-out log-likelihood. None beat the single global rate by more than noise (e.g. circuit EB −0.4 ± 1.0, street +1.2 ± 2.7), so one global hazard is used. The circuit multipliers are kept as diagnostics (Monza 0.67, not applied).
@@ -735,7 +779,7 @@ The goal is to build a transparent and explainable decision-support simulator ra
 
 - Dynamic strategy updates during a live race
 - Rain and wet-tyre modelling
-- Virtual Safety Car and red-flag scenarios
+- Red-flag scenarios (free tyre change, standing restart)
 - Circuit-specific overtaking and pit-loss models
 - More advanced tyre-degradation models
 - Historical backtesting across multiple seasons
