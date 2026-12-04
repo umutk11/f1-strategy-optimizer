@@ -21,11 +21,13 @@ from src.pit_decision import (
 
 
 def synthetic_laps(rows=20_000, seed=1):
-    # independent laps whose pit chance rises with tyre age and jumps on an SC lap
+    # independent laps whose pit chance rises with tyre age and jumps on the
+    # SC call lap (later SC laps: no jump)
     rng = np.random.default_rng(seed)
     compound = rng.choice(["SOFT", "MEDIUM", "HARD"], rows)
     tyre_life = rng.integers(1, 40, rows)
-    sc = rng.random(rows) < 0.05
+    sc = rng.random(rows) < 0.08
+    sc_lap = np.where(sc, rng.integers(1, 4, rows), 0)
     total_laps = 50
     laps = pd.DataFrame({
         "race_id": rng.integers(0, 40, rows).astype(str),
@@ -35,7 +37,7 @@ def synthetic_laps(rows=20_000, seed=1):
         "laps_remaining": rng.integers(0, total_laps, rows),
         "total_laps": total_laps,
         "track_status": np.where(sc, "sc", "green"),
-        "neutral_lap_count": np.where(sc, 1, 0),
+        "neutral_lap_count": sc_lap,
         "behind_pitted_lag1": rng.random(rows) < 0.05,
         "ahead_pitted_lag1": rng.random(rows) < 0.05,
         "behind_pitted_lag2": rng.random(rows) < 0.05,
@@ -48,7 +50,7 @@ def synthetic_laps(rows=20_000, seed=1):
         "stops_so_far": rng.integers(0, 3, rows),
         "pace_drop_s": rng.uniform(0, 2, rows),
     })
-    logit = -6 + 0.2 * tyre_life + 3 * sc
+    logit = -6 + 0.2 * tyre_life + 3 * (sc_lap == 1)
     laps["pitted_this_lap"] = rng.random(rows) < 1 / (1 + np.exp(-logit))
     laps["next_compound"] = np.where(laps["pitted_this_lap"], rng.choice(["MEDIUM", "HARD"], rows), None)
     return laps
@@ -90,6 +92,25 @@ def test_new_safety_car_raises_probability(model):
     sc = pit_probability(state(track_status="sc", neutral_lap_count=1), model)
 
     assert sc > 2 * green
+
+
+def test_sc_call_lap_has_its_own_term(model):
+    # the call lap and the later SC laps are fitted apart (Phase 7c)
+    call = pit_probability(state(track_status="sc", neutral_lap_count=1), model)
+    later = [pit_probability(state(track_status="sc", neutral_lap_count=n), model) for n in (2, 3)]
+
+    assert call > 5 * max(later)
+    assert later[0] == pytest.approx(later[1])
+
+
+def test_model_with_the_pooled_phase_7b_terms_still_predicts():
+    terms = [t for t in FEATURES if not t.startswith(("sc_", "vsc_"))] + [
+        "sc_first_2_laps", "sc_first_2_laps_x_life", "sc_later", "vsc_first_2_laps", "vsc_first_2_laps_x_life"]
+    old = fit_pit_model(synthetic_laps(rows=5_000), terms)
+
+    lap_1, lap_2 = (pit_probability(state(track_status="sc", neutral_lap_count=n), old) for n in (1, 2))
+    assert lap_1 == pytest.approx(lap_2)
+    assert lap_1 > pit_probability(state(), old)
 
 
 def test_probability_is_vectorised(model):

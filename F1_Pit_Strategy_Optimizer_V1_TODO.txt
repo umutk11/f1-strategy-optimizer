@@ -260,6 +260,7 @@ FAZ 7 — SAFETY CAR SENARYOLARI
 [x] Her araç için SC altında pit kararı kuralı ekle.
 [x] SC bittiğinde normal pace modeline geri dön.
 [x] SC/VSC periyotlarını yarış simülatörüne entegre et; restart gap, DRS, lapped car, restart geçiş çarpanı (Faz 7b).
+[x] Pit karar modelinde SC çağrı turuna ayrı terim (sc_lap_1, sc_lap_2+); çağrı turundaki SC pit payı %51 -> %72, gerçek %74 (Faz 7c).
 [x] Timing table'da SC durumunu göster.
 
 Kontrol noktası:

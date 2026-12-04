@@ -292,7 +292,7 @@ Triggers, ranked by evidence. All rates are per lap in dry races.
 
 - 2022 is missing because OpenF1 has no 2022 data, and FastF1 live timing needs an F1TV login.
 - Retirement pit entries are not in OpenF1. They therefore never become stops, but the last lap of a retiring car may still look like a normal racing lap.
-- Track status is rebuilt from race-control messages, and a status counts if it was active at any point during the lap. A late SC call can therefore mark the lap as `sc_new` even when the car had already passed pit entry. This is why the first two SC laps are analysed together.
+- Track status is rebuilt from race-control messages, and a status counts if it was active at any point during the lap. A late SC call can therefore mark the lap as `sc_new` even when the car had already passed pit entry. This is why the first two SC laps are analysed together here. The pit decision model fits the call lap and the later SC laps apart since Phase 7c (README, Pit Decision Model): per lap, the call lap has 7× the stop rate of the second SC lap.
 - In about 300 stints, OpenF1 starts the new stint on the in-lap. Most are in Melbourne, Monaco and Montreal in both seasons, Suzuka 2024 and Interlagos 2023. `expand_stints` moves the start to the pit-out lap, so the in-lap keeps the old tyre. Monza 2024 matches FastF1 on every lap.
 - `rain_race` is true for 3 more races (Spa 2023, Interlagos 2023, Catalunya 2024) with light rain but no wet tyres. These races are treated as dry.
 - Gaps are race intervals at the line, not distances on the road. Lapped cars are not counted as "behind".

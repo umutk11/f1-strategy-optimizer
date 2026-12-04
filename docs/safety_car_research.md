@@ -214,7 +214,7 @@ Implemented in Phase 7b; the choices made (pit loss at a period's edge, gap rese
 - **Gaps under SC.** Use the factors for lap times on the call lap and while the field bunches. Reset the gaps with `sample_restart_gaps` at the restart lap in the race order at that time, with lapped cars moved to the back of the lead lap.
 - **Gaps under VSC.** Apply the VSC factor to every car (gaps × ~0.97).
 - **DRS** is off from the call lap to `restart_lap + drs_delay_laps − 1`, and back on the lap after a VSC.
-- **Pit stops.** Use `pit_loss_factor` for stops whose in-lap is neutralised. The pit-decision model already has SC/VSC hazard terms (`sc_first_2_laps` etc., counted with `neutral_lap_count`), so set `track_status` / `neutral_lap_count` from the sampled periods.
+- **Pit stops.** Use `pit_loss_factor` for stops whose in-lap is neutralised. The pit-decision model already has SC/VSC hazard terms (`sc_lap_1`, `sc_lap_2+` etc. since Phase 7c, counted with `neutral_lap_count`), so set `track_status` / `neutral_lap_count` from the sampled periods.
 - **Red flags** are sampled as SCs, so their free tyre change is not modelled.
 - **VSC upgrades.** A VSC that is upgraded to an SC is just an SC.
 

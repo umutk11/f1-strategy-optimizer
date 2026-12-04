@@ -54,6 +54,10 @@ def is_status(s, status, first, last=np.inf):
     return (np.asarray(s["track_status"]) == status) & (count >= first) & (count <= last)
 
 
+def capped_life(s):
+    return np.minimum(life_ratio(s), 1.5)
+
+
 def free_stop(s):
     # late green lap, top 10, and the car behind is further back than a stop
     # costs (or there is nobody behind on the same lap)
@@ -74,13 +78,19 @@ TERMS = {
                    lambda s: (np.asarray(s["tyre_life"]) + np.asarray(s["laps_remaining"]))
                    / np.asarray(s["target_laps"]) <= FINISH_RATIO),
     "final_laps": (f"laps_remaining <= {FINAL_LAPS}", lambda s: np.asarray(s["laps_remaining"]) <= FINAL_LAPS),
-    "sc_first_2_laps": ("SC lap 1 or 2", lambda s: is_status(s, "sc", 1, 2)),
-    "sc_first_2_laps_x_life": ("SC lap 1-2 x min(life, 1.5)",
-                               lambda s: is_status(s, "sc", 1, 2) * np.minimum(life_ratio(s), 1.5)),
+    "sc_lap_1": ("SC call lap (neutral_lap_count 1)", lambda s: is_status(s, "sc", 1, 1)),
+    "sc_lap_1_x_life": ("SC lap 1 x min(life, 1.5)", lambda s: is_status(s, "sc", 1, 1) * capped_life(s)),
+    "sc_lap_2": ("SC lap 2", lambda s: is_status(s, "sc", 2, 2)),
     "sc_later": ("SC lap 3+", lambda s: is_status(s, "sc", 3)),
+    "sc_lap_2+": ("SC lap 2+", lambda s: is_status(s, "sc", 2)),
+    "vsc_lap_1": ("VSC call lap", lambda s: is_status(s, "vsc", 1, 1)),
+    "vsc_lap_1_x_life": ("VSC lap 1 x min(life, 1.5)", lambda s: is_status(s, "vsc", 1, 1) * capped_life(s)),
+    "vsc_lap_2+": ("VSC lap 2+", lambda s: is_status(s, "vsc", 2)),
+    # Phase 7b terms (laps 1 and 2 pooled), kept so older model files load
+    "sc_first_2_laps": ("SC lap 1 or 2", lambda s: is_status(s, "sc", 1, 2)),
+    "sc_first_2_laps_x_life": ("SC lap 1-2 x min(life, 1.5)", lambda s: is_status(s, "sc", 1, 2) * capped_life(s)),
     "vsc_first_2_laps": ("VSC lap 1 or 2", lambda s: is_status(s, "vsc", 1, 2)),
-    "vsc_first_2_laps_x_life": ("VSC lap 1-2 x min(life, 1.5)",
-                                lambda s: is_status(s, "vsc", 1, 2) * np.minimum(life_ratio(s), 1.5)),
+    "vsc_first_2_laps_x_life": ("VSC lap 1-2 x min(life, 1.5)", lambda s: is_status(s, "vsc", 1, 2) * capped_life(s)),
     "behind_pitted_lag1": ("car behind pitted last lap", lambda s: np.asarray(s["behind_pitted_lag1"])),
     "ahead_pitted_lag1": ("car ahead pitted last lap", lambda s: np.asarray(s["ahead_pitted_lag1"])),
     "rival_pitted_lag2": ("car ahead or behind pitted 2 laps ago",
@@ -99,7 +109,7 @@ FEATURE_GROUPS = {
     "tyre life": ["life", "life_over_0.5", "life_over_1"],
     "compound": ["soft", "hard"],
     "race end": ["can_finish", "final_laps"],
-    "safety car": ["sc_first_2_laps", "sc_first_2_laps_x_life", "sc_later"],
+    "safety car": ["sc_lap_1", "sc_lap_1_x_life", "sc_lap_2+"],
     "vsc": ["vsc_first_2_laps", "vsc_first_2_laps_x_life"],
     "rival pitted": ["behind_pitted_lag1", "ahead_pitted_lag1", "rival_pitted_lag2"],
     "teammate": ["teammate_pitted_last_lap"],
@@ -108,6 +118,15 @@ FEATURE_GROUPS = {
     "stops so far": ["stops_so_far"],
 }
 FEATURES = [term for terms in FEATURE_GROUPS.values() for term in terms]
+# SC / VSC term sets compared out of sample (Phase 7c); the first is Phase 7b
+NEUTRAL_TERM_CANDIDATES = {
+    "SC laps 1-2 pooled (7b)": ["sc_first_2_laps", "sc_first_2_laps_x_life", "sc_later",
+                                "vsc_first_2_laps", "vsc_first_2_laps_x_life"],
+    "SC lap 1 / 2+ (chosen)": FEATURE_GROUPS["safety car"] + FEATURE_GROUPS["vsc"],
+    "SC lap 1 / 2 / 3+": ["sc_lap_1", "sc_lap_1_x_life", "sc_lap_2", "sc_later",
+                          "vsc_first_2_laps", "vsc_first_2_laps_x_life"],
+    "SC and VSC lap 1 / 2+": FEATURE_GROUPS["safety car"] + ["vsc_lap_1", "vsc_lap_1_x_life", "vsc_lap_2+"],
+}
 
 
 def design_matrix(state, terms=FEATURES):
@@ -438,14 +457,14 @@ def calibration_table(y, p, bins=10):
     return table.rename(columns={"predicted": "predicted_%", "observed": "observed_%"})
 
 
-def race_log_likelihood(laps, model):
-    # sum over races of log P(the race's pit laps), with the race tyre life
+def race_log_likelihoods(laps, model):
+    # per race, log P(the race's pit laps), with the race tyre life
     # integrated out over its N(0, sd) prior
     sd = model.get("race_life", {}).get("sd", 0.0)
     nodes, weights = np.polynomial.hermite_e.hermegauss(RACE_LIFE_NODES) if sd > 0 else ([0.0], [1.0])
     log_weights = np.log(np.asarray(weights) / np.sum(weights))
-    total = 0.0
-    for _, race in laps.groupby("race_id"):
+    totals = {}
+    for race_id, race in laps.groupby("race_id"):
         race = add_target_laps(race, model["target_stint_laps"])
         y = race["pitted_this_lap"].to_numpy()
         per_node = []
@@ -453,16 +472,20 @@ def race_log_likelihood(laps, model):
             p = pit_probability(race.assign(target_laps=race["target_laps"] * np.exp(sd * node)), model)
             p = np.clip(p, 1e-12, 1 - 1e-12)
             per_node.append(np.sum(np.where(y, np.log(p), np.log1p(-p))))
-        total += np.logaddexp.reduce(log_weights + np.array(per_node))
-    return total
+        totals[race_id] = np.logaddexp.reduce(log_weights + np.array(per_node))
+    return pd.Series(totals)
 
 
-def held_out_race_log_loss(laps, fold_of, race_life=True):
+def race_log_likelihood(laps, model):
+    return race_log_likelihoods(laps, model).sum()
+
+
+def held_out_race_log_loss(laps, fold_of, race_life=True, terms=FEATURES):
     # minus the held-out race log-likelihood per lap; without race life it
     # equals the plain CV log-loss
     total = 0.0
     for fold in np.unique(fold_of):
-        model = fit_pit_model(laps[fold_of != fold], race_life=race_life)
+        model = fit_pit_model(laps[fold_of != fold], terms, race_life=race_life)
         total += race_log_likelihood(laps[fold_of == fold], model)
     return -total / len(laps)
 
@@ -476,6 +499,34 @@ def race_life_comparison(laps, fold_of):
             held_out = laps[laps["season"].eq(test)]
             row[f"{train} -> {test}"] = -race_log_likelihood(held_out, model) / len(held_out)
         rows["with race tyre life" if race_life else "without race tyre life"] = row
+    return pd.DataFrame(rows).T
+
+
+def neutral_term_comparison(laps, fold_of, candidates=NEUTRAL_TERM_CANDIDATES):
+    # Each SC / VSC term set in place of the chosen one: per-lap CV log-loss
+    # (held-out race at u = 0), held-out race log-likelihood per lap (5-fold
+    # and each season held out), and the 5-fold race log-likelihood gain over
+    # the first set with the standard error of its race-level paired difference
+    others = [t for t in FEATURES if t not in FEATURE_GROUPS["safety car"] + FEATURE_GROUPS["vsc"]]
+    y = laps["pitted_this_lap"].to_numpy()
+    rows, per_race = {}, {}
+    for name, neutral_terms in candidates.items():
+        terms = others + neutral_terms
+        races = []
+        for fold in np.unique(fold_of):
+            model = fit_pit_model(laps[fold_of != fold], terms)
+            races.append(race_log_likelihoods(laps[fold_of == fold], model))
+        per_race[name] = pd.concat(races)
+        row = {"cv_log_loss": scores(y, cross_validated_predictions(laps, terms)[0])["log_loss"],
+               f"race_{CV_FOLDS}-fold": -per_race[name].sum() / len(laps)}
+        for train, test in [(2023, 2024), (2024, 2023)]:
+            held_out = laps[laps["season"].eq(test)]
+            model = fit_pit_model(laps[laps["season"].eq(train)], terms)
+            row[f"race_{train}->{test}"] = -race_log_likelihood(held_out, model) / len(held_out)
+        gain = per_race[name] - per_race[next(iter(candidates))]
+        row["race_gain"] = gain.sum()
+        row["race_gain_se"] = gain.std(ddof=1) * np.sqrt(len(gain))
+        rows[name] = row
     return pd.DataFrame(rows).T
 
 
@@ -521,7 +572,7 @@ def simulate_driver(driver_laps, model, rng, draws=SIM_DRAWS, life_factor=1.0):
         for draw in np.flatnonzero(pit):
             records.append({"draw": draw, "lap": lap.lap_number, "race_fraction": lap.lap_number / lap.race_laps,
                             "compound": compound[draw], "tyre_life": tyre_life[draw],
-                            "track_status": lap.track_status})
+                            "track_status": lap.track_status, "neutral_lap_count": lap.neutral_lap_count})
             new = choose_compound(compound[draw], lap.laps_remaining, len(used[draw]), model, rng)
             compound[draw] = new
             used[draw].add(new)
@@ -562,7 +613,8 @@ def simulate_races(all_laps, model, races, rng, draws=SIM_DRAWS):
             real_stops.append(pd.DataFrame({**tag, "draw": 0, "lap": real["lap_number"],
                                             "race_fraction": real["lap_number"] / real["race_laps"],
                                             "compound": real["compound"], "tyre_life": real["tyre_life"],
-                                            "track_status": real["track_status"]}))
+                                            "track_status": real["track_status"],
+                                            "neutral_lap_count": real["neutral_lap_count"]}))
     return (pd.concat(sim_counts), pd.concat(sim_stops), pd.DataFrame(real_counts), pd.concat(real_stops))
 
 
@@ -581,6 +633,10 @@ def compare_strategies(sim_counts, sim_stops, real_counts, real_stops):
                     "first_stop_p75": first.quantile(0.75)})
         row["stops_under_sc_%"] = 100 * stops["track_status"].eq("sc").mean()
         row["stops_under_vsc_%"] = 100 * stops["track_status"].eq("vsc").mean()
+        # SC stops by SC lap (1 = the call lap)
+        sc_lap = stops.loc[stops["track_status"].eq("sc"), "neutral_lap_count"].clip(upper=3)
+        for n, name in [(1, "1"), (2, "2"), (3, "3+")]:
+            row[f"sc_stops_on_sc_lap_{name}_%"] = 100 * sc_lap.eq(n).mean()
         for compound in DRY_COMPOUNDS:
             row[f"{compound.lower()}_life_at_stop"] = stops.loc[stops["compound"].eq(compound), "tyre_life"].median()
         rows[label] = row
@@ -657,6 +713,8 @@ def main():
     }).T, 5)
     show("Held-out race log-likelihood, race tyre life integrated out (minus, per lap)",
          race_life_comparison(laps, fold_of), 5)
+    show("SC / VSC term sets (log-loss per lap; race gain = 5-fold race log-likelihood vs the first set)",
+         neutral_term_comparison(laps, fold_of), 5)
     show("Calibration (CV predictions, deciles)", calibration_table(y, p_full), 2)
     show("Feature group ablation (CV log-loss without the group)", group_ablation(laps), 4)
 

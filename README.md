@@ -271,16 +271,16 @@ Run: `python -m src.pit_model`
 
 **What drives a stop** (Monza Medium, 30 laps to go, P5, first stint; per-lap probability):
 
-| Tyre life | Green | SC lap 1 | VSC lap 1 | Car behind pitted last lap | Car ahead pitted | Pace drop > 1 s |
-|---|---|---|---|---|---|---|
-| 8 laps (life 0.5) | 0.8% | 18% | 6% | 2.2% | 1.2% | 2.0% |
-| 12 laps (0.7) | 2.3% | 46% | 15% | 5.9% | 3.2% | 5.3% |
-| 17+ laps (≥ 1.0) | 7.5% | 83–91% | 38% | 18% | 10% | 16% |
+| Tyre life | Green | SC lap 1 (call lap) | SC lap 2+ | VSC lap 1 | Car behind pitted last lap | Car ahead pitted | Pace drop > 1 s |
+|---|---|---|---|---|---|---|---|
+| 8 laps (life 0.5) | 0.8% | 29% | 3.4% | 6% | 2.3% | 1.3% | 1.9% |
+| 12 laps (0.7) | 2.2% | 58% | 8.8% | 15% | 6.2% | 3.6% | 5.0% |
+| 17+ laps (≥ 1.0) | 7.3% | 87–93% | 25–30% | 37–41% | 19% | 12% | 16% |
 
-(At the race's own tyre life, `u` = 0. Before Phase 5b: 1.0 / 2.3 / 6.5% green.)
+(At the race's own tyre life, `u` = 0. Before Phase 5b: 1.0 / 2.3 / 6.5% green. Before Phase 7c, SC laps 1 and 2 shared one term: 18 / 46 / 83–91% on both.)
 
 - **Tyre life** sets the base hazard. It is a piecewise-linear curve in `life` that rises steeply up to the target and is flat after it.
-- **Safety Car** is the strongest trigger: the first two SC laps give odds ×12 plus ×4.8 per unit of `life`, so old tyres almost always come in. Later SC laps give ×4.3. A VSC gives ×8.4.
+- **Safety Car** is the strongest trigger. The SC call lap (`neutral_lap_count` 1, the car's first lap that overlaps the SC) gives odds ×31 plus ×2.7 per unit of `life` (capped at 1.5), so old tyres almost always come in. Every later SC lap gives ×4.3. A VSC (laps 1–2) gives ×8.2. See "SC call lap (Phase 7c)" below.
 - **Rivals:** if the car behind pitted last lap, the odds rise ×2.7 (covering the undercut). If the car ahead pitted, ×1.4. A rival stop two laps ago gives ×1.3, and a teammate stop last lap gives ×3.0. These mix reactions with shared timing, so they are upper bounds.
 - **End of race:** with 12 or fewer laps left the odds fall ×0.085. In the last 10% of laps, a green-flag top-10 car with a gap behind larger than the pit loss gets ×10.6 (the "free stop" for Softs and the fastest lap). "Current tyres can reach the flag" (`can_finish`) was ×1.23 before the race tyre life and is now ×0.98: it was standing in for races with long tyre life.
 - **Pace drop** (fuel-corrected): ×1.4 for 0.5–1 s and ×2.4 for more than 1 s. Each stop already made gives ×0.67. Soft gives ×1.5 and Hard ×0.58 against Medium at the same `life`.
@@ -306,15 +306,34 @@ Tried in Phase 5b and not adopted (same CV; baseline 0.09932, train 2023 → tes
 
 Calibration by decile of predicted risk (CV, `u` = 0): 0.1/0.2, 0.8/1.0, 2.9/3.5, 6.2/6.0 and 17.9/13.9% (predicted/observed). The top decile is over-predicted, as a mix over races with unknown tyre life must be (Phase 5: 16.6/14.4%).
 
+**SC call lap (Phase 7c).** Until Phase 7b one term covered SC laps 1 and 2 (`sc_first_2_laps`, × `life`), so the model could not tell the call lap from the next one. In the data they differ by a factor of 7: 86 stops in 311 call-lap rows (27.7%) against 11 in 272 second-lap rows (4.0%); laps 3, 4 and 5+ give 5.4, 1.0 and 1.1%. Most of the gap is not that the cars that stopped on the call lap are gone: among the cars that stayed out, 10 of 191 stop on lap 2 (5.2%). Leaving out the SCs called on race lap 1 (no strategy stop is possible there), it is 86 of 213 on the call lap (40%) against 10 of 105 cars still out on lap 2 (9.5%). Teams stop at the first chance; a lap-2 stop is a late one (for example a car already past the pit entry at the call). The pooled term put the same rate on both laps, so replaying the real races with the model (`simulate_driver`) gave SC laps 1 / 2 / 3+ = 42 / 39 / 19% of SC stops against 72 / 9 / 20% real, and the race simulator 51 / 40 / 9%. The lap definition is the same in the data and the simulator: in `pit_data`, `neutral_lap_count` is 1 on the driver's first lap that overlaps an SC or VSC period, and the decision for the stop at the end of lap N reads lap N's status; in the simulator the call lap (`lap_role` `first`) has count 1 for every car and the stop at its end is decided with it.
+
+Candidate SC / VSC terms, the rest of the model unchanged (`neutral_term_comparison`; race gain = held-out 5-fold race log-likelihood against the 7b terms, with the standard error of the race-level paired difference):
+
+| Terms | CV log-loss (`u` = 0) | Race log-lik, 5-fold | 2023 → 2024 | 2024 → 2023 | Race gain (SE) |
+|---|---|---|---|---|---|
+| SC laps 1–2 pooled + SC 3+ (7b) | 0.10070 | 0.09295 | 0.09308 | 0.09466 | 0 |
+| **SC lap 1 (× life) + SC lap 2+** | 0.10068 | **0.09243** | **0.09228** | **0.09383** | **+23.0 (14.2)** |
+| SC lap 1 (× life) + lap 2 + lap 3+ | 0.10058 | 0.09247 | 0.09238 | 0.09408 | +21.4 (13.7) |
+| SC lap 1 / 2+ and VSC lap 1 (× life) / 2+ | 0.10042 | 0.09232 | 0.09219 | 0.09361 | +27.9 (15.2) |
+
+- **Chosen: `sc_lap_1`, `sc_lap_1_x_life`, `sc_lap_2+`.** It beats the 7b terms on every held-out score, also with each season held out. The gain is 1.6 SE; the SE is large because SC laps sit in few races, while the call-lap / second-lap contrast itself is 86/311 against 11/272. A separate lap-2 term adds a parameter and scores worse (+21.4).
+- **The VSC split is not adopted.** It gains another +4.9 here, but when race lap 1 is left out of the fit (below) it loses 2.3 and the two seasons disagree, so it is not stable. The VSC keeps its pooled lap 1–2 term.
+- **Race lap 1 rows** (95 SC call-lap rows on race lap 1, where no strategy stop exists: lap 1–2 stops are early stops and leave the data) were also tried out of the fit. On laps 2+ that scores +3.3 for the chosen terms with the seasons split, so the rows stay.
+- The `sc_first_2_laps*` and `vsc_lap_*` terms stay in `TERMS`, so a model file with the 7b terms still loads and predicts (`test_model_with_the_pooled_phase_7b_terms_still_predicts`).
+
+Simulation check, held-out races, 100 draws (below): SC stops on SC lap 1 / 2 / 3+ are **58 / 17 / 25%** (7b: 42 / 39 / 19% with 20 draws; real 72 / 9 / 20%). The call lap is still too low: `sc_lap_2+` pools lap 2 (4.0%) with lap 3 (5.4%, mostly Shanghai 2024, where a VSC became an SC so the SC call shows as lap 3, and Lusail 2023 with its stint mandate), and the replayed cars reach an SC with other tyre ages than the real ones.
+
 **Simulation check.** For each held-out race (dry, no red flag, 37 races, all classified drivers), the model re-runs every driver 100 times from the real starting tyre. It uses the real SC/VSC laps, gaps, position, rival and teammate stops. The simulation picks the stops and compounds itself, and the pace drop is drawn from its observed spread at the simulated tyre life. Each draw of a race gets one race tyre life, shared by its drivers.
 
-| | Phase 5 | **Phase 5b (race tyre life)** | Real |
-|---|---|---|---|
-| 1 / 2 / 3+ stops | 41 / 49 / 9% | 42 / 46 / 12% | 41 / 49 / 9% (+2% no stop) |
-| Mean stops | 1.69 | 1.71 | 1.65 |
-| First stop, race fraction p25 / median / p75 | 0.21 / 0.29 / 0.38 | 0.21 / 0.29 / 0.40 | 0.19 / 0.28 / 0.39 |
-| Stops under SC / VSC | 10.3 / 4.6% | 10.4 / 4.4% | 10.4 / 3.9% |
-| Median tyre life at stop S / M / H | 14 / 18 / 22 | 14 / 18 / 22 | 14 / 17.5 / 22 |
+| | Phase 5 | Phase 5b (race tyre life) | **Phase 7c (SC call lap)** | Real |
+|---|---|---|---|---|
+| 1 / 2 / 3+ stops | 41 / 49 / 9% | 42 / 46 / 12% | 43 / 46 / 11% | 41 / 49 / 9% (+2% no stop) |
+| Mean stops | 1.69 | 1.71 | 1.68 | 1.65 |
+| First stop, race fraction p25 / median / p75 | 0.21 / 0.29 / 0.38 | 0.21 / 0.29 / 0.40 | 0.21 / 0.30 / 0.40 | 0.19 / 0.28 / 0.39 |
+| Stops under SC / VSC | 10.3 / 4.6% | 10.4 / 4.4% | 9.6 / 4.4% | 10.4 / 3.9% |
+| SC stops on SC lap 1 / 2 / 3+ | — | 42 / 39 / 19% (20 draws) | 58 / 17 / 25% | 72 / 9 / 20% |
+| Median tyre life at stop S / M / H | 14 / 18 / 22 | 14 / 18 / 22 | 14 / 18 / 22 | 14 / 17.5 / 22 |
 | Race-to-race spread (sd) of the two-stop share | 0.22 | 0.28 | 0.37 |
 | … of the race's median first stop (race fraction) | 0.066 | 0.095 | 0.123 |
 | Two-stop share vs first stop: slope between races / within a race | −2.14 / −1.09 | −2.44 / −1.06 | −2.49 / −0.98 |
@@ -548,14 +567,33 @@ A car that pits gets a compound from `choose_compound`, a loss from `sample_pit_
 
 - **The green subset is unchanged.** Its races are the Phase 5b races of the same seeds. It differs from the Phase 5b column only because it is 69 of the 200 races (e.g. NOR wins 26% instead of 34%, top-6 bias +8.2 instead of +6.2 s).
 - **SC races** take 3.5 minutes longer (a 4-lap SC adds about 160 s of SC laps), finish closer (P1 → P10 51 s, p10 14 s after a late SC) and in a less predictable order. They have more stops (cheap SC stops: 2-stop 49%) and an earlier first stop, and 6 more passes per race (the restarts).
-- **Share of stops under SC: 14.6% against 10.4%.** The real figure pools 37 races at all circuits with the real SC timing. At Monza, with a 25 s stop and a 1–2 stop race, an SC on laps 10–30 catches most of the field due a stop (11–16 stops per SC). The 74% / 51% split of SC stops between the call lap and later is a pit-model limitation, not an integration effect: the model's `sc_first_2_laps` term treats the first two SC laps alike. Replaying the real states with the fitted model (`simulate_driver`, 20 draws) gives 42% / 39% / 19% on SC laps 1 / 2 / 3+, against 72% / 9% / 20% real; the sim gives 51% / 40% / 9%.
+- **Share of stops under SC: 14.6% against 10.4%.** The real figure pools 37 races at all circuits with the real SC timing. At Monza, with a 25 s stop and a 1–2 stop race, an SC on laps 10–30 catches most of the field due a stop (11–16 stops per SC). The 74% / 51% split of SC stops between the call lap and later was a pit-model limitation, not an integration effect: the model's `sc_first_2_laps` term treated the first two SC laps alike. Replaying the real states with the fitted model (`simulate_driver`, 20 draws) gave 42% / 39% / 19% on SC laps 1 / 2 / 3+, against 72% / 9% / 20% real; the sim gave 51% / 40% / 9%. Fixed in Phase 7c (below).
+
+**SC call-lap refit (Phase 7c).** The pit model now has its own call-lap term (`sc_lap_1`, × `life`) and one term for later SC laps (`sc_lap_2+`); see Pit Decision Model, "SC call lap". Same 200 seeds:
+
+| | 7b: all | **7c: all** | 7c: no SC/VSC | 7c: SC | 7c: VSC only | Real Monza 2024 |
+|---|---|---|---|---|---|---|
+| Winner | PIA 41%, NOR 28%, LEC 24% | PIA 40%, NOR 28%, LEC 22% | PIA 38%, NOR 35%, LEC 16% | PIA 41%, NOR 26%, LEC 25% | PIA 48%, LEC 24%, NOR 20% | LEC |
+| Winner race time, median | 4589.3 s | 4590.3 s | 4480.4 s (4472.9–4495.9) | 4689.4 s | 4511.3 s | 4480.7 s |
+| Race time bias, official top 6 / lead-lap drivers (MAE) | — | — | +8.2 / +4.2 s (6.9) | — | — | — |
+| P1 → P10 gap, median | 62.1 s | 64.8 s | 68.9 s | 54.4 s | 72.0 s | 67.5 s |
+| Spearman / mean abs. position error | 0.85 / 2.3 | 0.85 / 2.3 | 0.87 / 2.1 | 0.82 / 2.5 | 0.88 / 2.1 | 1.00 / 0.2 |
+| 1 / 2 / 3+ stops | 48 / 46 / 5% | 48 / 47 / 5% | 53 / 44 / 3% | 45 / 49 / 7% | 49 / 47 / 3% | 47 / 47 / 5% |
+| First stop lap p25 / median / p75 | 14 / 19 / 24 | 14 / 19 / 24 | 15 / 19 / 25 | 14 / 19 / 24 | 15 / 19 / 25 | 13 / 15 / 19 |
+| Stops under SC / VSC | 14.6 / 2.5% | **13.1 / 2.7%** | — | 24.0 / 1.8% | 0 / 13.8% | 10.4 / 3.9% |
+| SC stops at the end of the call lap | 51% | **72%** | — | 72% | — | 74% |
+| Passes per race (laps 1–19) | 40.7 (14.0) | 39.8 (13.6) | 37.7 (13.0) | 42.4 (13.8) | 34.8 (13.7) | 32 (5) |
+| Traffic time per car | 9.0 s | 8.9 s | 7.8 s | 10.0 s | 7.6 s | ≈ 3.6 s |
+
+- **The call-lap share is fixed:** 72% of SC stops at the end of the call lap (51% before, 74% real), and fewer SC stops a lap late, so the share of stops under SC falls from 14.6% to 13.1%. In the simulator the call lap gives 72% because a Monza SC usually catches cars that are due a stop; in the replay of the 37 real races it is 58% (Pit Decision Model).
+- **The green subset changes a little,** because every coefficient moves slightly in the refit (e.g. `life` 3.77 → 3.82, car behind pitted ×2.72 → ×2.92). Against the 7b green subset (PIA 43 / NOR 26 / LEC 23%, 4480.0 s, top 6 +8.2 s, lead-lap +3.6 s (6.5), Spearman 0.87, position error 2.1, stops 54 / 43 / 3%, first stop lap 20): the winner shares move within the noise of 69 races, the top-6 bias is the same and the first stop comes one lap earlier.
 
 **Limitations (Phase 7b):**
 
 - The closing up of the field over the SC laps is a single reset at the restart; on the SC laps before it, gaps change only by the lap-time factor (a slower car loses 1.5× its green deficit per SC lap). A race that ends under SC finishes with those gaps.
 - The factors are field medians: the leader's SC laps (1.60× middle, 1.70× in-lap) are slightly slower than the field's, which is part of how the field closes up.
 - Tyres wear on SC laps as on green laps (`tyre_age` + 1 per lap).
-- The pit model pools SC laps 1 and 2 (`sc_first_2_laps`), so too many SC stops come a lap late (above). A split call-lap term is a pit-model refit.
+- (Fixed in Phase 7c.) The pit model pooled SC laps 1 and 2 (`sc_first_2_laps`), so too many SC stops came a lap late.
 - No safety car is called for a simulated incident (there are no simulated incidents); the hazard is per leader lap and global (Monza's diagnostic multiplier 0.67 is not applied).
 - Red flags run as SCs. VSC → SC upgrades are SCs from the VSC call.
 - `RESTART_PASS_MULTIPLIER` was measured at Monza (80 forced-SC races) against the pooled data ratio; at another circuit the model's own restart pass rate may differ.
