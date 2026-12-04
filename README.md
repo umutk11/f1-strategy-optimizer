@@ -699,6 +699,22 @@ Pass the ratings as `attacker_rating` / `defender_rating` to `overtake_probabili
 
 Run: `python -m src.driver_profiles` (CV, fit, diagnostics; writes `config/driver_profiles.json`; about 1 min)
 
+## Safety Car Model
+
+`src/safety_car.py` (`python -m src.safety_car`, about 30 s) builds every SC and VSC period from the OpenF1 race-control messages of the **41 dry 2023–2024 races**. The 5 wet races (Monaco 2023, Zandvoort 2023, Montreal 2024, Silverstone 2024, Interlagos 2024) are left out. The model is written to `config/safety_car_model.json`, and the full method and tables are in `docs/safety_car_research.md`. The lap loop uses it from Phase 7b.
+
+- **Laps are leader laps.** A period called on `start_lap` and ending (SC in-lap / VSC ending) on `end_lap` covers `laps = end_lap − start_lap + 1` laps. The call lap is only partly neutralised, and `end_lap + 1` is the green restart lap.
+- **Call hazard per lap:** SC 0.226 on lap 1 and 0.0079 on later laps; VSC 0.036 and 0.0058. A third of all SCs start on lap 1. Race-phase bins, a post-restart bump, empirical-Bayes circuit multipliers and a street-circuit flag were tested with leave-one-race-out and season-held-out log-likelihood. None beat the single global rate by more than noise (e.g. circuit EB −0.4 ± 1.0, street +1.2 ± 2.7), so one global hazard is used. The circuit multipliers are kept as diagnostics (Monza 0.67, not applied).
+- **Per race:** P(≥1 SC) = 0.51 and P(≥1 VSC) = 0.29 for a typical race (observed 0.49 / 0.32). At **Monza (53 laps)** they are 0.49 and 0.28. Fitted on one season, the model predicts 8.9 races with an SC in 2023 (12 observed) and 12.5 in 2024 (8 observed); pooled, 21.4 against 20. Two or more SCs in a race happen at the rate the independent hazard implies.
+- **Duration (laps covered):** SC P(3, 4, 5, 6, 7) = 0.42, 0.20, 0.24, 0.11, 0.02 (empirical, mean 4.1). VSC is 1 + Poisson(0.67): P(1, 2, 3) = 0.51, 0.34, 0.11. 18% of VSCs turn into an SC, and these count as SCs.
+- **Red flags** (7 in dry races) are folded into the SC. The free tyre change is not modelled.
+- **Lap time / the car's green pace:** SC call lap 1.31, full SC laps 1.56, in-lap 1.52, restart lap 1.02. VSC call lap 1.26, one-lap VSC 1.18, ending lap 1.09, next lap 1.00.
+- **Gaps:** by the SC restart the field is fully bunched, at any SC length. The gap to the car ahead is a median 0.68 s for P2 and 0.44–0.48 s behind (`sample_restart_gaps`). A VSC keeps gaps (after / before 0.97). No car was ever lapped at a restart: lapped cars unlap, so the simulator moves them to the back of the lead lap.
+- **Pit loss:** ×0.64 under SC and ×0.79 under VSC (reuses `pit_decision.pit_loss_by_status`).
+- **DRS** is off for 2 laps after an SC restart in 2023 and for 1 lap in 2024 (every restart and every start). After a VSC it is back about 16 s after the VSC ends.
+- **Passing:** the SC restart lap has 4.9× the position swaps of a green lap, the next lap 2.3×.
+- **API:** `load_safety_car_model()`, `circuit_sc_params(model, "monza")`, `sample_neutralisations(params, total_laps, rng)` (returns `Neutralisation(kind, start_lap, laps)`), `lap_role(periods, lap)`, `lap_time_factor(params, kind, role)`, `pit_loss_factor(params, kind)`, `sample_restart_gaps(n_cars, rng, params)` and `drs_delay_laps(params, season)`.
+
 ## Tech Stack
 
 - Python 3.11+

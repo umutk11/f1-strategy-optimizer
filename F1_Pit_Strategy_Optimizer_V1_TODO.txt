@@ -247,12 +247,13 @@ Kontrol noktası:
 FAZ 7 — SAFETY CAR SENARYOLARI
 ===============================
 
-[] src/safety_car.py oluştur.
-[] Pist için toplam SC olasılığı tanımla.
-[] Tur aralıklarına göre SC olasılık dağılımı tanımla.
-[] Her senaryoda SC çıkıp çıkmayacağını örnekle.
-[] SC çıkarsa başlangıç turunu örnekle.
-[] SC süresini tur cinsinden örnekle.
+[x] src/safety_car.py oluştur.
+[x] Pist için toplam SC olasılığı tanımla.
+[x] Tur aralıklarına göre SC olasılık dağılımı tanımla.
+[x] Her senaryoda SC çıkıp çıkmayacağını örnekle.
+[x] SC çıkarsa başlangıç turunu örnekle.
+[x] SC süresini tur cinsinden örnekle.
+[x] SC/VSC parametrelerini veriyle kalibre et: hazard, süre, tur süresi, pit-loss, restart gap, DRS (Faz 7a).
 [] SC altında tüm araçların tur sürelerini yavaşlat.
 [] SC altında araçlar arasındaki farkları küçült.
 [] SC altında pit-loss değerini azalt.
