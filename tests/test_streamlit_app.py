@@ -1,0 +1,124 @@
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+import src.optimizer as optimizer
+from src.strategy_generator import generate_strategies
+
+APP = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
+TIMEOUT = 120
+
+
+def even_candidate(candidates, stops, total):
+    even = [total * (i + 1) / (stops + 1) for i in range(stops)]
+    pool = [c for c in candidates if c.stops == stops]
+    return min(pool, key=lambda c: (sum(abs(a - b) for a, b in zip(c.pit_laps, even)), c.id))
+
+
+def tiny_candidates(total, bounds, start_age=0, step=3, **_):
+    # a 1- and a 2-stop plan per start compound: a 10-race run is 40 real races
+    candidates = generate_strategies(total, bounds, start_age, step=step)
+    tiny = []
+    for start in ("MEDIUM", "HARD"):
+        pool = [c for c in candidates if c.compounds[0] == start]
+        tiny += [even_candidate(pool, stops, total) for stops in (1, 2)]
+    return tiny
+
+
+@pytest.fixture(scope="module")
+def app():
+    # the search's candidate list is the only stub: races, replay and charts are real
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(optimizer, "generate_strategies", tiny_candidates)
+        at = AppTest.from_file(str(APP), default_timeout=TIMEOUT).run()
+        first = {
+            "exception": list(at.exception),
+            "selectboxes": [s.label for s in at.selectbox],
+            "sliders": [s.label for s in at.slider],
+            "select_sliders": [s.label for s in at.select_slider],
+            "buttons": [b.label for b in at.button],
+            "segmented": [s.label for s in at.segmented_control],
+            "info": [i.value for i in at.info],
+            "plotly": len(at.get("plotly_chart")),
+        }
+        at.select_slider[0].set_value(10)
+        at.number_input[0].set_value(1)   # one process: no pool start in the test
+        at.segmented_control[0].set_value("Any")
+        next(b for b in at.button if b.label == "Run simulation").click().run()
+        yield first, at
+
+
+def test_app_renders_without_an_exception(app):
+    first, _ = app
+
+    assert first["exception"] == []
+    # nothing has run yet: a hint, no results
+    assert first["info"] and first["plotly"] == 0
+
+
+def test_app_has_the_input_widgets(app):
+    first, _ = app
+
+    assert {"Circuit", "Driver"} <= set(first["selectboxes"])
+    assert "Starting tyre" in first["segmented"]
+    assert "Safety Car likelihood" in first["sliders"]
+    assert "Number of simulated races" in first["select_sliders"]
+    assert "Run simulation" in first["buttons"]
+
+
+def test_app_defaults(app):
+    _, at = app
+
+    selectbox = {s.label: s.value for s in at.selectbox}
+    assert selectbox["Circuit"] == "monza"
+    assert selectbox["Driver"] == "LEC"
+    assert at.slider[0].value == 1.0
+    # the replay pickers appear after a run: a top-5 plan and a typical race
+    assert selectbox["Plan"] in set(at.session_state["run"]["result"].table["id"])
+    assert selectbox["Race"].startswith("Typical")
+
+
+def test_run_shows_card_tables_charts_and_downloads(app):
+    _, at = app
+
+    assert not at.exception, [e.message for e in at.exception]
+    assert not at.error
+    subheaders = [s.value for s in at.subheader]
+    assert any(s.startswith("Recommended plan for LEC") for s in subheaders)
+    assert {"Top 5 plans", "A race with this plan", "Download"} <= set(subheaders)
+    metrics = {m.label: m.value for m in at.metric}
+    assert {"Pit stops", "Average finish", "Win", "Podium", "Top 10"} <= set(metrics)
+    assert metrics["Average finish"].startswith("P")
+    # top-5 plans and the final classification
+    assert len(at.dataframe) == 2
+    top, timing = at.dataframe[0].value, at.dataframe[1].value
+    assert 1 <= len(top) <= 4
+    assert len(timing) == 19 and "Gap to leader" in timing.columns
+    # gap, interval, positions, stints
+    assert len(at.get("plotly_chart")) == 4
+    assert len(at.get("download_button")) == 3
+
+
+def test_run_result_is_kept_in_session_state(app):
+    _, at = app
+    run = at.session_state["run"]
+
+    assert run["settings"][:5] == ("monza", "LEC", None, 1.0, 10)
+    assert run["result"].n_scenarios == 10
+    assert run["result"].races == 40
+
+
+def test_changed_settings_after_a_run_show_a_warning(app):
+    # last in the module: it changes the shared app's settings
+    _, at = app
+    assert not at.warning
+
+    at.slider[0].set_value(2.0).run()
+
+    assert not at.exception
+    assert at.warning, "no stale-settings warning after changing the Safety Car likelihood"
+    assert "setting" in " ".join(w.value for w in at.warning).lower()
+    # the old result is still shown until the next run
+    assert any(s.value.startswith("Recommended plan for LEC") for s in at.subheader)
+    assert at.session_state["run"]["settings"][3] == 1.0

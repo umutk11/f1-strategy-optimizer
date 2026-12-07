@@ -1,0 +1,691 @@
+import copy
+import io
+import re
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import pytest
+from pandas.io.formats.style import Styler
+
+import src.optimizer as optimizer
+from src import dashboard
+from src.monte_carlo import MonteCarloResult, run_monte_carlo
+from src.race_simulator import simulate_race
+from src.safety_car import MAX_HAZARD, Neutralisation
+from src.strategy_generator import generate_strategies, make_candidate
+
+DRY = {"SOFT", "MEDIUM", "HARD"}
+SC_START, SC_LAPS = 20, 4   # the forced Safety Car: laps 20-23
+
+
+# ---------------------------------------------------------------- fixtures
+
+@pytest.fixture(scope="module")
+def monza_setup():
+    from src.race_simulator import build_setup
+
+    return build_setup("monza")
+
+
+@pytest.fixture(scope="module")
+def total_laps(monza_setup):
+    return monza_setup.circuit["total_laps"]
+
+
+@pytest.fixture(scope="module")
+def natural_race(monza_setup):
+    # seed 0 at Monza ends with lapped cars
+    return simulate_race(monza_setup, np.random.default_rng(0))
+
+
+@pytest.fixture(scope="module")
+def sc_race(monza_setup):
+    return simulate_race(monza_setup, np.random.default_rng(1),
+                         neutralisations=[Neutralisation("sc", SC_START, SC_LAPS)])
+
+
+def periods(setup, seed):
+    return simulate_race(setup, np.random.default_rng(seed)).neutralisations
+
+
+# ---------------------------------------------------------------- circuits, drivers, compounds
+
+def test_circuits_include_monza():
+    assert "monza" in dashboard.CIRCUITS
+
+
+def test_drivers_are_the_grid_in_order(monza_setup):
+    names = dashboard.drivers(monza_setup)
+
+    assert len(names) == 19 == len(set(names))
+    assert "LEC" in names
+    assert set(names) == set(monza_setup.grid["Abbreviation"])
+    # grid order: by grid slot, pit-lane starts (0) last
+    slot = monza_setup.grid.set_index("Abbreviation")["GridPosition"]
+    slots = [slot[d] if slot[d] > 0 else 99 for d in names]
+    assert slots == sorted(slots)
+
+
+def test_start_compounds_are_dry_compounds(monza_setup):
+    compounds = dashboard.start_compounds(monza_setup)
+
+    assert compounds
+    assert set(compounds) <= DRY
+    assert len(compounds) == len(set(compounds))
+    # Monza's field starts on MEDIUM and HARD: both are offered
+    assert set(monza_setup.start_compounds.values()) <= set(compounds)
+
+
+# ---------------------------------------------------------------- with_sc_scale
+
+def assert_same_race(a, b):
+    pd.testing.assert_frame_equal(a.snapshots, b.snapshots)
+    pd.testing.assert_frame_equal(a.pit_log, b.pit_log)
+    assert a.neutralisations == b.neutralisations
+
+
+@pytest.mark.parametrize("seed", [0, 6])
+def test_sc_scale_one_gives_the_same_race(monza_setup, seed):
+    scaled = dashboard.with_sc_scale(monza_setup, 1.0)
+
+    assert_same_race(simulate_race(monza_setup, np.random.default_rng(seed)),
+                     simulate_race(scaled, np.random.default_rng(seed)))
+
+
+def test_sc_scale_zero_gives_green_races(monza_setup):
+    scaled = dashboard.with_sc_scale(monza_setup, 0.0)
+    # seeds 0, 2, 4, 6, 18 have SC or VSC periods at factor 1
+    assert all(periods(monza_setup, s) for s in (0, 2, 4, 6, 18))
+
+    for seed in (0, 2, 4, 6, 18):
+        assert periods(scaled, seed) == []
+
+
+def test_larger_sc_scale_gives_more_sc_races(monza_setup):
+    def sc_races(setup):
+        return sum(any(p.kind == "sc" for p in periods(setup, s)) for s in range(30))
+
+    base = sc_races(monza_setup)
+    more = sc_races(dashboard.with_sc_scale(monza_setup, 3.0))
+
+    # 18 of 30 at factor 1; a 3x hazard puts an SC in nearly every race
+    assert 10 <= base <= 25
+    assert more > base and more >= 25
+
+
+def test_sc_scale_does_not_mutate_the_input(monza_setup):
+    before = copy.deepcopy(monza_setup.safety_car)
+
+    scaled = dashboard.with_sc_scale(monza_setup, 2.5)
+    dashboard.with_sc_scale(monza_setup, 0.0)
+
+    assert monza_setup.safety_car == before
+    assert scaled is not monza_setup
+    assert scaled.safety_car is not monza_setup.safety_car
+    for kind in ("sc", "vsc"):
+        for key, p in before["hazard"][kind].items():
+            assert scaled.safety_car["hazard"][kind][key] == pytest.approx(min(2.5 * p, MAX_HAZARD))
+
+
+# ---------------------------------------------------------------- run_strategy_search
+
+def even_candidate(candidates, stops, total):
+    even = [total * (i + 1) / (stops + 1) for i in range(stops)]
+    pool = [c for c in candidates if c.stops == stops]
+    return min(pool, key=lambda c: (sum(abs(a - b) for a, b in zip(c.pit_laps, even)), c.id))
+
+
+def tiny_candidates(total, bounds, start_age=0, step=3, **_):
+    # a 1- and a 2-stop candidate for each of MEDIUM and HARD at the start
+    candidates = generate_strategies(total, bounds, start_age, step=step)
+    tiny = []
+    for start in ("MEDIUM", "HARD"):
+        pool = [c for c in candidates if c.compounds[0] == start]
+        tiny += [even_candidate(pool, stops, total) for stops in (1, 2)]
+    return tiny
+
+
+@pytest.fixture(scope="module")
+def search_runs(monza_setup):
+    runs = {}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(optimizer, "generate_strategies", tiny_candidates)
+        for start in ("MEDIUM", "HARD", None):
+            runs[start] = dashboard.run_strategy_search(monza_setup, "LEC", 10, seed=0, start_compound=start,
+                                                        workers=1, log=lambda *_: None)
+    return runs
+
+
+def candidate_ids(result):
+    return set(result.table["id"])
+
+
+@pytest.mark.parametrize("start", ["MEDIUM", "HARD"])
+def test_search_keeps_only_the_start_compound(search_runs, start):
+    result = search_runs[start]
+
+    assert isinstance(result, MonteCarloResult)
+    assert result.driver == "LEC" and result.n_scenarios == 10
+    assert len(result.table) >= 1
+    # Candidate ids start with the compound initials ("M-H_p27")
+    assert all(i[0] == start[0] for i in result.table["id"])
+    assert set(result.scenarios["id"]) == candidate_ids(result)
+
+
+def test_search_without_a_start_compound_allows_both(search_runs):
+    both = search_runs[None]
+
+    assert {i[0] for i in both.table["id"]} == {"M", "H"}
+    assert candidate_ids(search_runs["MEDIUM"]) | candidate_ids(search_runs["HARD"]) == candidate_ids(both)
+
+
+def test_search_rows_match_between_runs(search_runs):
+    # common random numbers: a candidate in two runs gets the same races
+    medium, both = search_runs["MEDIUM"], search_runs[None]
+    merged = medium.scenarios.merge(both.scenarios, on=["id", "seed"], suffixes=("_m", "_b"))
+
+    assert len(merged) == len(medium.scenarios)
+    assert (merged["race_time_m"] == merged["race_time_b"]).all()
+
+
+# ---------------------------------------------------------------- card and top table (stubbed races)
+
+STUB_LAPS = 30
+STUB_BOUNDS = {"MEDIUM": (5, 20), "HARD": (6, 26)}
+STUB_DRIVER = "AAA"
+
+
+def fake_race(candidate, seed):
+    cost = 10.0 * (candidate.stops - 1) + 0.5 * abs(candidate.pit_laps[0] - 15)
+    noise = ((seed * 7 + sum(candidate.pit_laps)) % 5) - 2
+    return {
+        "seed": seed,
+        "race_time": 5000.0 + cost + noise,
+        "time_vs_field": cost + noise,
+        "position": 1 + (seed + candidate.stops * 4 + sum(candidate.pit_laps)) % 14,
+        "traffic_s": 1.0 + seed % 3,
+        "kind": "sc" if seed % 4 == 0 else "green",
+        "valid": True,
+    }
+
+
+def fake_evaluate(setup, driver, candidate, seeds, neutralisations=None):
+    return pd.DataFrame([fake_race(candidate, s) for s in seeds])
+
+
+@pytest.fixture(scope="module")
+def stub_result():
+    # a ranked Phase 9 result with many finalists, from stubbed races
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(optimizer, "evaluate_strategy", fake_evaluate)
+        patch.setattr(optimizer, "setup_bounds", lambda setup: STUB_BOUNDS)
+        setup = SimpleNamespace(circuit={"total_laps": STUB_LAPS}, start_tyre_age={STUB_DRIVER: 0})
+        result = run_monte_carlo(STUB_DRIVER, n_scenarios=20, seed=0, risk_weight=0.0, workers=1, progress=False,
+                                 setup=setup, log=lambda *_: None)
+    assert len(result.table) > 5
+    return result
+
+
+CARD_KEYS = {"id", "strategy", "stops", "mean_race_time", "risk_time", "mean_position", "p_win", "p_podium",
+             "p_top10", "explanation"}
+
+
+def test_best_strategy_card_is_the_first_row(stub_result):
+    card = dashboard.best_strategy_card(stub_result)
+    best = stub_result.table.iloc[0]
+
+    assert set(card) >= CARD_KEYS
+    assert card["id"] == best["id"]
+    assert str(card["strategy"]) == str(best["strategy"])
+    assert int(card["stops"]) == int(best["stops"])
+    for key in ("mean_race_time", "risk_time", "mean_position", "p_win", "p_podium", "p_top10"):
+        assert float(card[key]) == pytest.approx(float(best[key])), key
+    assert isinstance(card["explanation"], str) and card["explanation"].strip()
+
+
+def test_top_table_is_the_first_five_in_score_order(stub_result):
+    top = dashboard.top_table(stub_result)
+
+    assert isinstance(top, pd.DataFrame)
+    assert len(top) == 5
+    text = top.astype(str).to_string()
+    ids = stub_result.table["id"].tolist()
+    positions = [text.find(i) for i in ids[:5]]
+    assert all(p >= 0 for p in positions)
+    assert positions == sorted(positions)
+    assert ids[5] not in text
+
+
+def test_top_table_with_fewer_rows_and_a_smaller_top(stub_result):
+    assert len(dashboard.top_table(stub_result, top=3)) == 3
+    short = SimpleNamespace(**{**vars(stub_result), "table": stub_result.table.head(2)})
+    short = MonteCarloResult(**vars(short))
+    assert len(dashboard.top_table(short)) == 2
+
+
+def test_results_csv_round_trips(stub_result):
+    data = dashboard.results_csv(stub_result)
+
+    assert isinstance(data, bytes) and data
+    frame = pd.read_csv(io.BytesIO(data))
+    assert len(frame) == len(stub_result.table)
+    assert frame["id"].tolist() == stub_result.table["id"].tolist()
+
+
+# ---------------------------------------------------------------- replay and timing table
+
+@pytest.fixture(scope="module")
+def replay(monza_setup, total_laps):
+    stints = make_candidate(("HARD", "MEDIUM"), (30,), total_laps).stints
+    return stints, dashboard.replay_race(monza_setup, "LEC", stints, 0)
+
+
+def test_replay_race_forces_the_driver_strategy(replay, monza_setup):
+    stints, sim = replay
+
+    assert [tuple(s) for s in sim.strategies["LEC"]] == [tuple(s) for s in stints]
+    lec = sim.pit_log[sim.pit_log["driver"].eq("LEC")]
+    assert lec["lap"].tolist() == [30]
+    assert len(sim.race.cars) == 19
+
+
+def test_replay_race_is_deterministic_per_seed(monza_setup, replay):
+    stints, sim = replay
+    again = dashboard.replay_race(monza_setup, "LEC", stints, 0)
+
+    assert_same_race(sim, again)
+
+
+TIMING_COLUMNS = ["Pos", "Driver", "Team", "Gap to leader", "Interval", "Compound", "Tyre age", "Stops", "Status"]
+
+
+def test_final_timing_table_columns_and_positions(natural_race):
+    table = dashboard.final_timing_table(natural_race)
+
+    assert set(TIMING_COLUMNS) <= set(table.columns)
+    assert len(table) == 19
+    assert sorted(table["Pos"].astype(int)) == list(range(1, 20))
+    assert table["Pos"].astype(int).tolist() == list(range(1, 20))
+    assert set(table["Driver"]) == {car.driver for car in natural_race.race.cars}
+    assert set(table["Compound"]) <= DRY
+    # the classified order is the race's
+    by_position = sorted(natural_race.race.cars, key=lambda c: c.position)
+    assert table["Driver"].tolist() == [c.driver for c in by_position]
+
+
+def test_final_timing_table_gap_formatting(natural_race):
+    table = dashboard.final_timing_table(natural_race).reset_index(drop=True)
+    cars = {c.driver: c for c in natural_race.race.cars}
+
+    # the leader has no gap to itself, nor an interval
+    assert table.loc[0, "Gap to leader"] == "LEADER"
+    assert table.loc[0, "Interval"] == "LEADER"
+    for _, row in table.iloc[1:].iterrows():
+        car = cars[row["Driver"]]
+        gap = str(row["Gap to leader"])
+        if car.laps_down == 1:
+            assert gap == "+1 LAP"
+        elif car.laps_down > 1:
+            assert gap == f"+{car.laps_down} LAPS"
+        elif car.status == "FINISHED":
+            assert re.fullmatch(r"\+\d+\.\d{3}", gap), gap
+            assert float(gap) == pytest.approx(car.gap_to_leader, abs=5e-4)
+
+
+def test_final_timing_table_shows_lapped_cars(natural_race):
+    lapped = {c.driver for c in natural_race.race.cars if c.laps_down == 1}
+    assert lapped, "seed 0 at Monza should have a car a lap down"
+
+    table = dashboard.final_timing_table(natural_race)
+    rows = table[table["Driver"].isin(lapped)]
+
+    assert (rows["Gap to leader"] == "+1 LAP").all()
+
+
+def test_final_timing_table_stops_and_tyres(replay):
+    _, sim = replay
+    table = dashboard.final_timing_table(sim).set_index("Driver")
+
+    assert int(table.loc["LEC", "Stops"]) == 1
+    assert table.loc["LEC", "Compound"] == "MEDIUM"
+    assert int(table.loc["LEC", "Tyre age"]) >= sim.race.total_laps - 30 - 1
+
+
+def cell_backgrounds(html):
+    # {cell text: {background colours}} of the styled cells, from the CSS rules
+    # ("#T_x_row0_col5 { background-color: #FFD12E; ... }") and their <td id=...>
+    rules = {}
+    for selectors, body in re.findall(r"([^{}]+)\{([^}]*)\}", html):
+        colour = re.search(r"background-color:\s*([^;]+)", body)
+        if colour:
+            for selector in selectors.split(","):
+                rules[selector.strip().lstrip("#")] = colour.group(1).strip()
+    found = {}
+    for cell_id, text in re.findall(r'<td id="([^"]+)"[^>]*>([^<]*)</td>', html):
+        if cell_id in rules:
+            found.setdefault(text.strip(), set()).add(rules[cell_id])
+    return found
+
+
+def test_style_timing_table_colours_each_compound(natural_race):
+    table = dashboard.final_timing_table(natural_race)
+    styler = dashboard.style_timing_table(table)
+
+    assert isinstance(styler, Styler)
+    html = styler.to_html()
+    assert "<table" in html
+    colour_of = {}
+    for compound, colour in cell_backgrounds(html).items():
+        assert len(colour) == 1, f"{compound} has colours {colour}"
+        colour_of[compound] = colour.pop()
+    assert set(colour_of) == set(table["Compound"])
+    present = set(table["Compound"])
+    assert len(set(colour_of.values())) == len(present) >= 2
+
+
+# ---------------------------------------------------------------- figures
+
+def shaded_spans(fig):
+    # (x0, x1) of every layout shape: add_vrect draws a rect shape
+    spans = []
+    for shape in fig.layout.shapes or ():
+        if shape.x0 is not None and shape.x1 is not None:
+            try:
+                spans.append((float(shape.x0), float(shape.x1)))
+            except (TypeError, ValueError):
+                pass
+    return spans
+
+
+def covers_sc(fig):
+    end = SC_START + SC_LAPS - 1
+    return any(x0 <= SC_START and x1 >= end for x0, x1 in shaded_spans(fig))
+
+
+FIGURES = {
+    "gap": lambda sim: dashboard.gap_to_leader_figure(sim, "LEC"),
+    "interval": lambda sim: dashboard.interval_figure(sim, "LEC"),
+    "position": lambda sim: dashboard.position_figure(sim),
+    "position_subset": lambda sim: dashboard.position_figure(sim, ["LEC", "NOR"]),
+    "stints": lambda sim: dashboard.stint_timeline_figure(sim),
+}
+
+
+@pytest.mark.parametrize("name", FIGURES)
+def test_figure_has_traces(natural_race, name):
+    fig = FIGURES[name](natural_race)
+
+    assert isinstance(fig, go.Figure)
+    assert len(fig.data) >= 1
+
+
+@pytest.mark.parametrize("name", FIGURES)
+def test_figure_shades_the_safety_car(sc_race, name):
+    assert sc_race.neutralisations == [Neutralisation("sc", SC_START, SC_LAPS)]
+
+    fig = FIGURES[name](sc_race)
+
+    assert covers_sc(fig), shaded_spans(fig)
+
+
+def test_green_race_figure_has_no_sc_shading(monza_setup):
+    green = simulate_race(monza_setup, np.random.default_rng(1), neutralisations=[])
+
+    assert not covers_sc(dashboard.gap_to_leader_figure(green, "LEC"))
+
+
+def test_position_figure_subset_has_one_trace_per_driver(natural_race):
+    fig = dashboard.position_figure(natural_race, ["LEC", "NOR"])
+    names = {trace.name for trace in fig.data if trace.name}
+
+    assert {"LEC", "NOR"} <= names
+    assert not names & ({c.driver for c in natural_race.race.cars} - {"LEC", "NOR"})
+
+
+def test_timing_csv_round_trips(natural_race):
+    data = dashboard.timing_csv(natural_race)
+
+    assert isinstance(data, bytes) and data
+    frame = pd.read_csv(io.BytesIO(data))
+    assert len(frame) >= 19
+    assert "Driver" in frame.columns
+
+
+def test_timing_csv_is_the_timing_table(natural_race):
+    frame = pd.read_csv(io.BytesIO(dashboard.timing_csv(natural_race)))
+
+    assert frame["Driver"].tolist() == dashboard.final_timing_table(natural_race)["Driver"].tolist()
+    assert (frame["Gap to leader"] == "+1 LAP").any()
+
+
+def test_final_timing_table_interval_of_the_first_lapped_car(natural_race):
+    table = dashboard.final_timing_table(natural_race).reset_index(drop=True)
+    cars = {c.driver: c for c in natural_race.race.cars}
+    downs = [cars[d].laps_down for d in table["Driver"]]
+    first = downs.index(1)
+
+    # a lap behind the car ahead: the interval is a lap too; behind a lapped car it is seconds
+    assert downs[first - 1] == 0
+    assert table.loc[first, "Interval"] == "+1 LAP"
+    if first + 1 < len(downs) and downs[first + 1] == 1 and cars[table.loc[first + 1, "Driver"]].status == "FINISHED":
+        assert re.fullmatch(r"\+\d+\.\d{3}", table.loc[first + 1, "Interval"])
+
+
+def test_final_timing_table_retired_car(monza_setup):
+    sim = simulate_race(monza_setup, np.random.default_rng(2), retirements={"NOR": 10})
+    table = dashboard.final_timing_table(sim).reset_index(drop=True)
+    last = table.iloc[-1]
+
+    assert last["Driver"] == "NOR"
+    assert last["Status"] == "RETIRED"
+    assert last["Gap to leader"] == "DNF"
+    assert int(last["Pos"]) == 19
+    html = dashboard.style_timing_table(table).to_html()
+    assert dashboard.STATUS_COLOURS["RETIRED"] in html and dashboard.STATUS_COLOURS["FINISHED"] in html
+
+
+# ---------------------------------------------------------------- runtime hint
+
+def test_estimated_races_of_a_debug_run_is_every_candidate_on_every_race():
+    assert dashboard.estimated_races(136, 10) == 1360
+    assert dashboard.estimated_races(74, 5) == 370
+    assert dashboard.estimated_races(1, 1) == 1
+
+
+def test_estimated_races_follows_the_monza_stages():
+    # 136 x 10, 47 x 20 (+15 refined x 30), 19 x 60, then 11 finalists
+    assert dashboard.estimated_races(136, 30) == 1360 + 47 * 20
+    assert dashboard.estimated_races(136, 90) == 1360 + 940 + 450 + 19 * 60 == 3890
+    assert dashboard.estimated_races(136, 200) == 3890 + 11 * 110
+    assert dashboard.estimated_races(136, 1000) == 13_900   # the Phase 9 reference
+    # in proportion to the candidates
+    assert dashboard.estimated_races(68, 1000) == 13_900 // 2
+
+
+def test_estimated_races_grows_with_the_scenario_count():
+    counts = [10, 11, 25, 30, 31, 50, 90, 91, 100, 200, 500, 1000]
+    races = [dashboard.estimated_races(136, n) for n in counts]
+
+    assert races == sorted(races) and len(set(races)) == len(races)
+
+
+def test_estimated_runtime_serial_and_pool():
+    per_race = dashboard.SECONDS_PER_RACE
+    assert dashboard.estimated_runtime(1000) == pytest.approx(1000 * per_race[1])
+    assert dashboard.estimated_runtime(1000, workers=1) == pytest.approx(1000 * per_race[1])
+    assert dashboard.estimated_runtime(1000, workers=8) == pytest.approx(dashboard.POOL_START_S + 1000 * per_race[8])
+    # more than 8 workers is no faster than the measured pool of 8
+    assert dashboard.estimated_runtime(1000, workers=16) == pytest.approx(dashboard.estimated_runtime(1000, 8))
+    # fewer workers: slower than 8, faster than 1 on a big run
+    four = dashboard.estimated_runtime(13_900, workers=4)
+    assert dashboard.estimated_runtime(13_900, 8) < four < dashboard.estimated_runtime(13_900, 1)
+    # a tiny run is quicker without the pool start
+    assert dashboard.estimated_runtime(40, 1) < dashboard.estimated_runtime(40, 8)
+    assert dashboard.estimated_runtime(0, 1) == 0.0
+
+
+def test_candidate_count_at_monza(monza_setup):
+    assert dashboard.candidate_count(monza_setup, "LEC", "MEDIUM") == 74
+    assert dashboard.candidate_count(monza_setup, "LEC", "HARD") == 62
+    assert dashboard.candidate_count(monza_setup, "LEC") == 136
+    assert dashboard.candidate_count(monza_setup, "LEC", "SOFT") == 0
+
+
+def test_sc_probability_scales_with_the_factor(monza_setup):
+    zero = dashboard.sc_probability(dashboard.with_sc_scale(monza_setup, 0.0))
+    assert zero == {"p_any_sc": 0.0, "p_any_vsc": 0.0, "p_any_neutralisation": 0.0}
+
+    chances = [dashboard.sc_probability(dashboard.with_sc_scale(monza_setup, f)) for f in (0.0, 0.5, 1.0, 2.0, 3.0)]
+    for key in ("p_any_sc", "p_any_neutralisation"):
+        values = [c[key] for c in chances]
+        assert values == sorted(values) and len(set(values)) == len(values), (key, values)
+        assert all(0.0 <= v <= 1.0 for v in values)
+    # factor 1 is the setup's own hazard
+    assert chances[2] == dashboard.sc_probability(monza_setup)
+    assert 0.3 < chances[2]["p_any_sc"] < 0.9
+
+
+# ---------------------------------------------------------------- example races
+
+def scenario_frame(rows, candidate_id="M-H_p27"):
+    # rows: (seed, time_vs_field, kind); a second candidate shares the seeds
+    frame = pd.DataFrame(rows, columns=["seed", "time_vs_field", "kind"]).assign(id=candidate_id)
+    other = frame.assign(id="H-M_p26", time_vs_field=-frame["time_vs_field"])
+    return SimpleNamespace(scenarios=pd.concat([frame, other], ignore_index=True))
+
+
+def closest_unused(subset, used):
+    # the seeds a medoid pick may return: closest to the subset median (of all
+    # its rows or of the unused ones) among the seeds not used by a label
+    free = subset[~subset["seed"].isin(used)]
+    allowed = set()
+    for median in (subset["time_vs_field"].median(), free["time_vs_field"].median()):
+        distance = (free["time_vs_field"] - median).abs()
+        allowed |= set(free.loc[distance.eq(distance.min()), "seed"])
+    return allowed
+
+
+def check_example_seeds(result, candidate_id="M-H_p27"):
+    picks = dashboard.example_seeds(result, candidate_id)
+    rows = result.scenarios[result.scenarios["id"].eq(candidate_id)]
+    subsets = {"Typical race": rows, "Typical race with a Safety Car": rows[rows["kind"].eq("sc")],
+               "Typical green race": rows[rows["kind"].eq("green")]}
+
+    assert list(picks)[0] == "Typical race"
+    assert set(picks) <= set(subsets)
+    assert len(set(picks.values())) == len(picks), picks   # no race offered twice
+    used = []
+    for label in subsets:
+        if label in picks:
+            assert picks[label] in closest_unused(subsets[label], used), (label, picks)
+            used.append(picks[label])
+    return picks
+
+
+def test_example_seeds_are_the_medoid_of_each_kind():
+    # overall median 0.5 -> seed 4; SC races 1-3 -> seed 2; green races 4-8 -> seed 4 is taken
+    result = scenario_frame([(1, -2.0, "sc"), (2, 0.1, "sc"), (3, 3.0, "sc"), (4, 0.5, "green"), (5, 1.4, "green"),
+                             (6, -4.0, "green"), (7, 6.0, "green"), (8, 0.9, "green"), (9, -1.0, "vsc only")])
+
+    picks = check_example_seeds(result)
+
+    assert picks["Typical race"] == 4
+    assert picks["Typical race with a Safety Car"] == 2
+    assert picks.get("Typical green race") in (None, 8, 5)
+
+
+def test_example_seeds_never_offer_the_same_race_twice():
+    # the overall medoid (seed 10) is also the SC medoid
+    result = scenario_frame([(10, 0.0, "sc"), (11, 0.4, "sc"), (12, -3.0, "sc"), (13, 5.0, "sc"), (14, -0.3, "green"),
+                             (15, 2.0, "green"), (16, -6.0, "green")])
+
+    picks = check_example_seeds(result)
+
+    assert picks["Typical race"] == 10
+    assert picks.get("Typical race with a Safety Car") != 10
+
+
+def test_example_seeds_of_a_green_only_candidate():
+    result = scenario_frame([(0, 1.0, "green"), (1, 2.0, "green"), (2, 3.0, "green")])
+
+    picks = check_example_seeds(result)
+
+    assert picks["Typical race"] == 1
+    assert "Typical race with a Safety Car" not in picks
+
+
+def test_example_seeds_of_a_real_search(search_runs):
+    result = search_runs[None]
+
+    for candidate_id in result.table["id"]:
+        picks = check_example_seeds(result, candidate_id)
+        assert set(picks.values()) <= set(result.scenarios["seed"])
+
+
+# ---------------------------------------------------------------- plan ids and circuit
+
+@pytest.mark.parametrize("driver", ["LEC", "ALO", "BOT"])
+def test_strategy_stints_round_trip_every_candidate(monza_setup, total_laps, driver):
+    start_age = monza_setup.start_tyre_age[driver]
+    candidates = generate_strategies(total_laps, optimizer.setup_bounds(monza_setup), start_age)
+
+    assert len(candidates) == 136
+    for candidate in candidates:
+        stints = dashboard.strategy_stints(monza_setup, driver, candidate.id)
+        assert tuple(stints) == candidate.stints, candidate.id
+        assert sum(s.laps for s in stints) == total_laps
+
+
+def test_strategy_stints_carry_the_start_age(monza_setup, total_laps):
+    assert monza_setup.start_tyre_age["ALO"] == 1 and monza_setup.start_tyre_age["LEC"] == 0
+
+    alo = dashboard.strategy_stints(monza_setup, "ALO", "M-H-H_p18-36")
+    lec = dashboard.strategy_stints(monza_setup, "LEC", "M-H-H_p18-36")
+
+    assert [tuple(s) for s in alo] == [("MEDIUM", 18, 1), ("HARD", 18, 0), ("HARD", total_laps - 36, 0)]
+    assert [s.start_age for s in lec] == [0, 0, 0]
+
+
+def test_circuit_key_of_the_monza_setup(monza_setup):
+    assert dashboard.circuit_key(monza_setup) == "monza"
+    assert dashboard.circuit_key(monza_setup) in dashboard.CIRCUITS
+
+
+# ---------------------------------------------------------------- optimizer candidate_filter (stubbed races)
+
+@pytest.fixture
+def stub_optimise(monkeypatch):
+    monkeypatch.setattr(optimizer, "evaluate_strategy", fake_evaluate)
+    monkeypatch.setattr(optimizer, "setup_bounds", lambda setup: STUB_BOUNDS)
+    setup = SimpleNamespace(circuit={"total_laps": STUB_LAPS}, start_tyre_age={STUB_DRIVER: 0})
+
+    def run(**kwargs):
+        return optimizer.optimise(STUB_DRIVER, n_scenarios=20, seed=0, risk_weight=0.0, setup=setup,
+                                  log=lambda *_: None, **kwargs)
+    return run
+
+
+def test_optimise_without_a_filter_is_the_same_as_none(stub_optimise):
+    plain, plain_kind, plain_eval, _ = stub_optimise()
+    none, none_kind, none_eval, _ = stub_optimise(candidate_filter=None)
+
+    pd.testing.assert_frame_equal(plain, none)
+    for kind in plain_kind:
+        pd.testing.assert_frame_equal(plain_kind[kind], none_kind[kind])
+    assert plain_eval.races == none_eval.races
+
+
+def test_optimise_keeps_only_the_filtered_candidates(stub_optimise):
+    table, _, _, _ = stub_optimise(candidate_filter=dashboard.candidate_filter("HARD"))
+
+    assert len(table) >= 1
+    assert all(i.startswith("H-") for i in table["id"])
+
+
+def test_optimise_with_a_filter_that_keeps_nothing_raises(stub_optimise):
+    with pytest.raises(ValueError):
+        stub_optimise(candidate_filter=lambda candidate: False)
+    with pytest.raises(ValueError):
+        stub_optimise(candidate_filter=dashboard.candidate_filter("SOFT"))
