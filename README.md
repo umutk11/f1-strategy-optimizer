@@ -642,7 +642,7 @@ Places lost per stop (position after the out-lap − before the in-lap), all sto
 - At most one place is gained per car per lap. A chain of passes in one lap can leave a car behind one it has just passed, which is rare.
 - In-laps fight because stops are decided at the end of the lap. Out-lap traffic sits inside the pit loss.
 - SC/VSC periods are simulated since Phase 7b (see its limitations below).
-- One race at a time: Monte Carlo is a loop over seeds (Phase 9).
+- One race at a time per process: Monte Carlo is a loop over seeds, spread over a process pool since Phase 9 (see Monte Carlo Run).
 - No penalties, damage or random retirements. A car more than one lap down is treated as finishing one lap down (rare: about 1 race in 200 here).
 - Pit strategy: the race tyre life is drawn, so a single known race (Monza 2024, −0.8 sd) is reproduced only on average; the rival-reaction cascade depends on early stops; the second-stop compound mix is pooled (Medium too often at Monza); 3+ stop races are 3 points too common in the held-out check.
 - The out-lap and cold tyres are inside the pit loss. There is no separate warm-up model.
@@ -861,7 +861,7 @@ Run: `python -m src.driver_profiles` (CV, fit, diagnostics; writes `config/drive
 - Only the finalists run all N scenarios, and only they are in the final table (and its top 5); a candidate dropped at an earlier stage is not ranked on the full count. This is deliberate: it keeps the cost near 5,000 races instead of 136 × 200 = 27,200, and the guard and the best of each stop count stop a close or the only 2- or 3-stop option from being dropped by noise.
 - `rank` orders the finalists by score on all seeds and adds the paired gap to rank 1 (race time and position) with its SE. `subset_table` ranks them again on the green and the SC scenarios. `explain` writes the text: the chosen strategy, the best option of each other stop count (paired gaps, traffic, risk, and its gap in the green and SC scenarios), the leader of each subset and the runner-up.
 
-**Run:** `python -m src.optimizer` (`--driver LEC --circuit monza --scenarios 200 --seed 0 --risk-weight 0.5 --objective time --step 3`). It prints the top 5, the best of each stop count, the top 5 of the green and SC scenarios and the explanation, and saves `outputs/strategy_top5_<driver>.csv`. About 0.19–0.20 s per race on the development machine: `--scenarios 10` runs 1,360 races in 271 s, `--scenarios 90` 3,890 races in 733 s.
+**Run:** `python -m src.optimizer` (`--driver LEC --circuit monza --scenarios 200 --seed 0 --risk-weight 0.5 --objective time --step 3`). It prints the top 5, the best of each stop count, the top 5 of the green and SC scenarios and the explanation, and saves `outputs/strategy_top5_<driver>.csv`. Before the Phase 9 speed-ups, about 0.19–0.20 s per race on the development machine: `--scenarios 10` ran 1,360 races in 271 s, `--scenarios 90` 3,890 races in 733 s. For current run times (one process and a process pool) see the table in Monte Carlo Run (Phase 9).
 
 **Monza 2024, LEC, default run** (200 scenarios, seeds 0–199, time score, risk weight 0.5): 136 → 47 → 17 (+15 refined, 19 kept) → 11 finalists, 5,100 races in 530 s (0.10 s per race on a quieter machine than the runs above).
 
@@ -885,6 +885,62 @@ Run: `python -m src.driver_profiles` (CV, fit, diagnostics; writes `config/drive
 - Monza 2024 only, with its pace model (no Soft), so the result is a replay-based recommendation, not a forecast (see Race Simulator, Pace deviation).
 - The pit-lap grid and the refine around the top 8 (±1 lap at the default step) can miss a pit lap far from the leading candidates; the guard SE ignores the risk term's noise.
 - The candidate set is small at Monza (136); the run time grows with the candidate count, and the first stage runs every candidate on 10 seeds.
+
+## Monte Carlo Run (Phase 9)
+
+`src/monte_carlo.py` runs the Phase 8 search (`optimise`, same stages, guard and refine) at a fixed scenario count, on a process pool, and saves one row per scenario and the outcome distributions.
+
+**Modes** (`MODES`, `scenario_count(mode, n_scenarios)`; an explicit `--scenarios N` wins, the default is `quick`):
+
+| Mode | Scenarios | Use |
+|---|---|---|
+| `debug` | 10 | a smoke run: one stage, every candidate is a finalist |
+| `quick` | 100 | a check: all stages, 11 finalists on 100 seeds |
+| `final` | 1000 | the V1 result |
+
+**Reproducibility.** Scenario `i` is seed `seed + i` (seeds `seed` … `seed + N − 1`), and the seed fixes the whole race (SC/VSC periods, pace, every car's own streams, see Strategy Optimiser). A race depends only on (setup, candidate, seed), so the same driver, circuit, N, seed, objective and risk weight give the same table and scenario rows with any number of workers. The 10-scenario run gives byte-identical CSVs with `--workers 1` and `--workers 8`, and its table equals the Phase 8 `optimise` table on the same seeds.
+
+**Parallel runs** (`--workers W`). `optimizer.Evaluations` now fills a whole stage in one batch (`fill`) through a runner. `run_monte_carlo` passes a `ProcessPoolExecutor`: the missing (candidate, seed) pairs of a stage are split into chunks of 10 seeds of one candidate, run in any order and put back in candidate and seed order. Windows starts workers with spawn, so the setup is pickled (35 kB) once per worker through the pool initializer; a custom `setup` reaches the workers unchanged. `--workers 1` runs in-process (and uses `optimizer.evaluate_strategy`, as before).
+
+**Outputs** (`save_results`, `plot_distributions`, in `outputs/`):
+
+- `mc_table_<driver>_<N>.csv`: the ranked finalists (the optimiser's `rank` table) with `p_top10` added after `p_podium`.
+- `mc_scenarios_<driver>_<N>.csv`: one row per finalist and seed: `id, seed, race_time, time_vs_field, position, traffic_s, kind, valid`.
+- `mc_distributions_<driver>_<N>.png`: the top 5 and the best of each other stop count: the share of scenarios at each finishing position, and the cumulative distribution of the time vs the median other car.
+
+**Probabilities** (`outcome_probabilities(rows)`): P(win) = share of scenarios with position 1, P(podium) ≤ 3, P(top 10) ≤ 10, per strategy on all N seeds.
+
+**Progress.** With `progress=True` every stage logs a line such as `stage 4: 3240/10010 races, ETA 106 s` at most every 10 s, and a closing `stage 4: 10010/10010 races in <s> s`, through `log` (no new dependency). The clock starts when the stage's batch starts (the runners report 0 races first), so the rate, the ETA and the closing time include the pool start-up and the first chunk.
+
+**Run time** (Monza, LEC, development machine with 16 logical CPUs, other jobs running):
+
+| Scenarios | Races | Workers | Time | Per race (wall) |
+|---|---|---|---|---|
+| 10 (`debug`) | 1,360 | 1 | 114 s | 0.084 s |
+| 10 (`debug`) | 1,360 | 8 | 33 s | 0.024 s |
+| 100 (`quick`) | 4,000 | 8 | 87 s | 0.022 s |
+| 1000 (`final`) | 13,900 | 12 | 243 s | 0.017 s |
+| 1000 (`final`), estimate | 13,900 | 1 | ≈ 20 min | 0.084 s |
+
+A run of N > 90 scenarios needs 3,890 staged races plus 11 finalists × (N − 90) (`estimate_races`; the CLI prints the 1000-scenario estimate at the measured rate, `estimate_runtime(seconds_per_race, races)`). Starting the pool costs about 10–15 s, so small runs gain less. **Target:** the 1000-scenario `final` run in under 10 minutes with the pool; it took 4 minutes with 12 workers.
+
+**Profiling** (cProfile, 10 races): the time is in `resolve_traffic` (≈ 58%: scalar NumPy calls in the overtaking model) and `choose_stops` (≈ 27%). Two per-call costs were removed without changing any draw: `laps_remaining_bucket` called `pd.cut` once per stop (≈ 8% of a race) and is now a plain bin lookup with the same right-closed bins, and `drs_enabled` used `np.vectorize` for one season per battle (≈ 10%) and now has a scalar path. A race is 17–28% faster (0.18–0.21 → 0.15 s on a loaded machine). The race snapshots, pit and overtake logs of seeds 0, 1 and 7, 40 forced-strategy rows (8 candidates × 5 seeds) and the 10-scenario optimiser table are byte-identical before and after.
+
+**Monza 2024, LEC, `final` run** (1000 scenarios, seeds 0–999, time score, risk weight 0.5): 136 → 47 → 17 (+15 refined, 19 kept) → 11 finalists; 376 green, 486 SC and 138 VSC-only scenarios; no invalid strategy.
+
+| Rank | Strategy | Score | Mean race time | Gap to rank 1 (paired SE) | Mean position | P(win) / P(podium) / P(top 10) | Time risk |
+|---|---|---|---|---|---|---|---|
+| 1 | `M-H_p23` (M23 → H30) | 4606.39 | 4594.4 s | 0 | 2.27 | 39.7 / 85.7 / 99.8% | 24.0 s |
+| 2 | `H-M_p27` (H27 → M26) | 4606.49 | 4593.8 s | −0.6 s (0.3) | 2.45 | 36.2 / 84.7 / 98.8% | 25.3 s |
+| 3 | `M-H_p21` (M21 → H32) | 4606.56 | 4594.8 s | +0.4 s (0.2) | 2.24 | 38.9 / 86.5 / 99.9% | 23.5 s |
+| 4 | `H-M_p28` (H28 → M25) | 4606.60 | 4593.9 s | −0.5 s (0.3) | 2.48 | 36.0 / 84.5 / 99.0% | 25.4 s |
+| 5 | `M-H_p24` (M24 → H29) | 4606.67 | 4594.5 s | +0.1 s (0.1) | 2.35 | 36.4 / 85.6 / 99.6% | 24.3 s |
+| best 2-stop | `H-H-M_p18-39` | 4621.86 | 4610.5 s | +16.0 s (0.4) | 4.52 | 8.3 / 43.2 / 94.0% | 22.8 s |
+| best 3-stop | `H-H-M-M_p15-30-42` | 4643.41 | 4633.5 s | +39.1 s (0.5) | 7.86 | 0.2 / 4.8 / 80.4% | 19.8 s |
+
+The 1000-scenario run confirms the Phase 8 result: one stop, with the best 2-stop 16.0 s and 2.25 places behind (17.1 s in the green and 15.5 s in the SC scenarios) and the best 3-stop 39.1 s behind. The top 5 one-stops are a **statistical tie**: their scores are within 0.3, and their race-time gaps to rank 1 are 0.1–0.6 s, within about 1–2.5 paired SE (0.14–0.27 s), with the risk term's noise not counted. `M-H_p23` ranks first, not a clear winner; the Hard-first `H-M_p27` has the lowest mean race time and leads the green scenarios, and `M-H_p21` leads the SC scenarios. With 100 scenarios `H-M_p27` came first, with 200 (Phase 8) `M-H_p21`.
+
+**Run:** `python -m src.monte_carlo --driver LEC --mode debug|quick|final [--scenarios N] [--seed 0] [--workers W] [--objective time|position] [--risk-weight 0.5]`. It prints the top 5 (with P(top 10)), the best of each stop count, the explanation, the best strategy's P(win) / P(podium) / P(top 10), the run time and the 1000-scenario estimate, and saves the two CSVs and the PNG. From Python: `run_monte_carlo(driver, circuit="monza", mode=None, n_scenarios=None, seed=0, objective="time", risk_weight=0.5, workers=1, progress=True, setup=None, log=print)` returns a `MonteCarloResult` (`driver, circuit, n_scenarios, seed, table, scenarios, races, elapsed`, and `by_kind` for `explain`).
 
 ## Tech Stack
 

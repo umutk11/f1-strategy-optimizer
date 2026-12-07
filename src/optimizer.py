@@ -105,26 +105,61 @@ def paired(rows, best_rows, column):
 
 # ---------------------------------------------------------------- search
 
+def run_jobs(setup, driver, jobs, report=None):
+    # In-process runner: jobs = [(candidate, seeds)], one evaluate_strategy
+    # table per job, in job order; report(done races, total races) after each.
+    total = sum(len(seeds) for _, seeds in jobs)
+    tables, done = [], 0
+    for candidate, seeds in jobs:
+        tables.append(evaluate_strategy(setup, driver, candidate, seeds))
+        done += len(seeds)
+        if report is not None:
+            report(done, total)
+    return tables
+
+
 class Evaluations:
-    # cached rows per candidate id and seed, so a later stage only adds seeds
-    def __init__(self, setup, driver):
+    # Cached rows per candidate id and seed, so a later stage only adds seeds.
+    # runner(jobs, report) runs a batch of (candidate, seeds) jobs and returns
+    # one table per job (run_jobs; a process pool in src.monte_carlo). Every
+    # race depends only on its candidate and seed, so any runner gives the
+    # same rows. progress(label, done, total) is passed to the runner as
+    # report, with label = the search stage.
+    def __init__(self, setup, driver, runner=None, progress=None):
         self.setup, self.driver = setup, driver
+        self.runner = runner or (lambda jobs, report: run_jobs(setup, driver, jobs, report))
+        self.progress = progress
+        self.label = "evaluate"
         self.rows = {}
         self.races = 0
 
-    def get(self, candidate, seeds):
-        have = self.rows.get(candidate.id)
-        missing = [s for s in seeds if have is None or s not in have.index]
-        if missing:
-            new = evaluate_strategy(self.setup, self.driver, candidate, missing).set_index("seed", drop=False)
+    def fill(self, candidates, seeds):
+        # run every missing (candidate, seed) pair in one batch
+        jobs = []
+        for c in candidates:
+            have = self.rows.get(c.id)
+            missing = [s for s in seeds if have is None or s not in have.index]
+            if missing:
+                jobs.append((c, missing))
+        if not jobs:
+            return
+        label = self.label
+        report = None if self.progress is None else (lambda done, total: self.progress(label, done, total))
+        for (candidate, missing), new in zip(jobs, self.runner(jobs, report)):
+            new = new.set_index("seed", drop=False)
+            have = self.rows.get(candidate.id)
             self.rows[candidate.id] = new if have is None else pd.concat([have, new])
             self.races += len(missing)
+
+    def get(self, candidate, seeds):
+        self.fill([candidate], seeds)
         return self.rows[candidate.id].loc[list(seeds)]
 
 
 def prune(candidates, evaluations, seeds, objective, risk_weight, keep_fraction=KEEP_FRACTION, guard_se=GUARD_SE,
           keep_at_least=TOP):
     # survivors in score order
+    evaluations.fill(candidates, seeds)
     rows = {c.id: evaluations.get(c, seeds) for c in candidates}
     scores = {c.id: score(rows[c.id], objective, risk_weight) for c in candidates}
     ranked = sorted(candidates, key=lambda c: scores[c.id])
@@ -154,17 +189,18 @@ def stage_seeds(n_scenarios, seed, stages=STAGE_SCENARIOS):
 
 def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objective="time",
            risk_weight=RISK_WEIGHT, bounds=None, stages=STAGE_SCENARIOS, refine_top=REFINE_TOP,
-           step=PIT_LAP_STEP, log=print):
+           step=PIT_LAP_STEP, log=print, runner=None, progress=None):
     # Staged search over the candidates on common scenario seeds. Returns the
     # Evaluations and the candidates that reached the full scenario count.
-    evaluations = Evaluations(setup, driver)
+    # runner / progress: see Evaluations (None = in-process, no progress).
+    evaluations = Evaluations(setup, driver, runner, progress)
     alive = list(candidates)
     total_laps = setup.circuit["total_laps"]
     schedule = stage_seeds(n_scenarios, seed, stages)
     for number, seeds in enumerate(schedule):
+        evaluations.label = f"stage {number + 1}"
         if number == len(schedule) - 1:
-            for c in alive:
-                evaluations.get(c, seeds)
+            evaluations.fill(alive, seeds)
             break
         before = len(alive)
         alive = prune(alive, evaluations, seeds, objective, risk_weight)
@@ -178,6 +214,7 @@ def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objectiv
                     if other.id not in known:
                         extra[other.id] = other
             before = len(alive) + len(extra)
+            evaluations.label = "refine"
             alive = prune(alive + list(extra.values()), evaluations, seeds, objective, risk_weight)
             log(f"refine: {len(extra)} neighbouring pit laps of the top {refine_top} -> {before} candidates "
                 f"x {len(seeds)} scenarios -> {len(alive)} kept ({evaluations.races} races so far)")
@@ -256,7 +293,8 @@ def explain(driver, table, by_kind, objective, n_scenarios):
 # ---------------------------------------------------------------- CLI
 
 def optimise(driver, circuit="monza", n_scenarios=SCENARIOS, seed=SEED, objective="time", risk_weight=RISK_WEIGHT,
-             step=PIT_LAP_STEP, setup=None, log=print):
+             step=PIT_LAP_STEP, setup=None, log=print, runner=None, progress=None):
+    # runner / progress: see Evaluations (src.monte_carlo passes a process pool)
     setup = setup or build_setup(circuit)
     if driver not in setup.start_tyre_age:
         raise ValueError(f"{driver} is not a simulated driver at {circuit} "
@@ -268,7 +306,7 @@ def optimise(driver, circuit="monza", n_scenarios=SCENARIOS, seed=SEED, objectiv
     log(f"{len(candidates)} candidate strategies (by stops {counts}), stint bounds {bounds}, pit-lap step {step}")
     started = time.perf_counter()
     evaluations, finalists = search(setup, driver, candidates, n_scenarios, seed, objective, risk_weight,
-                                    bounds=bounds, step=step, log=log)
+                                    bounds=bounds, step=step, log=log, runner=runner, progress=progress)
     seeds = list(range(seed, seed + n_scenarios))
     table = rank(finalists, evaluations, seeds, objective, risk_weight)
     by_kind = {kind: subset_table(finalists, evaluations, seeds, kind, objective, risk_weight)

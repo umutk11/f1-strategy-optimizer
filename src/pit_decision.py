@@ -293,7 +293,13 @@ def with_max_stint_limits(model, circuit):
 
 
 def laps_remaining_bucket(laps_remaining):
-    return str(pd.cut([laps_remaining], LAPS_REMAINING_BINS, labels=LAPS_REMAINING_LABELS)[0])
+    # one value, binned as pd.cut(LAPS_REMAINING_BINS) (right-closed; "nan"
+    # outside the bins). Called once per simulated stop: pd.cut was ~8% of a race.
+    if laps_remaining > LAPS_REMAINING_BINS[0]:
+        for upper, label in zip(LAPS_REMAINING_BINS[1:], LAPS_REMAINING_LABELS):
+            if laps_remaining <= upper:
+                return label
+    return "nan"
 
 
 def fit_compound_choice(laps):

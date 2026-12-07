@@ -113,6 +113,9 @@ def add_racing_lap_index(laps):
 
 
 def drs_enabled(season, racing_lap_index):
+    if np.ndim(season) == 0:
+        # one battle (the simulator): np.vectorize per call was ~10% of a race
+        return np.asarray(racing_lap_index) > DRS_LOCKOUT_LAPS.get(int(season), DRS_LOCKOUT_LAPS_DEFAULT)
     lockout = np.vectorize(lambda s: DRS_LOCKOUT_LAPS.get(int(s), DRS_LOCKOUT_LAPS_DEFAULT), otypes=[int])(season)
     return np.asarray(racing_lap_index) > lockout
 
