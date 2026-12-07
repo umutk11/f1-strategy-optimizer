@@ -221,7 +221,9 @@ def add_top10(table, scenarios):
 
 
 def run_monte_carlo(driver, circuit="monza", mode=None, n_scenarios=None, seed=0, objective="time",
-                    risk_weight=RISK_WEIGHT, workers=1, progress=True, setup=None, log=print):
+                    risk_weight=RISK_WEIGHT, workers=1, progress=True, setup=None, log=print,
+                    candidate_filter=None):
+    # candidate_filter: see optimizer.optimise (None = every candidate)
     n = scenario_count(mode, n_scenarios)
     if objective not in OBJECTIVES:
         raise ValueError(f"unknown objective {objective!r} (objectives: {', '.join(OBJECTIVES)})")
@@ -232,7 +234,8 @@ def run_monte_carlo(driver, circuit="monza", mode=None, n_scenarios=None, seed=0
     try:
         table, by_kind, evaluations, _ = optimise(driver, circuit, n, seed, objective, risk_weight, setup=setup,
                                                   log=log, runner=runner,
-                                                  progress=Progress(log) if progress else None)
+                                                  progress=Progress(log) if progress else None,
+                                                  candidate_filter=candidate_filter)
     finally:
         runner.close()
     elapsed = time.perf_counter() - started

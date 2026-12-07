@@ -293,8 +293,11 @@ def explain(driver, table, by_kind, objective, n_scenarios):
 # ---------------------------------------------------------------- CLI
 
 def optimise(driver, circuit="monza", n_scenarios=SCENARIOS, seed=SEED, objective="time", risk_weight=RISK_WEIGHT,
-             step=PIT_LAP_STEP, setup=None, log=print, runner=None, progress=None):
-    # runner / progress: see Evaluations (src.monte_carlo passes a process pool)
+             step=PIT_LAP_STEP, setup=None, log=print, runner=None, progress=None, candidate_filter=None):
+    # runner / progress: see Evaluations (src.monte_carlo passes a process pool).
+    # candidate_filter(candidate) -> bool keeps only some candidates (the
+    # dashboard's start tyre); None keeps all. The refine stage only moves pit
+    # laps, so its neighbours keep the compounds of the candidates kept.
     setup = setup or build_setup(circuit)
     if driver not in setup.start_tyre_age:
         raise ValueError(f"{driver} is not a simulated driver at {circuit} "
@@ -302,6 +305,10 @@ def optimise(driver, circuit="monza", n_scenarios=SCENARIOS, seed=SEED, objectiv
     bounds = setup_bounds(setup)
     start_age = setup.start_tyre_age[driver]
     candidates = generate_strategies(setup.circuit["total_laps"], bounds, start_age, step=step)
+    if candidate_filter is not None:
+        candidates = [c for c in candidates if candidate_filter(c)]
+        if not candidates:
+            raise ValueError("no candidate strategy passes the candidate filter")
     counts = pd.Series([c.stops for c in candidates]).value_counts().sort_index().to_dict()
     log(f"{len(candidates)} candidate strategies (by stops {counts}), stint bounds {bounds}, pit-lap step {step}")
     started = time.perf_counter()

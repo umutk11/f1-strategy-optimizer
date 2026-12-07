@@ -1,0 +1,377 @@
+import json
+from dataclasses import replace
+from functools import partial
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+
+from src.models import FINISHED, RETIRED, create_cars, format_gap
+from src.monte_carlo import run_monte_carlo
+from src.optimizer import TOP
+from src.pace_model import CIRCUITS_PATH
+from src.race_simulator import simulate_race, strategy_text
+from src.safety_car import KINDS, MAX_HAZARD, race_summary
+from src.strategy import as_stints
+from src.strategy_generator import generate_strategies, make_candidate, setup_bounds
+
+
+# Phase 10: pure helpers behind app/streamlit_app.py (the app only wires
+# widgets to these), so the dashboard's numbers and tables are testable.
+
+# circuits the app offers: key accepted by race_simulator.build_setup -> label
+CIRCUITS = {"monza": "Monza 2024 (Italian Grand Prix)"}
+COMPOUND_COLOURS = {"SOFT": "#DA291C", "MEDIUM": "#FFD12E", "HARD": "#F0F0EC"}
+COMPOUND_TEXT = {"SOFT": "#FFFFFF", "MEDIUM": "#1E1E1E", "HARD": "#1E1E1E"}
+STATUS_COLOURS = {FINISHED: "#1E7B3A", RETIRED: "#B3261E"}
+TEAM_COLOURS = {
+    "Ferrari": "#E80020", "McLaren": "#FF8000", "Mercedes": "#27F4D2", "Red Bull Racing": "#3671C6",
+    "Williams": "#64C4FF", "Haas F1 Team": "#B6BABD", "Aston Martin": "#229971", "RB": "#6692FF",
+    "Alpine": "#0093CC", "Kick Sauber": "#52E252",
+}
+PERIOD_STYLE = {"sc": ("#F5B700", 0.30, "SC"), "vsc": ("#F5B700", 0.24, "VSC")}
+TARGET_COLOUR = "#15151E"
+# wall time per race measured in the Phase 9 runs (README, Monte Carlo Run):
+# one process, and a pool of 8; a pool also costs ~12 s to start
+SECONDS_PER_RACE = {1: 0.084, 8: 0.022}
+POOL_START_S = 12.0
+SC_DRAWS = 2000
+TABLE_COLUMNS = {
+    "rank": "Rank", "id": "Plan", "strategy": "Stints", "stops": "Stops", "mean_race_time": "Mean race time (s)",
+    "time_gap": "Time vs best (s)", "mean_position": "Mean finish", "p_win": "Win %", "p_podium": "Podium %",
+    "p_top10": "Top 10 %", "risk_time": "Spread (s)",
+}
+
+
+# ---------------------------------------------------------------- inputs
+
+def drivers(setup):
+    # simulated drivers in grid order (pit-lane starters last)
+    return [car.driver for car in create_cars(setup.grid, setup.start_compounds)]
+
+
+def start_compounds(setup):
+    # dry compounds the race's pace model has data for (Medium and Hard at Monza 2024)
+    return [c for c in ("SOFT", "MEDIUM", "HARD") if c in setup.pace_model.compound_offset]
+
+
+def with_sc_scale(setup, factor):
+    # A copy of setup with every SC and VSC call hazard times factor (capped
+    # as in safety_car.circuit_sc_params). 1.0 gives the same hazards, so the
+    # same races; 0 gives green races only. The input setup is not changed.
+    factor = float(factor)
+    if factor < 0:
+        raise ValueError(f"the SC factor must be >= 0, got {factor}")
+    if setup.safety_car is None:
+        return replace(setup)
+    params = setup.safety_car
+    hazard = {kind: {b: min(p * factor, MAX_HAZARD) for b, p in params["hazard"][kind].items()} for kind in KINDS}
+    return replace(setup, safety_car={**params, "hazard": hazard})
+
+
+def sc_probability(setup, draws=SC_DRAWS, seed=0):
+    # P(at least one SC / VSC / either) for one race at the setup's hazards
+    if setup.safety_car is None:
+        return {"p_any_sc": 0.0, "p_any_vsc": 0.0, "p_any_neutralisation": 0.0}
+    summary = race_summary(setup.safety_car, setup.circuit["total_laps"], np.random.default_rng(seed), draws)
+    return {key: summary[key] for key in ("p_any_sc", "p_any_vsc", "p_any_neutralisation")}
+
+
+def first_compound_is(compound, candidate):
+    return candidate.compounds[0] == compound
+
+
+def candidate_filter(start_compound):
+    # a picklable filter on the first stint's compound (None = every candidate)
+    return None if start_compound is None else partial(first_compound_is, start_compound)
+
+
+def candidate_count(setup, driver, start_compound=None, bounds=None):
+    bounds = bounds or setup_bounds(setup)
+    candidates = generate_strategies(setup.circuit["total_laps"], bounds, setup.start_tyre_age[driver])
+    return sum(1 for c in candidates if start_compound is None or c.compounds[0] == start_compound)
+
+
+def estimated_races(n_candidates, n_scenarios):
+    # Races of a staged search (optimizer.search), scaled from the Monza run
+    # of 136 candidates: 136 x 10, 47 x 20 (+15 refined x 30), 19 x 60, then
+    # 11 finalists on the rest. A rough guide for the runtime hint only.
+    n = int(n_scenarios)
+    if n <= 10:
+        return n_candidates * n
+    if n <= 30:
+        races = 1360 + 47 * (n - 10)
+    elif n <= 90:
+        races = 1360 + 940 + 450 + 19 * (n - 30)
+    else:
+        races = 3890 + 11 * (n - 90)
+    return int(round(races * n_candidates / 136))
+
+
+def estimated_runtime(races, workers=1):
+    # seconds, from the measured per-race times (pool start included)
+    if workers <= 1:
+        return races * SECONDS_PER_RACE[1]
+    per_race = SECONDS_PER_RACE[8] * 8 / min(workers, 8) if workers < 8 else SECONDS_PER_RACE[8]
+    return POOL_START_S + races * per_race
+
+
+# ---------------------------------------------------------------- search
+
+def circuit_key(setup):
+    # the config/circuits.json key of the setup's circuit (RaceSetup keeps only its entry)
+    with open(CIRCUITS_PATH, encoding="utf-8") as file:
+        circuits = json.load(file)
+    return next((key for key, entry in circuits.items() if entry == setup.circuit), "monza")
+
+
+def run_strategy_search(setup, driver, n_scenarios, seed=0, start_compound=None, workers=1, log=None):
+    # the Phase 9 run, limited to plans whose first stint is on start_compound
+    return run_monte_carlo(driver, circuit=circuit_key(setup), n_scenarios=n_scenarios, seed=seed,
+                           workers=workers, progress=log is not None, setup=setup,
+                           log=log or (lambda message: None), candidate_filter=candidate_filter(start_compound))
+
+
+def best_strategy_card(result):
+    best = result.table.iloc[0]
+    others = result.table.iloc[1:]
+    close = others[others["time_gap"].abs() <= 2 * others["time_gap_se"].clip(lower=0.1)]
+    if len(result.table) == 1:
+        verdict = "It was the only plan left to compare."
+    elif len(close):
+        verdict = (f"{len(close)} other plan{'s are' if len(close) > 1 else ' is'} within the simulation's noise "
+                   f"of it, so treat the top of the table as a near tie.")
+    else:
+        verdict = "No other plan came within the simulation's noise of it."
+    stops = int(best["stops"])
+    explanation = (f"Across {result.n_scenarios} simulated races, {result.driver} on {best['strategy']} "
+                   f"({stops} stop{'s' if stops != 1 else ''}) had the best score: the lowest race time "
+                   f"after a small penalty for an unpredictable result. Average finish P{best['mean_position']:.1f}, "
+                   f"winning {100 * best['p_win']:.0f}% of the races. {verdict}")
+    return {
+        "id": best["id"],
+        "strategy": best["strategy"],
+        "stops": stops,
+        "mean_race_time": float(best["mean_race_time"]),
+        "risk_time": float(best["risk_time"]),
+        "mean_position": float(best["mean_position"]),
+        "p_win": float(best["p_win"]),
+        "p_podium": float(best["p_podium"]),
+        "p_top10": float(best["p_top10"]),
+        "explanation": explanation,
+    }
+
+
+def top_table(result, top=TOP):
+    table = result.table.head(top)[list(TABLE_COLUMNS)].rename(columns=TABLE_COLUMNS)
+    for column in ("Win %", "Podium %", "Top 10 %"):
+        table[column] = (100 * table[column]).round(1)
+    for column in ("Mean race time (s)", "Time vs best (s)", "Spread (s)"):
+        table[column] = table[column].round(1)
+    table["Mean finish"] = table["Mean finish"].round(2)
+    return table.reset_index(drop=True)
+
+
+def strategy_stints(setup, driver, candidate_id):
+    # the stints of a candidate id ("M-H_p23"), as strategy_generator builds them
+    names = {c[0]: c for c in ("SOFT", "MEDIUM", "HARD")}
+    compounds, laps = candidate_id.split("_p")
+    return make_candidate([names[c] for c in compounds.split("-")], [int(lap) for lap in laps.split("-")],
+                          setup.circuit["total_laps"], setup.start_tyre_age[driver]).stints
+
+
+def example_seeds(result, candidate_id):
+    # {label: seed} of the candidate's scenario closest to its median time vs
+    # the field, overall and per race kind (a typical race to replay); a seed
+    # already picked for an earlier label is not offered again
+    rows = result.scenarios[result.scenarios["id"].eq(candidate_id)]
+    picks = {}
+    for label, subset in (("Typical race", rows), ("Typical race with a Safety Car", rows[rows["kind"].eq("sc")]),
+                          ("Typical green race", rows[rows["kind"].eq("green")])):
+        if len(subset):
+            distance = (subset["time_vs_field"] - subset["time_vs_field"].median()).abs()
+            seed = int(subset.loc[distance.idxmin(), "seed"])
+            if seed not in picks.values():
+                picks[label] = seed
+    return picks
+
+
+def replay_race(setup, driver, strategy_stints, seed):
+    # one race with driver forced onto the strategy (same seed = same race as in the search)
+    return simulate_race(setup, np.random.default_rng(seed), forced_strategies={driver: as_stints(strategy_stints)},
+                         scenario_id=f"dashboard_{seed}")
+
+
+# ---------------------------------------------------------------- timing table
+
+def final_timing_table(sim):
+    rows, ahead = [], None
+    for car in sim.race.cars:
+        if ahead is None:
+            interval = format_gap(0.0, 0, car.status)
+        else:
+            interval = format_gap(car.interval_to_ahead, max(car.laps_down - ahead.laps_down, 0), car.status)
+        strategy = sim.strategies.get(car.driver)
+        rows.append({
+            "Pos": car.position,
+            "Driver": car.driver,
+            "Team": car.team,
+            "Gap to leader": format_gap(car.gap_to_leader, car.laps_down, car.status),
+            "Interval": interval,
+            "Compound": car.compound,
+            "Tyre age": car.tyre_age,
+            "Stops": car.pit_stops,
+            "Strategy": strategy_text(strategy) if strategy else "-",
+            "Status": car.status,
+        })
+        ahead = car
+    return pd.DataFrame(rows)
+
+
+def compound_style(value):
+    colour = COMPOUND_COLOURS.get(value)
+    return f"background-color: {colour}; color: {COMPOUND_TEXT[value]}; font-weight: 600" if colour else ""
+
+
+def status_style(value):
+    colour = STATUS_COLOURS.get(value)
+    return f"color: {colour}; font-weight: 600" if colour else ""
+
+
+def style_timing_table(df):
+    styler = df.style.map(compound_style, subset=["Compound"]).map(status_style, subset=["Status"])
+    return styler.hide(axis="index")
+
+
+# ---------------------------------------------------------------- charts
+
+def driver_laps(sim, driver):
+    return sim.snapshots[sim.snapshots["driver"].eq(driver)].sort_values("lap")
+
+
+def mark_periods(figure, sim, layer="below"):
+    # shaded bands over the SC and VSC laps (call lap to last lap)
+    for period in sim.neutralisations:
+        colour, opacity, label = PERIOD_STYLE[period.kind]
+        figure.add_vrect(x0=period.start_lap - 0.5, x1=period.end_lap + 0.5, fillcolor=colour, opacity=opacity,
+                         line_width=0, layer=layer, annotation_text=label, annotation_position="top left",
+                         annotation_font_size=11, annotation_font_color="#6B5200")
+    return figure
+
+
+def base_layout(figure, title, y_title, height=380):
+    figure.update_layout(
+        title={"text": title, "x": 0, "xanchor": "left", "font": {"size": 15}},
+        template="plotly_white", height=height, plot_bgcolor="#FFFFFF", paper_bgcolor="#FFFFFF",
+        margin={"l": 60, "r": 20, "t": 56, "b": 46},
+        hovermode="x unified", legend={"orientation": "h", "y": -0.18, "x": 0},
+        font={"family": "Inter, Segoe UI, Helvetica, Arial, sans-serif", "size": 12, "color": "#2B2D31"},
+    )
+    figure.update_xaxes(title_text="Lap", showgrid=False, zeroline=False)
+    figure.update_yaxes(title_text=y_title, gridcolor="#ECECEC", zeroline=False)
+    return figure
+
+
+def gap_to_leader_figure(sim, driver):
+    laps = driver_laps(sim, driver)
+    figure = go.Figure(go.Scatter(x=laps["lap"], y=laps["gap_to_leader"], mode="lines", name=driver,
+                                  line={"color": TARGET_COLOUR, "width": 2.5},
+                                  hovertemplate="Lap %{x}: %{y:.1f} s behind the leader<extra></extra>"))
+    pits = laps[laps["pit_in"]]
+    figure.add_trace(go.Scatter(x=pits["lap"], y=pits["gap_to_leader"], mode="markers", name="Pit stop",
+                                marker={"symbol": "triangle-down", "size": 11, "color": "#DA291C"},
+                                hovertemplate="Pit stop on lap %{x}<extra></extra>"))
+    base_layout(figure, f"{driver}: gap to the leader", "Seconds behind the leader")
+    figure.update_yaxes(rangemode="tozero")
+    return mark_periods(figure, sim)
+
+
+def interval_figure(sim, driver):
+    laps = driver_laps(sim, driver)
+    # a leading car has no car ahead (interval 0): break the line on those laps
+    interval = laps["interval_to_ahead"].where(laps["position"].ne(1))
+    figure = go.Figure(go.Scatter(x=laps["lap"], y=interval, mode="lines", name=driver,
+                                  line={"color": TARGET_COLOUR, "width": 2.5},
+                                  hovertemplate="Lap %{x}: %{y:.2f} s to the car ahead<extra></extra>"))
+    leading = laps[laps["position"].eq(1)]
+    if len(leading):
+        figure.add_trace(go.Scatter(x=leading["lap"], y=[0.0] * len(leading), mode="markers", name="Leading",
+                                    marker={"symbol": "line-ew-open", "size": 12, "color": "#1E7B3A",
+                                            "line": {"width": 3}},
+                                    hovertemplate="Lap %{x}: leading the race<extra></extra>"))
+    figure.add_hline(y=1.0, line_dash="dot", line_color="#8A8D93",
+                     annotation_text="1 s: DRS range", annotation_position="top right", annotation_font_size=11)
+    base_layout(figure, f"{driver}: interval to the car ahead", "Seconds to the car ahead")
+    figure.update_yaxes(rangemode="tozero")
+    return mark_periods(figure, sim)
+
+
+def position_figure(sim, drivers=None, highlight=None):
+    # position per lap (P1 at the top) in team colours, the second driver of a
+    # team dashed; highlight (the target driver) is drawn bold, the rest faded
+    chosen = drivers or [car.driver for car in sim.race.cars]
+    teams = {car.driver: car.team for car in sim.race.cars}
+    seen, figure = set(), go.Figure()
+    for driver in chosen:
+        laps = driver_laps(sim, driver)
+        team = teams.get(driver, "")
+        bold = driver == highlight
+        dash = "dash" if team in seen and not bold else "solid"
+        seen.add(team)
+        figure.add_trace(go.Scatter(x=laps["lap"], y=laps["position"], mode="lines", name=driver,
+                                    line={"color": TEAM_COLOURS.get(team, "#8A8D93"), "width": 4 if bold else 1.6,
+                                          "dash": dash},
+                                    opacity=1.0 if bold or highlight is None else 0.45,
+                                    hovertemplate=f"{driver} P%{{y}}<extra></extra>"))
+    base_layout(figure, "Positions lap by lap", "Position", height=480)
+    figure.update_yaxes(range=[len(sim.race.cars) + 0.5, 0.5], dtick=1)
+    figure.update_layout(hovermode="closest", legend={"orientation": "v", "y": 1, "x": 1.01})
+    return mark_periods(figure, sim)
+
+
+def stint_rows(sim):
+    # one row per stint and car: (driver, compound, first lap, last lap)
+    log = sim.pit_log
+    rows = []
+    for car in sim.race.cars:
+        start = 1
+        stops = log[log["driver"].eq(car.driver)].sort_values("lap") if len(log) else log
+        for stop in stops.itertuples(index=False):
+            rows.append({"driver": car.driver, "compound": stop.old_compound, "start": start, "end": int(stop.lap)})
+            start = int(stop.lap) + 1
+        rows.append({"driver": car.driver, "compound": car.compound, "start": start, "end": car.lap})
+    return pd.DataFrame(rows, columns=["driver", "compound", "start", "end"])
+
+
+def stint_timeline_figure(sim):
+    # a bar per car in finishing order, one segment per stint in its compound colour
+    stints = stint_rows(sim)
+    order = [car.driver for car in sim.race.cars]
+    figure = go.Figure()
+    for compound, colour in COMPOUND_COLOURS.items():
+        part = stints[stints["compound"].eq(compound)]
+        if not len(part):
+            continue
+        figure.add_trace(go.Bar(
+            y=part["driver"], x=part["end"] - part["start"] + 1, base=part["start"] - 0.5, orientation="h",
+            name=compound.title(), marker={"color": colour, "line": {"color": "#2B2D31", "width": 1}},
+            customdata=np.column_stack([part["start"], part["end"]]),
+            hovertemplate=f"%{{y}} {compound.title()}: laps %{{customdata[0]}}-%{{customdata[1]}}<extra></extra>"))
+    base_layout(figure, "Tyre stints and pit stops", "", height=max(360, 26 * len(order) + 120))
+    figure.update_yaxes(categoryorder="array", categoryarray=order[::-1], title_text=None, showgrid=False)
+    figure.update_layout(barmode="overlay", hovermode="closest", bargap=0.35)
+    figure.update_xaxes(range=[0.5, sim.race.total_laps + 0.5])
+    # over the bars, which would hide a band drawn below them
+    return mark_periods(figure, sim, layer="above")
+
+
+# ---------------------------------------------------------------- downloads
+
+def results_csv(result, kind="table"):
+    # "table": the ranked finalists (top 5 first); "scenarios": one row per finalist x seed
+    frame = result.scenarios if kind == "scenarios" else result.table
+    return frame.to_csv(index=False).encode("utf-8")
+
+
+def timing_csv(sim):
+    return final_timing_table(sim).to_csv(index=False).encode("utf-8")

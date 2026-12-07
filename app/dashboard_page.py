@@ -1,0 +1,213 @@
+# The dashboard page (Phase 10), run by app/streamlit_app.py.
+import os
+import time
+
+import streamlit as st
+
+from src import dashboard
+from src.race_simulator import build_setup
+from src.strategy_generator import setup_bounds
+
+
+SIMULATION_COUNTS = [10, 25, 50, 100, 200, 500, 1000]
+DEFAULT_DRIVER = "LEC"
+TYRE_LABELS = {"Any": None, "Medium": "MEDIUM", "Hard": "HARD", "Soft": "SOFT"}
+
+
+@st.cache_resource(show_spinner="Loading the race model…")
+def load_setup(circuit):
+    return build_setup(circuit)
+
+
+@st.cache_resource(show_spinner=False)
+def load_bounds(circuit):
+    return setup_bounds(load_setup(circuit))
+
+
+@st.cache_data(show_spinner=False, max_entries=64)
+def sc_chances(circuit, factor):
+    return dashboard.sc_probability(dashboard.with_sc_scale(load_setup(circuit), factor))
+
+
+def duration_text(seconds):
+    if seconds < 90:
+        return f"about {max(5, round(seconds / 5) * 5):.0f} seconds"
+    return f"about {seconds / 60:.0f} minutes"
+
+
+def main():
+    st.set_page_config(page_title="Pit strategy optimiser", page_icon=":material/sports_score:", layout="wide")
+
+    if "run" not in st.session_state:
+        st.session_state.run = None        # the last search: its settings and MonteCarloResult
+        st.session_state.replays = {}      # (settings, plan, seed) -> SimulatedRace
+
+    st.title("Pit strategy optimiser")
+    st.markdown(
+        "Pick a driver and the simulator races the Grand Prix hundreds of times, each time with different luck: "
+        "Safety Cars, traffic, pit-stop times and pace. It tries every sensible pit-stop plan for your driver and "
+        "shows which one gives the best result on average, and how a typical race with that plan plays out."
+    )
+
+    # ---------------------------------------------------------------- sidebar: settings
+
+    with st.sidebar:
+        st.header("Race settings")
+        circuit = st.selectbox("Circuit", list(dashboard.CIRCUITS), format_func=dashboard.CIRCUITS.get,
+                               help="The race the simulator is fitted to. More circuits need their own lap data.")
+        setup = load_setup(circuit)
+        teams = dict(zip(setup.grid["Abbreviation"], setup.grid["TeamName"]))
+        driver_options = dashboard.drivers(setup)
+        driver = st.selectbox("Driver", driver_options,
+                              index=driver_options.index(DEFAULT_DRIVER) if DEFAULT_DRIVER in driver_options else 0,
+                              format_func=lambda d: f"{d} ({teams[d]})",
+                              help="The car whose pit stops you plan. Listed in starting-grid order. "
+                                   "Every other car follows its own pit-stop model.")
+        tyre_options = ["Any"] + [label for label, c in TYRE_LABELS.items() if c in dashboard.start_compounds(setup)]
+        tyre = st.segmented_control("Starting tyre", tyre_options, default="Any", required=True,
+                                    help="Limit the plans to ones that start on this tyre. "
+                                         "'Any' compares every starting tyre.")
+        start_compound = TYRE_LABELS[tyre]
+
+        sc_factor = st.slider("Safety Car likelihood", 0.0, 3.0, 1.0, 0.25, format="%.2fx",
+                              help="1x is the rate seen in the 2023-2024 dry races. 0x means no Safety Car or "
+                                   "Virtual Safety Car at all; 2x makes them twice as likely on every lap.")
+        chances = sc_chances(circuit, sc_factor)
+        st.caption(f"Chance of at least one Safety Car in the race: **{100 * chances['p_any_sc']:.0f}%** "
+                   f"(Virtual Safety Car: {100 * chances['p_any_vsc']:.0f}%)")
+
+        n_scenarios = st.select_slider("Number of simulated races", SIMULATION_COUNTS, value=100,
+                                       help="More races give a more reliable answer but take longer. "
+                                            "10 is a quick look; 1000 is the full study.")
+        with st.expander("Advanced"):
+            workers = st.number_input("Parallel processes", 1, os.cpu_count() or 1, min(8, os.cpu_count() or 1),
+                                      help="CPU cores used for the simulation. 1 runs in this process.")
+            seed = st.number_input("Random seed", 0, 10**6, 0,
+                                   help="The same seed and settings always give the same races.")
+        n_candidates = dashboard.candidate_count(setup, driver, start_compound, load_bounds(circuit))
+        races = dashboard.estimated_races(n_candidates, n_scenarios)
+        st.caption(f"{n_candidates} pit-stop plans to compare, roughly {races:,} races to simulate: "
+                   f"{duration_text(dashboard.estimated_runtime(races, workers))}.")
+        run_clicked = st.button("Run simulation", type="primary", icon=":material/play_arrow:", width="stretch")
+
+    settings = (circuit, driver, start_compound, sc_factor, n_scenarios, int(seed))
+
+    # ---------------------------------------------------------------- run
+
+    if run_clicked:
+        sim_setup = dashboard.with_sc_scale(setup, sc_factor)
+        with st.status(f"Simulating {driver}'s plans over {n_scenarios} races…", expanded=True) as status:
+            started = time.perf_counter()
+            try:
+                result = dashboard.run_strategy_search(sim_setup, driver, n_scenarios, seed=int(seed),
+                                                       start_compound=start_compound, workers=int(workers),
+                                                       log=status.write)
+            except ValueError as error:
+                status.update(label="The simulation could not run", state="error")
+                st.error(str(error))
+                st.stop()
+            elapsed = time.perf_counter() - started
+            status.update(label=f"Done: {result.races:,} races in {elapsed:.0f} s", state="complete", expanded=False)
+        st.session_state.run = {"settings": settings, "setup": sim_setup, "result": result, "elapsed": elapsed}
+        st.session_state.replays = {}
+
+    run = st.session_state.run
+    if run is None:
+        st.info("Choose a driver and the settings on the left, then press **Run simulation**. "
+                "A run with 10 races is enough to try the dashboard; the sidebar shows how long a run is "
+                "expected to take.",
+                icon=":material/flag:")
+        st.stop()
+
+    result = run["result"]
+    if run["settings"] != settings:
+        st.warning("The settings have changed since this run. Press **Run simulation** to update the results.",
+                   icon=":material/sync_problem:")
+
+    # ---------------------------------------------------------------- best strategy
+
+    card = dashboard.best_strategy_card(result)
+    with st.container(border=True):
+        st.subheader(f"Recommended plan for {result.driver}: {card['strategy']}")
+        st.caption(f"Plan {card['id']}. Each step is a tyre and the laps run on it; for example M23 means "
+                   f"23 laps on the Medium tyre, and (+1) marks a set that already had "
+                   f"1 lap on it when it was fitted. Based on {result.n_scenarios} simulated races.")
+        with st.container(horizontal=True):
+            st.metric("Pit stops", card["stops"], border=True)
+            st.metric("Average finish", f"P{card['mean_position']:.1f}", border=True)
+            st.metric("Win", f"{100 * card['p_win']:.0f}%", border=True)
+            st.metric("Podium", f"{100 * card['p_podium']:.0f}%", border=True)
+            st.metric("Top 10", f"{100 * card['p_top10']:.0f}%", border=True)
+            st.metric("Spread vs the field", f"{card['risk_time']:.1f} s", border=True,
+                      help="How much the race time against the rest of the field varies from race to race. "
+                           "Lower means a more predictable result.")
+        st.markdown(card["explanation"])
+
+    # ---------------------------------------------------------------- top 5
+
+    st.subheader("Top 5 plans")
+    st.caption("Ranked by average race time plus a small penalty for an unpredictable result. "
+               "'Time vs best' is the average difference to the first plan over the same races.")
+    st.dataframe(
+        dashboard.top_table(result), hide_index=True,
+        column_config={
+            "Win %": st.column_config.NumberColumn(format="%.1f%%"),
+            "Podium %": st.column_config.NumberColumn(format="%.1f%%"),
+            "Top 10 %": st.column_config.NumberColumn(format="%.1f%%"),
+            "Time vs best (s)": st.column_config.NumberColumn(format="%+.1f"),
+        },
+    )
+
+    # ---------------------------------------------------------------- one race
+
+    st.subheader("A race with this plan")
+    plans = result.table["id"].head(5).tolist()
+    plan_text = dict(zip(result.table["id"], result.table["strategy"]))
+    with st.container(horizontal=True):
+        plan = st.selectbox("Plan", plans, format_func=lambda p: f"{plan_text[p]} ({p})",
+                            help="Replay one of the top 5 plans.")
+        examples = dashboard.example_seeds(result, plan)
+        example = st.selectbox("Race", list(examples),
+                               help="A typical race is the simulated race whose result is closest to the plan's "
+                                    "average. The race is the same one the optimiser scored.")
+    race_seed = examples[example]
+    replay_key = (run["settings"], plan, race_seed)
+    if replay_key not in st.session_state.replays:
+        stints = dashboard.strategy_stints(run["setup"], result.driver, plan)
+        st.session_state.replays[replay_key] = dashboard.replay_race(run["setup"], result.driver, stints, race_seed)
+    sim = st.session_state.replays[replay_key]
+
+    periods = ", ".join(f"{'Safety Car' if p.kind == 'sc' else 'Virtual Safety Car'} on laps {p.start_lap}-{p.end_lap}"
+                        for p in sim.neutralisations)
+    st.caption(f"Simulated race {race_seed}. {periods + '.' if periods else 'No Safety Car in this race.'} "
+               f"Shaded bands on the charts mark these laps.")
+
+    with st.container(border=True):
+        st.markdown("**Final classification**")
+        st.caption("Compound and tyre age are for the set on the car at the flag. In the strategy, (+1) "
+                   "marks a set that already had 1 lap on it when it was fitted.")
+        st.dataframe(dashboard.style_timing_table(dashboard.final_timing_table(sim)), hide_index=True,
+                     height="content")
+
+    left, right = st.columns(2)
+    with left:
+        st.plotly_chart(dashboard.gap_to_leader_figure(sim, result.driver), theme=None)
+    with right:
+        st.plotly_chart(dashboard.interval_figure(sim, result.driver), theme=None)
+    st.plotly_chart(dashboard.position_figure(sim, highlight=result.driver), theme=None)
+    st.plotly_chart(dashboard.stint_timeline_figure(sim), theme=None)
+
+    # ---------------------------------------------------------------- downloads
+
+    st.subheader("Download")
+    with st.container(horizontal=True):
+        st.download_button("Ranked plans (CSV)", dashboard.results_csv(result),
+                           f"plans_{result.driver}_{result.n_scenarios}.csv", "text/csv", icon=":material/download:")
+        st.download_button("Every simulated race (CSV)", dashboard.results_csv(result, "scenarios"),
+                           f"races_{result.driver}_{result.n_scenarios}.csv", "text/csv", icon=":material/download:")
+        st.download_button("This race's classification (CSV)", dashboard.timing_csv(sim),
+                           f"classification_{result.driver}_race{race_seed}.csv", "text/csv",
+                           icon=":material/download:")
+    st.caption(f"Last run: {result.races:,} races in {run['elapsed']:.0f} s. This is a learning project, "
+               f"not a forecast: the model is fitted to the 2024 race and its rivals follow fixed habits.")
+

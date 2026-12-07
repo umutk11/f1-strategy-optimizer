@@ -942,6 +942,51 @@ The 1000-scenario run confirms the Phase 8 result: one stop, with the best 2-sto
 
 **Run:** `python -m src.monte_carlo --driver LEC --mode debug|quick|final [--scenarios N] [--seed 0] [--workers W] [--objective time|position] [--risk-weight 0.5]`. It prints the top 5 (with P(top 10)), the best of each stop count, the explanation, the best strategy's P(win) / P(podium) / P(top 10), the run time and the 1000-scenario estimate, and saves the two CSVs and the PNG. From Python: `run_monte_carlo(driver, circuit="monza", mode=None, n_scenarios=None, seed=0, objective="time", risk_weight=0.5, workers=1, progress=True, setup=None, log=print)` returns a `MonteCarloResult` (`driver, circuit, n_scenarios, seed, table, scenarios, races, elapsed`, and `by_kind` for `explain`).
 
+## Dashboard (Phase 10)
+
+A Streamlit app on top of the Phase 9 run, for readers who do not use the command line. `src/dashboard.py` holds every number, table and chart as plain functions (tested without Streamlit); `app/dashboard_page.py` only wires the widgets to them, and `app/streamlit_app.py` is the entry point.
+
+**Run** (from the repository root, after `pip install -r requirements.txt` in a Python 3.11+ virtual environment):
+
+```
+streamlit run app/streamlit_app.py
+```
+
+It opens at `http://localhost:8501`. The entry point adds the repository root to `sys.path`, so the `src.` imports work from any working directory. The setup (`build_setup`, ~1.5 s) is cached with `st.cache_resource`; the last run and its replayed races are kept in `st.session_state`, so moving a widget does not recompute anything until **Run simulation** is pressed (a banner says when the shown results no longer match the settings).
+
+**Settings (sidebar):**
+
+- **Circuit**: the circuits in `dashboard.CIRCUITS` (Monza 2024 only: the data and models are fitted to that race).
+- **Driver**: the target driver, in grid order (`dashboard.drivers`). Every other car uses the pit decision model.
+- **Starting tyre**: Any, or one of the dry compounds the race's pace model knows (`dashboard.start_compounds`: Medium and Hard at Monza). A choice keeps only the candidates whose first stint is on that tyre (`optimise(..., candidate_filter=...)`; the refine stage only moves pit laps, so its neighbours keep the compounds). At Monza that is 74 Medium-first and 62 Hard-first of the 136 candidates.
+- **Safety Car likelihood**: a multiplier on the data-driven SC and VSC call hazards of every lap (`dashboard.with_sc_scale(setup, factor)`, capped at 0.9 per lap as in `circuit_sc_params`). 1x is the fitted model and gives byte-identical races (checked on seeds 0, 1 and 7: snapshots, pit and overtake logs); 0x gives green races only. Durations, lap-time factors and pit-loss factors are unchanged. The caption shows the resulting chance of at least one SC (and VSC) in the race, from 2,000 sampled races (`dashboard.sc_probability`): 0x 0%, 0.5x 27%, 1x 47%, 2x 76% at Monza.
+- **Number of simulated races**: 10 to 1000 scenarios (seeds `seed` … `seed + N − 1`). The caption gives the number of candidate plans, a rough race count (`estimated_races`, scaled from the 136-candidate Monza run) and a runtime hint from the measured per-race times of Phase 9 (`estimated_runtime`).
+- **Advanced**: parallel processes (default min(8, CPUs); 1 runs in-process) and the random seed.
+
+**Sections:**
+
+- **Recommended plan** (`best_strategy_card`): the rank-1 plan in stint notation (M23 → H30 = 23 laps on Medium, then 30 on Hard), its stops, average finish, P(win) / P(podium) / P(top 10), the spread of its time vs the field (the risk term of the score) and a plain-language explanation that says when other plans are within 2 paired standard errors (a near tie).
+- **Top 5 plans** (`top_table`): rank, plan id, stints, stops, mean race time, time vs the best plan, mean finish, win / podium / top-10 %, spread.
+- **A race with this plan**: choose one of the top 5 plans and a typical race: the scenario whose time vs the field is closest to the plan's median, overall, among the SC races and among the green races (`example_seeds`; a race already offered under an earlier label is not repeated, so at 0x there is no separate green race). The race is replayed with the plan forced on the target (`replay_race`, the same seed as in the search, so it is the race the optimiser scored). It shows:
+  - the final classification (`final_timing_table`, styled by `style_timing_table`): position, driver, team, gap to the leader and interval in the timing-screen format (`+8.782`, `+1 LAP`, `DNF`), the compound on the car at the flag (Soft red, Medium yellow, Hard white), its age, stops, strategy (`(+1)` = a set that already had 1 lap on it when fitted) and status;
+  - the target's gap to the leader (pit stops marked) and its interval to the car ahead (with the 1 s DRS line; the line breaks on laps it leads, marked "Leading");
+  - every car's position lap by lap in team colours (the target bold, team-mates dashed);
+  - the tyre stints and pit stops of every car (`stint_timeline_figure`).
+  Every chart shades the SC laps (darker) and VSC laps (lighter), from the call lap to the last lap.
+- **Download**: the ranked plans (`results_csv`, the full finalist table), every simulated race (`results_csv(result, "scenarios")`) and the replayed race's classification (`timing_csv`).
+
+**Process pool and Streamlit.** Streamlit runs the entry script as `__main__`, and on Windows every pool worker imports the main module again (spawn). The entry point therefore does nothing behind its `if __name__ == "__main__"` guard except add the root to `sys.path`; without it each worker re-ran the whole app and the pool hung.
+
+**Run time in the app** (Monza, LEC, all starting tyres, 8 processes, development machine with other jobs running): 10 scenarios (1,360 races) in 66–72 s; 100 scenarios (4,000 races) in 193 s (Phase 9 measured 87 s on a quieter machine). Its top plan, `H-M_p27`, matches the Phase 9 100-scenario run.
+
+**Limitations:**
+
+- Everything in the Strategy Optimiser and Monte Carlo limitations applies: Monza 2024 only, a fixed plan chosen before the start, rivals that do not optimise.
+- The SC slider scales how often a period is called, not how long it lasts or how much time it costs.
+- The runtime hint is a rough guide from earlier measurements; the real time depends on the machine and its load (pool start-up adds about 10–15 s).
+- One run at a time per browser session; a run blocks that session until it finishes (other sessions can still use the app).
+- The replayed race is one scenario out of N: it shows how the plan can play out, not a forecast.
+
 ## Tech Stack
 
 - Python 3.11+
@@ -966,7 +1011,6 @@ The goal is to build a transparent and explainable decision-support simulator ra
 - Circuit-specific overtaking and pit-loss models
 - More advanced tyre-degradation models
 - Historical backtesting across multiple seasons
-- Interactive strategy comparison dashboard
 
 ## Author
 
