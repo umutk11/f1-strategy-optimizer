@@ -1,0 +1,320 @@
+import argparse
+import math
+import time
+
+import numpy as np
+import pandas as pd
+
+from src.models import FINISHED, OUTPUTS_DIR
+from src.race_simulator import build_setup, race_kind, simulate_race, strategy_text
+from src.strategy import as_stints
+from src.strategy_generator import PIT_LAP_STEP, Candidate, generate_strategies, neighbours, setup_bounds
+
+
+SEED = 0
+SCENARIOS = 200
+RISK_WEIGHT = 0.5
+TOP = 5
+# objective: (per-scenario value that is averaged, per-scenario value whose std is the risk)
+OBJECTIVES = {"time": ("race_time", "time_vs_field"), "position": ("position", "position")}
+# Successive halving: cumulative scenarios of each stage before the full count.
+# Every stage keeps the best KEEP_FRACTION, every candidate within GUARD_SE
+# paired standard errors of the best and the best of each stop count.
+STAGE_SCENARIOS = (10, 30, 90)
+KEEP_FRACTION = 1 / 3
+GUARD_SE = 2.0
+# after the second stage the best few are refined to the pit laps between the grid's
+REFINE_TOP = 8
+
+
+# ---------------------------------------------------------------- one strategy
+
+def race_time(car, leader_lap_s):
+    # a lapped car took the flag a lap early: add a leader lap per lap down
+    return car.total_time + car.laps_down * leader_lap_s
+
+
+def run_strategy(setup, driver, strategy, seed, neutralisations=None):
+    # One scenario: the race of `seed` with `driver` forced onto `strategy`;
+    # every other car uses the pit decision model. The seed fixes the SC/VSC
+    # periods, the pace draws and every car's own random streams (common
+    # random numbers), so two strategies on one seed differ by the strategy.
+    stints = as_stints(strategy.stints if isinstance(strategy, Candidate) else strategy)
+    result = simulate_race(setup, np.random.default_rng(seed), forced_strategies={driver: stints},
+                           scenario_id=f"opt_{seed}", neutralisations=neutralisations)
+    classified = [car for car in result.race.cars if car.status == FINISHED]
+    leader_lap = classified[0].total_time / result.race.total_laps
+    times = {car.driver: race_time(car, leader_lap) for car in classified}
+    own = times.pop(driver)
+    snapshots = result.snapshots
+    car = next(car for car in classified if car.driver == driver)
+    return {
+        "seed": seed,
+        "race_time": own,
+        # vs the median other car: free of the time every car loses to an SC
+        "time_vs_field": own - float(np.median(list(times.values()))),
+        "position": car.position,
+        "traffic_s": float(snapshots.loc[snapshots["driver"].eq(driver), "traffic_penalty"].sum()),
+        "kind": race_kind(result.neutralisations),
+        "valid": driver not in result.invalid,
+    }
+
+
+def evaluate_strategy(setup, driver, strategy, scenarios, neutralisations=None):
+    # one row per scenario seed
+    return pd.DataFrame([run_strategy(setup, driver, strategy, seed, neutralisations) for seed in scenarios])
+
+
+def summarise(rows, risk_weight=RISK_WEIGHT):
+    position = rows["position"]
+    risk_time = rows["time_vs_field"].std(ddof=1) if len(rows) > 1 else 0.0
+    risk_position = position.std(ddof=1) if len(rows) > 1 else 0.0
+    return {
+        "scenarios": len(rows),
+        "mean_race_time": rows["race_time"].mean(),
+        "std_race_time": rows["race_time"].std(ddof=1) if len(rows) > 1 else 0.0,
+        "mean_time_vs_field": rows["time_vs_field"].mean(),
+        "risk_time": risk_time,
+        "mean_traffic_s": rows["traffic_s"].mean(),
+        "mean_position": position.mean(),
+        "std_position": risk_position,
+        "p_win": position.eq(1).mean(),
+        "p_podium": position.le(3).mean(),
+        "sc_share": rows["kind"].eq("sc").mean(),
+        # scenarios where the target's strategy broke a rule (scored, but flagged)
+        "invalid_share": 1.0 - rows["valid"].mean(),
+        # score = expected value + risk_weight * risk (score below). The time
+        # risk is the std of the time vs the field: the raw race time's std is
+        # mostly the SC time every car loses, which no strategy changes.
+        **{f"score_{objective}": score(rows, objective, risk_weight) for objective in OBJECTIVES},
+    }
+
+
+def score(rows, objective, risk_weight):
+    value, risk = OBJECTIVES[objective]
+    spread = rows[risk].std(ddof=1) if len(rows) > 1 else 0.0
+    return rows[value].mean() + risk_weight * spread
+
+
+def paired(rows, best_rows, column):
+    # mean and standard error of the per-scenario difference (common seeds)
+    diff = rows[column].to_numpy() - best_rows[column].to_numpy()
+    se = diff.std(ddof=1) / math.sqrt(len(diff)) if len(diff) > 1 else np.inf
+    return float(diff.mean()), float(se)
+
+
+# ---------------------------------------------------------------- search
+
+class Evaluations:
+    # cached rows per candidate id and seed, so a later stage only adds seeds
+    def __init__(self, setup, driver):
+        self.setup, self.driver = setup, driver
+        self.rows = {}
+        self.races = 0
+
+    def get(self, candidate, seeds):
+        have = self.rows.get(candidate.id)
+        missing = [s for s in seeds if have is None or s not in have.index]
+        if missing:
+            new = evaluate_strategy(self.setup, self.driver, candidate, missing).set_index("seed", drop=False)
+            self.rows[candidate.id] = new if have is None else pd.concat([have, new])
+            self.races += len(missing)
+        return self.rows[candidate.id].loc[list(seeds)]
+
+
+def prune(candidates, evaluations, seeds, objective, risk_weight, keep_fraction=KEEP_FRACTION, guard_se=GUARD_SE,
+          keep_at_least=TOP):
+    # survivors in score order
+    rows = {c.id: evaluations.get(c, seeds) for c in candidates}
+    scores = {c.id: score(rows[c.id], objective, risk_weight) for c in candidates}
+    ranked = sorted(candidates, key=lambda c: scores[c.id])
+    best = ranked[0]
+    value = OBJECTIVES[objective][0]
+    keep = max(keep_at_least, math.ceil(keep_fraction * len(ranked)))
+    champions = {}
+    for c in ranked:
+        champions.setdefault(c.stops, c.id)
+    # The guard only adds survivors. Its SE is the paired SE of the value
+    # column; the risk term's sampling error is left out, so with
+    # risk_weight > 0 the guard is a little narrow (the top keep_fraction is
+    # kept anyway). A one-seed stage has no SE (inf): it keeps everyone.
+    survivors = []
+    for rank, c in enumerate(ranked):
+        _, se = paired(rows[c.id], rows[best.id], value)
+        close = scores[c.id] - scores[best.id] <= guard_se * se
+        if rank < keep or close or champions[c.stops] == c.id:
+            survivors.append(c)
+    return survivors
+
+
+def stage_seeds(n_scenarios, seed, stages=STAGE_SCENARIOS):
+    counts = [n for n in stages if n < n_scenarios] + [n_scenarios]
+    return [list(range(seed, seed + n)) for n in counts]
+
+
+def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objective="time",
+           risk_weight=RISK_WEIGHT, bounds=None, stages=STAGE_SCENARIOS, refine_top=REFINE_TOP,
+           step=PIT_LAP_STEP, log=print):
+    # Staged search over the candidates on common scenario seeds. Returns the
+    # Evaluations and the candidates that reached the full scenario count.
+    evaluations = Evaluations(setup, driver)
+    alive = list(candidates)
+    total_laps = setup.circuit["total_laps"]
+    schedule = stage_seeds(n_scenarios, seed, stages)
+    for number, seeds in enumerate(schedule):
+        if number == len(schedule) - 1:
+            for c in alive:
+                evaluations.get(c, seeds)
+            break
+        before = len(alive)
+        alive = prune(alive, evaluations, seeds, objective, risk_weight)
+        log(f"stage {number + 1}: {before} candidates x {len(seeds)} scenarios -> {len(alive)} kept "
+            f"({evaluations.races} races so far)")
+        if number == 1 and bounds is not None and refine_top:
+            known = {c.id for c in alive} | set(evaluations.rows)
+            extra = {}
+            for c in alive[:refine_top]:
+                for other in neighbours(c, total_laps, bounds, max_shift=step // 2):
+                    if other.id not in known:
+                        extra[other.id] = other
+            before = len(alive) + len(extra)
+            alive = prune(alive + list(extra.values()), evaluations, seeds, objective, risk_weight)
+            log(f"refine: {len(extra)} neighbouring pit laps of the top {refine_top} -> {before} candidates "
+                f"x {len(seeds)} scenarios -> {len(alive)} kept ({evaluations.races} races so far)")
+    return evaluations, alive
+
+
+def rank(finalists, evaluations, seeds, objective, risk_weight):
+    # one row per finalist: metrics on `seeds`, score and paired gaps to the best
+    rows = {c.id: evaluations.get(c, seeds) for c in finalists}
+    table = pd.DataFrame([
+        {"id": c.id, "stops": c.stops, "strategy": strategy_text(c.stints), **summarise(rows[c.id], risk_weight)}
+        for c in finalists
+    ])
+    table["score"] = table[f"score_{objective}"]
+    table = table.sort_values("score").reset_index(drop=True)
+    best = rows[table.loc[0, "id"]]
+    for column, label in (("race_time", "time"), ("position", "position")):
+        gaps = [paired(rows[i], best, column) for i in table["id"]]
+        table[f"{label}_gap"] = [g for g, _ in gaps]
+        table[f"{label}_gap_se"] = [se if i else 0.0 for i, (_, se) in enumerate(gaps)]
+    table.insert(0, "rank", range(1, len(table) + 1))
+    return table
+
+
+def subset_table(finalists, evaluations, seeds, kind, objective, risk_weight):
+    # the ranking on the scenarios of one race kind ("green", "sc", "vsc only")
+    any_rows = evaluations.get(finalists[0], seeds)
+    chosen = [s for s, k in zip(any_rows["seed"], any_rows["kind"]) if k == kind]
+    return rank(finalists, evaluations, chosen, objective, risk_weight) if len(chosen) > 1 else None
+
+
+# ---------------------------------------------------------------- explanation
+
+def gap_text(gap):
+    # "+4.2 s slower" / "1.2 s faster" for a race time gap to rank 1
+    return f"{gap:+.1f} s slower" if gap >= 0 else f"{-gap:.1f} s faster"
+
+
+def explain(driver, table, by_kind, objective, n_scenarios):
+    best = table.iloc[0]
+    lines = [f"{driver}: {best['id']} ({best['strategy']}) ranks first of {len(table)} finalists over "
+             f"{n_scenarios} scenarios on the {objective} score: mean race time {best['mean_race_time']:.1f} s, "
+             f"mean position {best['mean_position']:.2f}, P(win) {100 * best['p_win']:.0f}%, "
+             f"P(podium) {100 * best['p_podium']:.0f}%."]
+    # the best option of every other stop count (search keeps one of each to the end)
+    others = table[table["stops"] != best["stops"]].drop_duplicates("stops").sort_values("stops")
+    for _, alt in others.iterrows():
+        lines.append(
+            f"The best {alt['stops']}-stop option, {alt['id']}, is {gap_text(alt['time_gap'])} "
+            f"(paired SE {alt['time_gap_se']:.1f} s) and {alt['position_gap']:+.2f} places "
+            f"(SE {alt['position_gap_se']:.2f}); it loses {alt['mean_traffic_s']:.1f} s in traffic against "
+            f"{best['mean_traffic_s']:.1f} s and its time vs the field varies by {alt['risk_time']:.1f} s "
+            f"against {best['risk_time']:.1f} s.")
+        for kind, subset in by_kind.items():
+            if subset is None:
+                continue
+            gap = subset.set_index("id").loc[alt["id"], "time_gap"] - subset.set_index("id").loc[best["id"], "time_gap"]
+            lines.append(f"In the {subset.iloc[0]['scenarios']} {kind} scenarios that gap is {gap:+.1f} s.")
+    for kind, subset in by_kind.items():
+        if subset is not None:
+            leader = subset.iloc[0]["id"]
+            lines.append(f"The best finalist in the {kind} scenarios alone is {leader}"
+                         + (" (the same)." if leader == best["id"] else "."))
+    if len(table) > 1:
+        runner = table.iloc[1]
+        lines.append(f"The runner-up, {runner['id']}, is {gap_text(runner['time_gap'])} "
+                     f"(SE {runner['time_gap_se']:.1f} s) and {abs(runner['position_gap']):.2f} places "
+                     f"{'ahead' if runner['position_gap'] < 0 else 'behind'} on average.")
+    flagged = table[table["invalid_share"] > 0]
+    if len(flagged):
+        lines.append("Warning: some scenarios broke a strategy rule for "
+                     + ", ".join(f"{r['id']} ({100 * r['invalid_share']:.0f}%)" for _, r in flagged.iterrows()) + ".")
+    return " ".join(lines)
+
+
+# ---------------------------------------------------------------- CLI
+
+def optimise(driver, circuit="monza", n_scenarios=SCENARIOS, seed=SEED, objective="time", risk_weight=RISK_WEIGHT,
+             step=PIT_LAP_STEP, setup=None, log=print):
+    setup = setup or build_setup(circuit)
+    if driver not in setup.start_tyre_age:
+        raise ValueError(f"{driver} is not a simulated driver at {circuit} "
+                         f"(simulated: {', '.join(sorted(setup.start_tyre_age))})")
+    bounds = setup_bounds(setup)
+    start_age = setup.start_tyre_age[driver]
+    candidates = generate_strategies(setup.circuit["total_laps"], bounds, start_age, step=step)
+    counts = pd.Series([c.stops for c in candidates]).value_counts().sort_index().to_dict()
+    log(f"{len(candidates)} candidate strategies (by stops {counts}), stint bounds {bounds}, pit-lap step {step}")
+    started = time.perf_counter()
+    evaluations, finalists = search(setup, driver, candidates, n_scenarios, seed, objective, risk_weight,
+                                    bounds=bounds, step=step, log=log)
+    seeds = list(range(seed, seed + n_scenarios))
+    table = rank(finalists, evaluations, seeds, objective, risk_weight)
+    by_kind = {kind: subset_table(finalists, evaluations, seeds, kind, objective, risk_weight)
+               for kind in ("green", "sc")}
+    elapsed = time.perf_counter() - started
+    log(f"search: {evaluations.races} races in {elapsed:.0f} s ({elapsed / max(evaluations.races, 1):.3f} s per race)")
+    return table, by_kind, evaluations, elapsed
+
+
+PRINT_COLUMNS = ["rank", "id", "strategy", "score", "mean_race_time", "time_gap", "time_gap_se", "mean_position",
+                 "position_gap", "position_gap_se", "p_win", "p_podium", "risk_time", "mean_traffic_s"]
+
+
+def best_per_stop_count(table):
+    return table.groupby("stops", as_index=False).first()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Monte Carlo pit strategy optimiser")
+    parser.add_argument("--driver", default="LEC")
+    parser.add_argument("--circuit", default="monza")
+    parser.add_argument("--scenarios", type=int, default=SCENARIOS)
+    parser.add_argument("--seed", type=int, default=SEED)
+    parser.add_argument("--risk-weight", type=float, default=RISK_WEIGHT)
+    parser.add_argument("--objective", choices=list(OBJECTIVES), default="time")
+    parser.add_argument("--step", type=int, default=PIT_LAP_STEP)
+    args = parser.parse_args()
+
+    table, by_kind, _, _ = optimise(args.driver, args.circuit, args.scenarios, args.seed, args.objective,
+                                    args.risk_weight, args.step)
+    with pd.option_context("display.width", 250, "display.max_columns", 30, "display.precision", 2):
+        print(f"\nTop {TOP} ({args.scenarios} scenarios, seeds {args.seed}-{args.seed + args.scenarios - 1}, "
+              f"{args.objective} score, risk weight {args.risk_weight}; gaps are vs rank 1 with paired SEs):")
+        print(table[PRINT_COLUMNS].head(TOP).to_string(index=False))
+        print("\nBest of each stop count:")
+        print(best_per_stop_count(table)[PRINT_COLUMNS].to_string(index=False))
+        for kind, subset in by_kind.items():
+            if subset is not None:
+                print(f"\n{kind} scenarios only ({subset.iloc[0]['scenarios']}):")
+                print(subset[PRINT_COLUMNS].head(TOP).to_string(index=False))
+    print("\n" + explain(args.driver, table, by_kind, args.objective, args.scenarios))
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    path = OUTPUTS_DIR / f"strategy_top{TOP}_{args.driver}.csv"
+    table.head(TOP).to_csv(path, index=False)
+    print(f"\nSaved {path.relative_to(OUTPUTS_DIR.parent)}")
+
+
+if __name__ == "__main__":
+    main()

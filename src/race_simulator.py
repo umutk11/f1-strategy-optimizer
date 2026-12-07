@@ -312,6 +312,11 @@ def relative_lap_rank(setup, attacker, defender, lap_noise, rng):
     return 0.5 * (1 + math.erf(relative / (std * math.sqrt(2))))
 
 
+def car_rng(rng, driver):
+    # rng is one Generator for every car, or {driver: Generator} (simulate_race)
+    return rng[driver] if isinstance(rng, dict) else rng
+
+
 def behind(end_time, ahead_time, gap_quantiles, rng):
     # A car may not cross the line closer behind than the smallest measured
     # gap; one that would is placed at a gap drawn from the measured ones,
@@ -323,6 +328,7 @@ def behind(end_time, ahead_time, gap_quantiles, rng):
 
 
 def resolve_traffic(setup, race, lap_times, rng):
+    # rng: a Generator or the cars' own traffic streams (car_rng).
     # Turns clean-air lap times into final ones. Cars on the same lap are
     # taken front to back in road order at the start of the lap; each one
     # fights the car directly ahead (the defender).
@@ -372,18 +378,21 @@ def resolve_traffic(setup, race, lap_times, rng):
                 probability, drs = battle_probability(setup, attacker, defender, gap, pace_advantage,
                                                       racing_lap_index(race), defender_gap)
                 probability = min(probability * restart_multiplier, 1.0)
-            passed = probability > 0 and relative_lap_rank(setup, attacker, defender, lap_noise, rng) < probability
+            attacker_rng = car_rng(rng, attacker.driver)
+            passed = (probability > 0
+                      and relative_lap_rank(setup, attacker, defender, lap_noise, attacker_rng) < probability)
             if passed:
                 end[attacker.driver] += follow_loss(gap, 0.0, 0.0, follow)
-                end[attacker.driver] = behind(end[attacker.driver], ceiling, FOLLOW_GAP_QUANTILES_S, rng)
-                end[defender.driver] = behind(end[defender.driver], end[attacker.driver], PASS_GAP_QUANTILES_S, rng)
+                end[attacker.driver] = behind(end[attacker.driver], ceiling, FOLLOW_GAP_QUANTILES_S, attacker_rng)
+                end[defender.driver] = behind(end[defender.driver], end[attacker.driver], PASS_GAP_QUANTILES_S,
+                                              car_rng(rng, defender.driver))
             else:
                 defender_loss = end[defender.driver] - defender.total_time - expected[defender.driver]
                 weight = follow_weight(gap, follow)
                 lap_time = (expected[attacker.driver] + follow_loss(gap, pace_advantage, defender_loss, follow)
                             + math.sqrt(1 - weight**2) * lap_noise[attacker.driver])
                 end[attacker.driver] = behind(attacker.total_time + lap_time, max(ceiling, end[defender.driver]),
-                                              FOLLOW_GAP_QUANTILES_S, rng)
+                                              FOLLOW_GAP_QUANTILES_S, attacker_rng)
             ceiling = max(ceiling, end[defender.driver])
             if probability > 0:
                 race.overtake_log.append({
@@ -411,7 +420,7 @@ def neutralised_laps(race, lap_times, rng):
         car.traffic_penalty = 0.0
         if car.pending_stop is not None:
             continue
-        end = behind(car.total_time + lap_times[car.driver], ceiling, FOLLOW_GAP_QUANTILES_S, rng)
+        end = behind(car.total_time + lap_times[car.driver], ceiling, FOLLOW_GAP_QUANTILES_S, car_rng(rng, car.driver))
         final[car.driver] = end - car.total_time
         ceiling = end
     return final
@@ -524,8 +533,9 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
     }
 
 
-def choose_stops(setup, race, history, pitted, used, stint_times, forced, rng, life_factor=1.0):
-    # {driver: (new compound, new tyre age)} for cars pitting at the end of this lap
+def choose_stops(setup, race, history, pitted, used, stint_times, forced, streams, life_factor=1.0):
+    # {driver: (new compound, new tyre age)} for cars pitting at the end of this lap;
+    # streams: the cars' CarStreams
     lap = race.current_lap
     running = [car for car in race.cars if car.status == RUNNING]
     stops = {}
@@ -538,15 +548,46 @@ def choose_stops(setup, race, history, pitted, used, stint_times, forced, rng, l
     if not deciding or lap >= race.total_laps:
         return stops
     features = pit_features(setup, race, deciding, history, pitted, used, stint_times, life_factor)
-    for car, pit in zip(deciding, np.atleast_1d(decide_pit(features, setup.pit_model, rng))):
+    uniforms = [streams[car.driver].pit_draws[lap - 1] for car in deciding]
+    for car, pit in zip(deciding, np.atleast_1d(decide_pit(features, setup.pit_model, None, uniforms))):
         if pit:
             laps_remaining = flag_lap(race, car) - lap
-            compound = choose_compound(car.compound, laps_remaining, len(used[car.driver]), setup.pit_model, rng)
+            compound = choose_compound(car.compound, laps_remaining, len(used[car.driver]), setup.pit_model,
+                                       streams[car.driver].stop_rng(car.pit_stops + 1))
             stops[car.driver] = (compound, 0)
     return stops
 
 
 # ---------------------------------------------------------------- race
+
+@dataclass
+class CarStreams:
+    # One car's random numbers for draws that depend on how the race goes,
+    # so that forcing another car's strategy (the optimiser's common random
+    # numbers) leaves this car's draws for the same situation unchanged.
+    # pit_draws[lap - 1]: the U(0, 1) of the pit decision at the end of lap.
+    pit_draws: np.ndarray
+    # the held-up and passed gaps of resolve_traffic / neutralised_laps
+    traffic: np.random.Generator
+    # parent of one child stream per stop (compound choice, pit loss)
+    stops: np.random.Generator
+    _stop_streams: dict = field(default_factory=dict)
+
+    def stop_rng(self, number):
+        # the stream of the car's stop `number` (1 = first), whatever came before
+        while number not in self._stop_streams:
+            self._stop_streams[len(self._stop_streams) + 1] = self.stops.spawn(1)[0]
+        return self._stop_streams[number]
+
+
+def car_streams(rng, drivers, total_laps):
+    # spawned in grid order after the SC stream; spawning does not advance rng
+    streams = {}
+    for driver, child in zip(drivers, rng.spawn(len(drivers))):
+        pit, traffic, stops = child.spawn(3)
+        streams[driver] = CarStreams(pit.random(total_laps), traffic, stops)
+    return streams
+
 
 def race_periods(setup, total_laps, neutralisations, rng):
     # (periods, SC model) of one race: sampled from setup.safety_car when
@@ -591,13 +632,17 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
         )
         for car in cars
     }
-    # pass draws get their own stream, so a change in the number of battles
-    # does not shift the start and pit-stop draws
-    traffic_rng = np.random.default_rng(rng.integers(2**63))
     # SC/VSC draws come from a child stream: spawning does not advance rng,
-    # so a race without periods makes exactly the draws it made before
+    # so a race without periods makes exactly the draws it made before. Its
+    # periods are drawn first, so they depend on the seed alone.
     sc_rng = rng.spawn(1)[0]
     periods, sc_params = race_periods(setup, total, neutralisations, sc_rng)
+    # Everything else that depends on how the race goes (pit decisions,
+    # compounds, pit losses, traffic gaps) comes from each car's own streams;
+    # rng itself only draws the pace deviations, the start and the tyre life,
+    # a fixed number of draws per seed.
+    streams = car_streams(rng, [car.driver for car in cars], total)
+    traffic_rngs = {driver: s.traffic for driver, s in streams.items()}
     # the race's tyre life for model-driven cars; a race of forced strategies
     # draws nothing, so its other draws match runs without the pit model
     life_factor = sample_race_life_factor(setup.pit_model, rng) if len(forced) < len(cars) else 1.0
@@ -630,10 +675,10 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
         factor = lap_time_factor(sc_params, period.kind, role) if period else 1.0
         extra = {car.driver: (factor - 1) * green_pace(setup, car, lap_number) for car in running}
         if neutral and lap_number > 1:
-            lap_times = neutralised_laps(race, {d: t + extra[d] for d, t in clean_air.items()}, sc_rng)
+            lap_times = neutralised_laps(race, {d: t + extra[d] for d, t in clean_air.items()}, traffic_rngs)
         else:
             # lap 1 has no battles either way: the start model orders the field
-            lap_times = resolve_traffic(setup, race, clean_air, traffic_rng)
+            lap_times = resolve_traffic(setup, race, clean_air, traffic_rngs)
             lap_times = {d: t + extra[d] for d, t in lap_times.items()}
 
         # the race ends when the leader takes the flag; a lapped car whose
@@ -677,12 +722,13 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
         # end of its out-lap keeps both stops
         record_rejoins(race)
 
-        stops = choose_stops(setup, race, history, pitted, used, stint_times, forced, rng, life_factor)
+        stops = choose_stops(setup, race, history, pitted, used, stint_times, forced, streams, life_factor)
         by_driver = {car.driver: car for car in race.cars}
         loss_factor = stop_loss_factor(sc_params, periods, lap_number)
         for driver, (compound, tyre_age) in stops.items():
             # both shares scale, so the in-lap / out-lap split keeps its proportions
-            in_lap_loss, out_lap_loss = split_pit_loss(circuit, sample_pit_loss(circuit, rng))
+            stop_rng = streams[driver].stop_rng(by_driver[driver].pit_stops + 1)
+            in_lap_loss, out_lap_loss = split_pit_loss(circuit, sample_pit_loss(circuit, stop_rng))
             apply_pit_stop(by_driver[driver], compound, loss_factor * in_lap_loss, loss_factor * out_lap_loss,
                            tyre_age)
             by_driver[driver].pending_stop.update(track_status=race.track_status.lower(),

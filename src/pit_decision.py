@@ -392,10 +392,12 @@ def forced_and_blocked(features, model):
     return forced & ~blocked, blocked
 
 
-def decide_pit(features, model, rng):
+def decide_pit(features, model, rng, uniforms=None):
+    # uniforms: the cars' own U(0, 1) draws for this call, instead of drawing from rng
     probability = pit_probability(features, model)
     forced, blocked = forced_and_blocked(features, model)
-    pit = (rng.random(np.shape(probability)) < probability) | forced
+    draws = rng.random(np.shape(probability)) if uniforms is None else np.reshape(uniforms, np.shape(probability))
+    pit = (draws < probability) | forced
     pit &= ~blocked
     return bool(pit) if np.ndim(pit) == 0 else pit
 
