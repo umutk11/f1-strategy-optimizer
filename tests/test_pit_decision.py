@@ -4,6 +4,8 @@ import pytest
 
 from src.pit_decision import (
     FEATURES,
+    LAPS_REMAINING_BINS,
+    LAPS_REMAINING_LABELS,
     choose_compound,
     circuit_max_stint_laps,
     add_target_laps,
@@ -12,6 +14,7 @@ from src.pit_decision import (
     fit_race_life,
     fit_target_stint_laps,
     forced_and_blocked,
+    laps_remaining_bucket,
     load_model,
     pit_probability,
     race_life_offsets,
@@ -247,3 +250,19 @@ def test_race_offsets_scale_the_target():
     assert laps["race_id"].tolist() == ["0", "1"]
     assert laps["target_laps"].tolist() == pytest.approx([1.5 * targets["circuits"]["Alpha"]["MEDIUM"],
                                                           targets["circuits"]["Alpha"]["MEDIUM"]])
+
+
+@pytest.mark.parametrize("laps_remaining, label", [
+    (0, "0-10"), (10, "0-10"), (11, "11-20"), (20, "11-20"), (21, "21-35"), (35, "21-35"), (36, "36+"),
+    (70, "36+"), (-1, "nan"), (-5, "nan"),
+])
+def test_laps_remaining_bucket_bin_edges(laps_remaining, label):
+    assert laps_remaining_bucket(laps_remaining) == label
+
+
+def test_laps_remaining_bucket_matches_pd_cut():
+    # the hand-written binning used per simulated stop equals the pd.cut the model was fitted with
+    values = list(range(-3, 80))
+    expected = pd.cut(values, LAPS_REMAINING_BINS, labels=LAPS_REMAINING_LABELS).astype(str)
+
+    assert [laps_remaining_bucket(v) for v in values] == list(expected)
