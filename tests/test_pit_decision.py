@@ -3,7 +3,9 @@ import pandas as pd
 import pytest
 
 from src.pit_decision import (
+    FEATURE_GROUPS,
     FEATURES,
+    PHASE_7C_FEATURES,
     LAPS_REMAINING_BINS,
     LAPS_REMAINING_LABELS,
     choose_compound,
@@ -52,6 +54,12 @@ def synthetic_laps(rows=20_000, seed=1):
         "dry_compounds_used": rng.integers(1, 3, rows),
         "stops_so_far": rng.integers(0, 3, rows),
         "pace_drop_s": rng.uniform(0, 2, rows),
+        # stop gain (s): mostly negative margins, as in the data
+        "undercut_margin_ahead_s": rng.normal(-2, 3, rows),
+        "undercut_threat_behind_s": rng.normal(-2, 3, rows),
+        "threat_behind_lag1_s": rng.normal(-2, 3, rows),
+        "overcut_value_s": rng.normal(-3, 3, rows),
+        "neutralised_gain_s": np.where(sc, rng.uniform(5, 12, rows), rng.uniform(0, 2, rows)),
     })
     logit = -6 + 0.2 * tyre_life + 3 * (sc_lap == 1)
     laps["pitted_this_lap"] = rng.random(rows) < 1 / (1 + np.exp(-logit))
@@ -72,6 +80,8 @@ def state(**overrides):
         "behind_pitted_lag2": False, "ahead_pitted_lag2": False, "teammate_pitted_last_lap": False,
         "gap_behind": 1.0, "pit_loss_s": 22.0, "position": 5,
         "dry_compounds_used": 2, "stops_so_far": 1, "pace_drop_s": 0.0,
+        "undercut_margin_ahead_s": -2.0, "undercut_threat_behind_s": -2.0, "threat_behind_lag1_s": -2.0,
+        "overcut_value_s": -3.0, "neutralised_gain_s": 1.0,
     }
     car.update(overrides)
     return car
@@ -106,8 +116,37 @@ def test_sc_call_lap_has_its_own_term(model):
     assert later[0] == pytest.approx(later[1])
 
 
+STOP_GAIN_KEYS = ("undercut_margin_ahead_s", "undercut_threat_behind_s", "threat_behind_lag1_s", "overcut_value_s",
+                  "neutralised_gain_s")
+
+
+def without_stop_gain(car):
+    return {k: v for k, v in car.items() if k not in STOP_GAIN_KEYS}
+
+
+def test_stop_gain_group_is_in_the_model(model):
+    assert FEATURE_GROUPS["stop gain"] == ["undercut_opportunity", "undercut_threat", "cover_threat",
+                                           "overcut", "sc_gain"]
+    assert FEATURES == PHASE_7C_FEATURES + FEATURE_GROUPS["stop gain"]
+
+
+def test_state_without_stop_gain_inputs_reads_as_no_gain(model):
+    # no opportunity, no threat: the same as negative margins and no SC gain
+    car = state()
+    bare = without_stop_gain(car)
+
+    assert pit_probability(bare, model) == pytest.approx(pit_probability({**car, "neutralised_gain_s": 0.0}, model))
+
+
+def test_phase_7c_model_still_predicts():
+    old = fit_pit_model(synthetic_laps(rows=5_000), PHASE_7C_FEATURES)
+    bare = without_stop_gain(state())
+
+    assert 0 < pit_probability(bare, old) < 1
+
+
 def test_model_with_the_pooled_phase_7b_terms_still_predicts():
-    terms = [t for t in FEATURES if not t.startswith(("sc_", "vsc_"))] + [
+    terms = [t for t in PHASE_7C_FEATURES if not t.startswith(("sc_", "vsc_"))] + [
         "sc_first_2_laps", "sc_first_2_laps_x_life", "sc_later", "vsc_first_2_laps", "vsc_first_2_laps_x_life"]
     old = fit_pit_model(synthetic_laps(rows=5_000), terms)
 

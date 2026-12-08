@@ -58,6 +58,23 @@ def capped_life(s):
     return np.minimum(life_ratio(s), 1.5)
 
 
+def stop_gain_input(s, column):
+    # A state without the stop-gain inputs reads as no opportunity or threat
+    # (0), so a caller that does not compute them yet still predicts with the
+    # model (the race simulator until V2 Task 4 feeds pit_features).
+    return np.asarray(s[column], dtype=float) if column in s else np.float64(0.0)
+
+
+def positive(column):
+    return lambda s: np.maximum(stop_gain_input(s, column), 0)
+
+
+def neutral_call_lap(s):
+    # first lap of an SC or a VSC
+    status = np.asarray(s["track_status"])
+    return ((status == "sc") | (status == "vsc")) & (np.asarray(s["neutral_lap_count"]) == 1)
+
+
 def free_stop(s):
     # late green lap, top 10, and the car behind is further back than a stop
     # costs (or there is nobody behind on the same lap)
@@ -102,7 +119,26 @@ TERMS = {
                         & (np.asarray(s["pace_drop_s"], dtype=float) < 1)),
     "pace_drop_1+": ("pace_drop_s >= 1", lambda s: np.asarray(s["pace_drop_s"], dtype=float) >= 1),
     "stops_so_far": ("stops already made", lambda s: np.asarray(s["stops_so_far"], dtype=float)),
+    # stop gain (src.stop_gain, src.stop_gain_data), seconds
+    "undercut_opportunity": ("max(undercut_margin_ahead_s, 0)", positive("undercut_margin_ahead_s")),
+    "undercut_threat": ("max(undercut_threat_behind_s, 0)", positive("undercut_threat_behind_s")),
+    "undercut_opportunity_x_life": ("undercut_opportunity x min(life, 1.5)",
+                                    lambda s: positive("undercut_margin_ahead_s")(s) * capped_life(s)),
+    "undercut_threat_x_life": ("undercut_threat x min(life, 1.5)",
+                               lambda s: positive("undercut_threat_behind_s")(s) * capped_life(s)),
+    # the car behind pitted last lap and, on that lap, its undercut threat
+    # on me was positive (the lap's own threat no longer sees that stop)
+    "cover_threat": ("car behind pitted last lap x (its undercut threat then > 0)",
+                     lambda s: np.asarray(s["behind_pitted_lag1"], dtype=bool)
+                     & (stop_gain_input(s, "threat_behind_lag1_s") > 0)),
+    "undercut_open": ("undercut_margin_ahead_s > 0", lambda s: stop_gain_input(s, "undercut_margin_ahead_s") > 0),
+    "threat_open": ("undercut_threat_behind_s > 0", lambda s: stop_gain_input(s, "undercut_threat_behind_s") > 0),
+    "overcut": ("max(overcut_value_s, 0)", positive("overcut_value_s")),
+    "sc_gain": ("max(neutralised_gain_s, 0) on an SC / VSC call lap",
+                lambda s: positive("neutralised_gain_s")(s) * neutral_call_lap(s)),
 }
+STOP_GAIN_TERMS = ["undercut_opportunity", "undercut_threat", "undercut_opportunity_x_life",
+                   "undercut_threat_x_life", "undercut_open", "threat_open", "cover_threat", "overcut", "sc_gain"]
 
 # term groups, kept or dropped together during selection
 FEATURE_GROUPS = {
@@ -116,8 +152,12 @@ FEATURE_GROUPS = {
     "free stop": ["free_stop"],
     "pace drop": ["pace_drop_0.5_1", "pace_drop_1+"],
     "stops so far": ["stops_so_far"],
+    # adopted by stop_gain_term_comparison (docs/stop_gain_model.md)
+    "stop gain": ["undercut_opportunity", "undercut_threat", "cover_threat", "overcut", "sc_gain"],
 }
 FEATURES = [term for terms in FEATURE_GROUPS.values() for term in terms]
+# the Phase 7c model, the reference of the stop-gain comparison
+PHASE_7C_FEATURES = [term for group, terms in FEATURE_GROUPS.items() if group != "stop gain" for term in terms]
 # SC / VSC term sets compared out of sample (Phase 7c); the first is Phase 7b
 NEUTRAL_TERM_CANDIDATES = {
     "SC laps 1-2 pooled (7b)": ["sc_first_2_laps", "sc_first_2_laps_x_life", "sc_later",
@@ -126,6 +166,25 @@ NEUTRAL_TERM_CANDIDATES = {
     "SC lap 1 / 2 / 3+": ["sc_lap_1", "sc_lap_1_x_life", "sc_lap_2", "sc_later",
                           "vsc_first_2_laps", "vsc_first_2_laps_x_life"],
     "SC and VSC lap 1 / 2+": FEATURE_GROUPS["safety car"] + ["vsc_lap_1", "vsc_lap_1_x_life", "vsc_lap_2+"],
+}
+
+
+# Stop-gain term sets compared out of sample against the Phase 7c model
+STOP_GAIN_CANDIDATES = {
+    "Phase 7c (current)": PHASE_7C_FEATURES,
+    "+ undercut opportunity": PHASE_7C_FEATURES + ["undercut_opportunity"],
+    "+ undercut threat": PHASE_7C_FEATURES + ["undercut_threat"],
+    "+ undercut opportunity, threat": PHASE_7C_FEATURES + ["undercut_opportunity", "undercut_threat"],
+    "+ undercut open, threat open (> 0)": PHASE_7C_FEATURES + ["undercut_open", "threat_open"],
+    "+ opportunity, threat (x life)": PHASE_7C_FEATURES + [
+        "undercut_opportunity", "undercut_threat", "undercut_opportunity_x_life", "undercut_threat_x_life"],
+    "cover threat for car-behind-pitted": [
+        "cover_threat" if t == "behind_pitted_lag1" else t for t in PHASE_7C_FEATURES],
+    "+ cover threat": PHASE_7C_FEATURES + ["cover_threat"],
+    "+ overcut": PHASE_7C_FEATURES + ["overcut"],
+    "+ SC / VSC call-lap gain": PHASE_7C_FEATURES + ["sc_gain"],
+    "+ all stop-gain terms": PHASE_7C_FEATURES + [
+        "undercut_opportunity", "undercut_threat", "cover_threat", "overcut", "sc_gain"],
 }
 
 
@@ -415,6 +474,16 @@ def choose_compound(compound, laps_remaining, dry_compounds_used, model, rng):
     return options[rng.choice(len(options), p=weights / weights.sum())]
 
 
+def expected_next_compound(compound, laps_remaining, dry_compounds_used, model):
+    # the most likely choice of choose_compound, without a draw (ties: the
+    # first in DRY_COMPOUNDS); a compound outside the table keeps itself
+    counts = model["compound_choice"].get(compound, {}).get(laps_remaining_bucket(laps_remaining))
+    if counts is None:
+        return compound
+    options = [c for c in DRY_COMPOUNDS if dry_compounds_used >= 2 or c != compound]
+    return max(options, key=lambda c: counts[c])
+
+
 def save_model(model, path=MODEL_PATH):
     with open(path, "w", encoding="utf-8") as file:
         json.dump(model, file, indent=2)
@@ -538,6 +607,101 @@ def neutral_term_comparison(laps, fold_of, candidates=NEUTRAL_TERM_CANDIDATES):
     return pd.DataFrame(rows).T
 
 
+def stop_gain_splits(laps, fold_of, all_laps=None, contexts=None, fresh=None):
+    # [(split, train, test)]: the 5 folds ("5-fold") and each season held
+    # out. With all_laps (stop_gain_data.add_stop_gain_state rows of the same
+    # races) the stop gain is recomputed with the training laps' compound
+    # table, since that table counts the real next compounds of its races.
+    seasons = [("2023->2024", 2023, 2024), ("2024->2023", 2024, 2023)]
+    masks = [(f"{CV_FOLDS}-fold", fold_of != fold, fold_of == fold) for fold in np.unique(fold_of)]
+    masks += [(name, laps["season"].eq(train).to_numpy(), laps["season"].eq(test).to_numpy())
+              for name, train, test in seasons]
+    splits = []
+    for name, train, test in masks:
+        rows = laps
+        if all_laps is not None:
+            from src.stop_gain_data import refresh_stop_gain
+
+            table = {"compound_choice": fit_compound_choice(laps[train])}
+            rows = model_laps(refresh_stop_gain(all_laps, table, contexts, fresh))
+            assert rows["race_id"].tolist() == laps["race_id"].tolist()
+        splits.append((name, rows[train], rows[test]))
+    return splits
+
+
+def stop_gain_term_comparison(laps, fold_of, candidates=STOP_GAIN_CANDIDATES, all_laps=None,
+                              draws=SIM_DRAWS, seed=SEED, replay=True):
+    # Each stop-gain term set against the first (the Phase 7c model): per-lap
+    # CV log-loss (held-out race at u = 0), held-out race log-likelihood per
+    # lap (5-fold and each season held out), the race log-likelihood gain in
+    # each split with the standard error of its race-level paired difference,
+    # and, with all_laps (stop_gain_data.add_stop_gain_state), the replay
+    # check of the 5-fold models (one seed for every set) and the acceptance
+    # rule of spec section 7.
+    contexts = fresh = None
+    if all_laps is not None:
+        from src.fresh_tyre import load_fresh_tyre
+        from src.stop_gain_data import race_contexts
+
+        contexts, fresh = race_contexts(all_laps), load_fresh_tyre()
+    splits = stop_gain_splits(laps, fold_of, all_laps, contexts, fresh)
+    names = list(dict.fromkeys(name for name, _, _ in splits))
+    sim = simulation_laps(all_laps) if all_laps is not None and replay else None
+    rows, per_race = {}, {}
+    for candidate, terms in candidates.items():
+        races = {name: [] for name in names}
+        y, p, fold_models = [], [], []
+        for name, train, test in splits:
+            model = fit_pit_model(train, terms)
+            races[name].append(race_log_likelihoods(test, model))
+            if name == names[0]:
+                y.append(test["pitted_this_lap"].to_numpy())
+                p.append(pit_probability(add_target_laps(test, model["target_stint_laps"]), model))
+                fold_models.append((model, set(test["race_id"])))
+        per_race[candidate] = {name: pd.concat(parts) for name, parts in races.items()}
+        row = {"terms": len(terms), "cv_log_loss": scores(np.concatenate(y), np.concatenate(p))["log_loss"]}
+        for name in names:
+            held_out = sum(len(test) for split, _, test in splits if split == name)
+            row[f"race_{name}"] = -per_race[candidate][name].sum() / held_out
+        reference = per_race[next(iter(candidates))]
+        for name in names:
+            gain = per_race[candidate][name] - reference[name]
+            row[f"gain_{name}"] = gain.sum()
+            row[f"gain_{name}_se"] = gain.std(ddof=1) * np.sqrt(len(gain))
+        row["likelihood_improves"] = candidate != next(iter(candidates)) and all(
+            row[f"gain_{name}"] > 0 for name in names)
+        if sim is not None:
+            rng = np.random.default_rng(seed)
+            parts = [simulate_races(sim, model, held_out, rng, draws, contexts, fresh)
+                     for model, held_out in fold_models]
+            simulated = compare_strategies(*[pd.concat(frames) for frames in zip(*parts)])["simulated"]
+            for replay_row in REPLAY_SHARE_ROWS + REPLAY_FIRST_STOP_ROWS + REPLAY_NEUTRAL_ROWS + [
+                    REPLAY_SC_CALL_ROW, "sc_stops_on_sc_lap_2_%", "sc_stops_on_sc_lap_3+_%", "mean_stops"]:
+                row[f"replay_{replay_row}"] = simulated[replay_row]
+        rows[candidate] = row
+        print(f"  {candidate}: done", flush=True)
+    table = pd.DataFrame(rows).T
+    if sim is not None:
+        replay_table = table.filter(like="replay_").rename(columns=lambda c: c.removeprefix("replay_"))
+        reference_row = replay_table.iloc[0]
+        table["replay_within_noise"] = [replay_within_noise(replay_table.loc[name], reference_row)
+                                        for name in table.index]
+        table["accepted"] = table["likelihood_improves"] & table["replay_within_noise"]
+    return table
+
+
+def adopted_stop_gain_terms(table, candidates=STOP_GAIN_CANDIDATES):
+    # the accepted set with the best 5-fold race log-likelihood, as the terms
+    # it adds to the Phase 7c model (None when no set passes)
+    if "accepted" not in table:
+        return None
+    accepted = table[table["accepted"].astype(bool)]
+    if accepted.empty:
+        return None
+    best = accepted[f"race_{CV_FOLDS}-fold"].astype(float).idxmin()
+    return best, candidates[best]
+
+
 def group_ablation(laps):
     # CV log-loss when each feature group is dropped (positive = group helps)
     full = scores(laps["pitted_this_lap"], cross_validated_predictions(laps)[0])["log_loss"]
@@ -551,17 +715,39 @@ def group_ablation(laps):
 
 # ---------------------------------------------------------------- simulation check
 
-def simulate_driver(driver_laps, model, rng, draws=SIM_DRAWS, life_factor=1.0):
+def uses_stop_gain(model):
+    return any(term in STOP_GAIN_TERMS for term in model["coefficients"])
+
+
+def replay_stop_gain(lap, compound, tyre_life, used, model, context, fresh):
+    # the stop gain of the replayed tyres against the real neighbours and gaps
+    from src.stop_gain_data import stop_gain_features
+
+    own = {key: getattr(lap, key) for key in (
+        "laps_remaining", "gap_ahead", "gap_behind", "ahead_compound", "ahead_tyre_life", "ahead_same_lap",
+        "ahead_dry_compounds_used", "behind_compound", "behind_tyre_life", "behind_same_lap",
+        "behind_dry_compounds_used", "pace_diff_ahead", "pace_diff_behind", "rejoin_gap_s",
+        "green_pit_loss_s", "stop_pit_loss_s")}
+    own.update(compound=compound, tyre_life=tyre_life, dry_compounds_used=np.array([len(u) for u in used]))
+    return stop_gain_features(own, model, context, fresh)
+
+
+def simulate_driver(driver_laps, model, rng, draws=SIM_DRAWS, life_factor=1.0, context=None, fresh=None):
     # Re-run one real driver lap by lap with model decisions. Track status,
     # gaps, position and rival/teammate stops come from the real race; tyre
     # state, stop count and compounds come from the simulation. Pace drop is
     # drawn from its observed spread at the simulated tyre life. life_factor
-    # is the race tyre life of each draw (sample_race_life_factor).
+    # is the race tyre life of each draw (sample_race_life_factor). A model
+    # with stop-gain terms gets them from the replayed tyres against the real
+    # neighbours (driver_laps from stop_gain_data.add_stop_gain; context: the
+    # race's entry of stop_gain_data.race_contexts; fresh: fresh-tyre params).
     first = driver_laps.iloc[0]
     compound = np.full(draws, first["compound"], dtype=object)
     tyre_life = np.full(draws, first["tyre_life"], dtype=float)
     stops = np.zeros(draws, dtype=int)
     used = [{first["compound"]} for _ in range(draws)]
+    stop_gain_on = uses_stop_gain(model)
+    threat_lag = np.zeros(draws)
     records = []
     for lap in driver_laps.itertuples(index=False):
         targets = np.array([target_laps(model["target_stint_laps"], lap.circuit, c) for c in compound]) * life_factor
@@ -576,6 +762,10 @@ def simulate_driver(driver_laps, model, rng, draws=SIM_DRAWS, life_factor=1.0):
             "dry_compounds_used": np.array([len(u) for u in used]), "stops_so_far": stops,
             "pace_drop_s": sample_pace_drop(tyre_life / targets, model, rng),
         }
+        if stop_gain_on:
+            gain = replay_stop_gain(lap, compound, tyre_life, used, model, context, fresh)
+            state.update(gain, threat_behind_lag1_s=threat_lag)
+            threat_lag = gain["undercut_threat_behind_s"]
         pit = decide_pit(state, model, rng)
         for draw in np.flatnonzero(pit):
             records.append({"draw": draw, "lap": lap.lap_number, "race_fraction": lap.lap_number / lap.race_laps,
@@ -604,15 +794,16 @@ def simulation_laps(laps):
     )
 
 
-def simulate_races(all_laps, model, races, rng, draws=SIM_DRAWS):
+def simulate_races(all_laps, model, races, rng, draws=SIM_DRAWS, contexts=None, fresh=None):
     sim_counts, sim_stops, real_counts, real_stops = [], [], [], []
     for (season, round_), race in all_laps.groupby(RACE_KEYS):
         if f"{season}-{round_:02d}" not in races:
             continue
         # draw d of every driver shares one race tyre life
         life_factor = sample_race_life_factor(model, rng, draws)
+        context = contexts.get((season, round_)) if contexts else None
         for driver, driver_laps in race.groupby("driver"):
-            counts, stops = simulate_driver(driver_laps, model, rng, draws, life_factor)
+            counts, stops = simulate_driver(driver_laps, model, rng, draws, life_factor, context, fresh)
             tag = {"race_id": f"{season}-{round_:02d}", "circuit": race["circuit"].iloc[0], "driver": driver}
             sim_counts.append(pd.DataFrame({**tag, "stops": counts}))
             sim_stops.append(stops.assign(**tag))
@@ -651,14 +842,40 @@ def compare_strategies(sim_counts, sim_stops, real_counts, real_stops):
     return pd.DataFrame(rows)
 
 
-def simulation_check(all_laps, laps, fold_of, rng, draws=SIM_DRAWS):
+def simulation_check(all_laps, laps, fold_of, rng, draws=SIM_DRAWS, terms=FEATURES, contexts=None, fresh=None):
+    # all_laps: with stop_gain_data.add_stop_gain when `terms` has stop-gain terms
+    if any(term in STOP_GAIN_TERMS for term in terms):
+        from src.fresh_tyre import load_fresh_tyre
+        from src.stop_gain_data import race_contexts
+
+        contexts = race_contexts(all_laps) if contexts is None else contexts
+        fresh = load_fresh_tyre() if fresh is None else fresh
     sim = simulation_laps(all_laps)
     parts = []
     for fold in np.unique(fold_of):
-        model = fit_pit_model(laps[fold_of != fold])
+        model = fit_pit_model(laps[fold_of != fold], terms)
         held_out = set(laps.loc[fold_of == fold, "race_id"])
-        parts.append(simulate_races(sim, model, held_out, rng, draws))
+        parts.append(simulate_races(sim, model, held_out, rng, draws, contexts, fresh))
     return [pd.concat(frames) for frames in zip(*parts)]
+
+
+# replay-check rows of the acceptance rule (spec section 7) and their noise
+REPLAY_SHARE_ROWS = ["0 stops_%", "1 stops_%", "2 stops_%", "3+ stops_%"]
+REPLAY_FIRST_STOP_ROWS = ["first_stop_p25", "first_stop_median", "first_stop_p75"]
+REPLAY_NEUTRAL_ROWS = ["stops_under_sc_%", "stops_under_vsc_%"]
+REPLAY_SC_CALL_ROW = "sc_stops_on_sc_lap_1_%"
+REPLAY_TOLERANCE = {"share": 3.0, "first_stop": 0.02, "neutral": 1.5}
+MIN_SC_CALL_SHARE = 58.0
+
+
+def replay_within_noise(row, reference):
+    # True when the replay check is no worse than the reference model beyond
+    # the noise of each row, and the SC call-lap share stays at 58% or more
+    checks = [abs(row[r] - reference[r]) <= REPLAY_TOLERANCE["share"] for r in REPLAY_SHARE_ROWS]
+    checks += [abs(row[r] - reference[r]) <= REPLAY_TOLERANCE["first_stop"] for r in REPLAY_FIRST_STOP_ROWS]
+    checks += [abs(row[r] - reference[r]) <= REPLAY_TOLERANCE["neutral"] for r in REPLAY_NEUTRAL_ROWS]
+    checks.append(row[REPLAY_SC_CALL_ROW] >= MIN_SC_CALL_SHARE)
+    return bool(all(checks))
 
 
 def pit_loss_by_status(all_laps):
@@ -693,8 +910,27 @@ def show(title, table, digits=3):
     print(table.round(digits).to_string())
 
 
+def stop_gain_report(table):
+    columns = {f"race_{name}": f"race {name}" for name in (f"{CV_FOLDS}-fold", "2023->2024", "2024->2023")}
+    gains = table.filter(like="gain_")
+    show("Stop-gain term sets: held-out race log-likelihood (minus, per lap) and gain over Phase 7c (SE)",
+         table[["terms", "cv_log_loss", *columns]].astype(float).rename(columns=columns).join(gains.astype(float)), 5)
+    replay = table.filter(like="replay_").drop(columns="replay_within_noise", errors="ignore")
+    show("Stop-gain term sets: replay check (held-out races, 5-fold models)",
+         replay.astype(float).rename(columns=lambda c: c.removeprefix("replay_")), 3)
+    show("Stop-gain term sets: acceptance (spec section 7)",
+         table[["likelihood_improves", "replay_within_noise", "accepted"]], 3)
+    adopted = adopted_stop_gain_terms(table)
+    print("\nNo stop-gain set passes the acceptance rule" if adopted is None
+          else f"\nBest accepted stop-gain set: {adopted[0]}")
+
+
 def main():
+    from src.stop_gain_data import add_stop_gain_state, race_contexts, refresh_stop_gain
+
     all_laps = pd.read_csv(LAPS_PATH)
+    contexts = race_contexts(all_laps)
+    all_laps = refresh_stop_gain(add_stop_gain_state(all_laps, contexts), None, contexts)
     laps = model_laps(all_laps)
     y = laps["pitted_this_lap"].to_numpy()
     print(f"Model rows: {len(laps)} laps, {int(y.sum())} stops, {laps['race_id'].nunique()} races")
@@ -723,6 +959,7 @@ def main():
          race_life_comparison(laps, fold_of), 5)
     show("SC / VSC term sets (log-loss per lap; race gain = 5-fold race log-likelihood vs the first set)",
          neutral_term_comparison(laps, fold_of), 5)
+    stop_gain_report(stop_gain_term_comparison(laps, fold_of, all_laps=all_laps))
     show("Calibration (CV predictions, deciles)", calibration_table(y, p_full), 2)
     show("Feature group ablation (CV log-loss without the group)", group_ablation(laps), 4)
 

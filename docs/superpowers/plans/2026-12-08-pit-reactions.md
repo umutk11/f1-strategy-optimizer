@@ -112,6 +112,7 @@ Each agent edits only its task's files. The reviewer is read-only.
   - New TERMS (names fixed): `undercut_opportunity` = `max(undercut_margin_ahead_s, 0)`, `undercut_threat` = `max(undercut_threat_behind_s, 0)`, `cover_threat` = `behind_pitted_lag1 × (undercut_threat_behind_s > 0)`, `overcut` = `max(overcut_value_s, 0)`; builder may add `× capped_life` interactions.
   - `STOP_GAIN_CANDIDATES: dict[str, list[str]]` and `stop_gain_term_comparison(laps, fold_of) -> pd.DataFrame` (same columns as `neutral_term_comparison` plus the replay-check rows).
   - `FEATURE_GROUPS["stop gain"]` only if a candidate passes the acceptance rule.
+  - Wave-1 review amendment: `pit_decision.expected_next_compound(compound, laps_remaining, dry_compounds_used, model) -> str` = the highest-weight option of `choose_compound` without drawing (shared by the dataset features and the simulator; a rival's real next compound would be a lookahead). The dataset passes `new_compound` keys from it and `green_pit_loss_s` / `pit_loss_s` as in Task 4. Candidate terms may also use `neutralised_gain_s` (e.g. `sc_gain = max(neutralised_gain_s, 0) × neutral lap 1`).
 
 - [ ] **Step 1: Write failing tests** in `tests/test_stop_gain_data.py`:
   - `test_leader_and_last_car_get_zero_features`: a synthetic race of 3 cars × 4 laps → leader's `undercut_margin_ahead_s == 0`, last car's `undercut_threat_behind_s == 0`, no NaN. **[RF]**
@@ -131,7 +132,8 @@ Each agent edits only its task's files. The reviewer is read-only.
 
 **Interfaces:**
 - Consumes: `stop_gain.stop_gain`, `fresh_tyre.fresh_tyre_delta`, the Task 3 model.
-- Produces: `pit_features(...)` returns the Task 2 keys as well; `RaceSetup` gains `fresh_tyre: dict | None`.
+- Produces: `pit_features(...)` returns the Task 2 keys as well (incl. `neutralised_gain_s`); `RaceSetup` gains `fresh_tyre: dict | None`.
+- Wave-1 review amendment: the simulator passes `new_compound` / `ahead_new_compound` / `behind_new_compound` from `pit_decision.expected_next_compound` (deterministic, no rng; the target uses its plan's next compound), `green_pit_loss_s` = the green pit loss, `pit_loss_s` = the current lap's loss incl. SC/VSC factor, and `rejoin_gap_s`; neighbours are the first same-lap cars on the road (lapped cars skipped).
 
 - [ ] **Step 1: Failing tests** in `tests/test_race_simulator.py`:
   - `test_pit_features_include_stop_gain_without_nan`: one simulated race, every lap's features have the three keys and no NaN, including laps where the leader or a lapped car is a neighbour. **[RF]**
