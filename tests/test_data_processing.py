@@ -1,6 +1,8 @@
 import pandas as pd
+import pytest
 
-from src.data_processing import prepare_laps, validate_laps
+import src.data_processing as data_processing
+from src.data_processing import RAW_DIR, prepare_laps, validate_laps
 
 
 def sample_data():
@@ -94,3 +96,18 @@ def test_finished_driver_is_included_in_simulation():
     processed = prepare_laps(laps, results)
 
     assert processed["IncludeInSimulation"].tolist() == [True, True]
+
+
+@pytest.mark.skipif(
+    not (RAW_DIR / "monza_2024_race_laps.csv").exists(),
+    reason="data/raw is not in git; download it with notebooks/01_eda.ipynb",
+)
+def test_one_command_rebuilds_the_committed_simulation_table(tmp_path, monkeypatch):
+    # Phase 2 checkpoint: `python -m src.data_processing` turns data/raw into
+    # data/processed/monza_2024_laps.csv; here it writes to tmp_path instead
+    committed = data_processing.PROCESSED_DIR / "monza_2024_laps.csv"
+    monkeypatch.setattr(data_processing, "PROCESSED_DIR", tmp_path)
+
+    data_processing.main()
+
+    assert (tmp_path / "monza_2024_laps.csv").read_bytes() == committed.read_bytes()

@@ -243,6 +243,21 @@ def test_seeded_race_is_reproducible(monza_setup):
     assert not first.snapshots.equals(other.snapshots)
 
 
+@pytest.mark.parametrize("seed", range(8))
+def test_gap_and_interval_are_never_negative_in_a_simulated_race(monza_setup, seed):
+    # whole Monza races with sampled SC/VSC periods, pit stops, passes and
+    # lapped cars; one car retires so a NaN gap row is in the table too
+    result = simulate_race(monza_setup, np.random.default_rng(seed), retirements={"OCO": 20})
+    snapshots = result.snapshots
+    running = snapshots[snapshots["status"] != RETIRED]
+    retired = snapshots[snapshots["status"] == RETIRED]
+
+    assert (running["gap_to_leader"] >= 0).all()
+    assert (running["interval_to_ahead"] >= 0).all()
+    assert running.loc[running["position"] == 1, "gap_to_leader"].eq(0).all()
+    assert not retired.empty and retired["gap_to_leader"].isna().all()
+
+
 @pytest.mark.parametrize("seed", range(5))
 def test_monza_strategies_are_valid_and_use_two_compounds(monza_setup, seed):
     result = simulate_race(monza_setup, np.random.default_rng(seed))

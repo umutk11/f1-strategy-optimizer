@@ -99,6 +99,31 @@ def test_lapped_car_is_shown_one_lap_down():
     assert format_gap(100.0, 1) == "+1 LAP"
 
 
+def test_interval_of_a_lapped_car_is_to_the_car_directly_ahead():
+    # MID is on the lead lap; LAP1 and LAP2 are a lap down. Each interval is
+    # measured on the line of the lap the car last finished, to the car
+    # classified directly ahead, even when that car is itself lapped.
+    race = race_with(
+        car_after_laps("LAP2", [150.0, 150.0]),
+        car_after_laps("MID", [95.0, 95.0, 95.0]),
+        car_after_laps("LAP1", [140.0, 140.0]),
+        car_after_laps("LEAD", [90.0, 90.0, 90.0]),
+    )
+
+    update_timing(race)
+    lead, mid, lap1, lap2 = race.cars
+
+    assert [car.driver for car in race.cars] == ["LEAD", "MID", "LAP1", "LAP2"]
+    assert mid.interval_to_ahead == pytest.approx(285.0 - 270.0)
+    # LAP1 vs MID on the lap-2 line (MID 190 s), not vs the leader (180 s)
+    assert lap1.interval_to_ahead == pytest.approx(280.0 - 190.0)
+    assert lap1.gap_to_leader == pytest.approx(280.0 - 180.0)
+    # LAP2 vs the lapped LAP1, not vs MID (110 s)
+    assert lap2.interval_to_ahead == pytest.approx(300.0 - 280.0)
+    assert lap2.gap_to_leader == pytest.approx(300.0 - 180.0)
+    assert (lap1.laps_down, lap2.laps_down) == (1, 1)
+
+
 def test_car_taking_the_flag_a_lap_early_is_one_lap_down():
     # LEAD takes the flag after 3 laps (270 s); SLOW crosses its lap-2 line
     # after that, 190 s behind LEAD on that line because of a slow last lap
