@@ -12,5 +12,19 @@
     "pit_loss_in_lap_s": 5.0,
     "pit_model_circuit": "Monza",
     "overtake_factor": 0.867
+  },
+  "monza_2023": {
+    "circuit_name": "Autodromo Nazionale Monza",
+    "season": 2023,
+    "event_name": "Italian Grand Prix",
+    "circuit_length_km": 5.793,
+    "total_laps": 51,
+    "race_distance_km": 295.44,
+    "start_fuel_kg": 110,
+    "fuel_s_per_kg": 0.03,
+    "pit_loss_s": 25.0,
+    "pit_loss_in_lap_s": 5.0,
+    "pit_model_circuit": "Monza",
+    "overtake_factor": 0.867
   }
 }
