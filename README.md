@@ -1,10 +1,30 @@
 # F1 Pit Strategy Optimizer
 
-A ML-informed race strategy simulator for Formula 1.
+An ML-informed race strategy simulator for Formula 1.
 
-This project explores how tyre degradation, pit-stop loss, traffic, and Safety Car scenarios affect race strategy decisions. Its goal is to simulate a full F1 grid and recommend the most effective race strategy for a target driver.
+It simulates a full F1 grid lap by lap (pace, tyre degradation, pit stops, traffic and overtaking, Safety Cars) and searches every sensible pit-stop plan for one target driver in a Monte Carlo run, then recommends the plan with the best expected result. All models are fitted on public timing data, and their checks are in this README.
 
-> **Project status:** Work in progress — development has started.
+> **Project status:** V1 complete. The simulator, the strategy optimiser, the Monte Carlo run, the Streamlit dashboard and a backtest on two past races are finished and tested. V1 is calibrated for one circuit (Monza, with the 2024 Italian Grand Prix as the main case). See [Assumptions and V1 limits](#assumptions-and-v1-limits) and [Future improvements (V2)](#future-improvements-v2).
+
+![Dashboard: recommended plan and top 5 plans for LEC at Monza 2024 (10 simulated races)](docs/images/dashboard.png)
+
+## Contents
+
+- [Problem Statement](#problem-statement)
+- [First Case Study: 2024 Italian Grand Prix](#first-case-study-2024-italian-grand-prix)
+- [V1 Scope](#v1-scope)
+- [Architecture](#architecture)
+- [Installation](#installation)
+- [Running the Dashboard and the CLIs](#running-the-dashboard-and-the-clis)
+- [Example Output](#example-output)
+- [Data Sources and Usage Notes](#data-sources-and-usage-notes)
+- [Model Metrics](#model-metrics)
+- [Backtest](#backtest)
+- [Assumptions and V1 limits](#assumptions-and-v1-limits)
+- [Testing](#testing)
+- [Future improvements (V2)](#future-improvements-v2)
+- [Model details](#model-details)
+- [License](#license)
 
 ## Problem Statement
 
@@ -15,10 +35,10 @@ Pit-stop strategy is not only about choosing the fastest tyre compound. A good d
 - Traffic after rejoining the circuit
 - Gaps to the leader and the car ahead
 - DRS and overtaking opportunities
-- Safety Car scenarios
+- Safety Car and Virtual Safety Car scenarios
 - Strategies used by the other cars on the grid
 
-This project models these factors to compare possible race strategies and identify the best expected outcome.
+This project models these factors, races every candidate plan against the same simulated grid many times, and identifies the plan with the best expected outcome and its risk.
 
 ## First Case Study: 2024 Italian Grand Prix
 
@@ -31,37 +51,302 @@ The first backtesting case for this project is the **2024 Italian Grand Prix at 
 | Target driver | Charles Leclerc |
 | Main question | Can the simulator identify why a one-stop strategy was competitive against two-stop alternatives? |
 
-This race is a useful first case because it provides a meaningful comparison between Ferrari's successful one-stop approach and McLaren's more conservative two-stop strategy.
+This race is a useful first case because it provides a meaningful comparison between Ferrari's successful one-stop approach and McLaren's more conservative two-stop strategy. The [Backtest](#backtest) adds Monza 2023 (VER, SAI).
 
 ## V1 Scope
 
-The first version focuses on dry-weather race simulations.
+V1 simulates dry races. Its capabilities:
 
-Planned capabilities:
-
-- Simulate a 20-car F1 grid
-- Model driver and team pace
-- Model Soft, Medium, and Hard tyre compounds
+- Simulate the F1 grid (19 cars at Monza 2024: TSU retired on lap 7 and has no clean laps)
+- Model driver and team pace, fuel burn and lap-to-lap variability
+- Model the dry compounds the race's data supports (Medium and Hard at Monza 2024, which had only one clean Soft lap)
 - Estimate tyre degradation during each stint
-- Simulate pit-stop loss and pit-lane rejoin position
-- Track live race order, gap to leader, and interval to the car ahead
-- Apply simplified traffic, DRS, and overtaking logic
-- Generate Safety Car scenarios
-- Compare one-stop, two-stop, and three-stop strategies automatically
-- Run Monte Carlo simulations to account for uncertainty
+- Simulate pit-stop loss (with random stationary time) and the pit-lane rejoin position
+- Track live race order, gap to leader and interval to the car ahead
+- Apply traffic, DRS, DRS trains and a data-driven overtaking model with car ratings
+- Sample Safety Car and Virtual Safety Car periods from a model fitted on 41 dry races
+- Let every other car choose its own stops with a pit decision model fitted on 41 races
+- Compare one-stop, two-stop and three-stop strategies automatically
+- Run Monte Carlo simulations on a process pool to account for uncertainty
 - Display results in a Streamlit dashboard
+- Backtest the simulator and the optimiser against two real races
 
-## Out of Scope for V1
+## Architecture
 
-The following features are intentionally excluded from the first version:
+Solid arrows are the main Python imports (`from src.x import ...`); dotted arrows are data files one module writes and another reads. The fitted models also write their parameters to `config/*.json`, which the race simulator loads through the same modules.
 
-- Wet and intermediate tyres
-- Red flags and Virtual Safety Car
-- Mechanical failures and DNFs
-- Team orders
-- Driver mistakes
-- Real-time live race strategy recommendations
-- Corner-by-corner physics simulation
+```mermaid
+flowchart LR
+    subgraph data["Data"]
+        RAW[("data/raw<br/>FastF1, Monza 2024<br/>notebooks/01_eda.ipynb")]
+        OF1[("OpenF1 API 2023–2024<br/>data/cache/openf1")]
+        DP["src/data_processing"]
+        PD["src/pit_data"]
+        OD["src/overtake_data"]
+        CF["src/circuit_features"]
+    end
+
+    subgraph models["Models"]
+        PM["pace_model"]
+        PV["pace_variability"]
+        PIT["pit_model"]
+        PDEC["pit_decision"]
+        STR["strategy"]
+        OM["overtake_model"]
+        DPR["driver_profiles"]
+        SC["safety_car"]
+    end
+
+    subgraph sim["Simulation and search"]
+        RSTATE["models<br/>(race state, timing)"]
+        RS["race_simulator"]
+        SG["strategy_generator"]
+        OPT["optimizer"]
+        MC["monte_carlo"]
+    end
+
+    subgraph out["Outputs"]
+        DASH["dashboard"]
+        APP["app/streamlit_app.py<br/>app/dashboard_page.py"]
+        BT["backtest"]
+    end
+
+    RAW -.-> DP
+    DP -. "data/processed/monza_2024_laps.csv" .-> PM
+    RAW -. "race results" .-> RS
+    OF1 -.-> PD
+    OF1 -.-> CF
+    PD --> OD
+    PD --> PDEC
+    PD --> PV
+    PD --> SC
+    PD --> STR
+    OD --> PV
+    OD --> OM
+    OD --> DPR
+    CF --> OM
+    OM --> DPR
+    PM --> PIT
+    PM --> OM
+    PDEC --> STR
+
+    PM --> RS
+    PV --> RS
+    PIT --> RS
+    PDEC --> RS
+    STR --> RS
+    OM --> RS
+    DPR --> RS
+    SC --> RS
+    CF --> RS
+    RSTATE --> RS
+
+    PDEC --> SG
+    STR --> SG
+    RS --> OPT
+    SG --> OPT
+    OPT --> MC
+    RS --> MC
+
+    MC --> DASH
+    RS --> DASH
+    SG --> DASH
+    DASH --> APP
+    RS --> APP
+    SG --> APP
+
+    DP --> BT
+    PD --> BT
+    RS --> BT
+    SG --> BT
+    OPT --> BT
+    MC --> BT
+```
+
+| Layer | Modules | Role |
+|---|---|---|
+| Data | `data_processing`, `pit_data`, `overtake_data`, `circuit_features` | clean the Monza 2024 laps; build the 2023–2024 lap, pit-stop and battle datasets and the circuit covariates from OpenF1 |
+| Models | `pace_model`, `pace_variability`, `pit_model`, `pit_decision`, `strategy`, `overtake_model`, `driver_profiles`, `safety_car` | lap time, lap-to-lap noise, pit loss, when to pit and which tyre, strategy rules and stint limits, passing and following, car ratings, SC/VSC periods |
+| Simulation | `models`, `race_simulator` | race state and timing; one full race lap by lap |
+| Search | `strategy_generator`, `optimizer`, `monte_carlo` | candidate plans, successive-halving search with common random numbers, process-pool runs |
+| Outputs | `dashboard` + `app/`, `backtest` | Streamlit app; comparison with real races |
+
+Supporting checks: `pace_validation` (rolling-origin pace check), `ml_pace_model` (ML comparison), `pit_analysis` (pit-stop statistics).
+
+## Installation
+
+Python 3.11 (the project is developed on 3.11.7). Run the commands from the repository root.
+
+**Windows PowerShell:**
+
+```powershell
+git clone https://github.com/umutk11/f1-strategy-optimizer.git
+cd f1-strategy-optimizer
+py -3.11 -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m pytest -q
+```
+
+If PowerShell blocks `Activate.ps1`, run `Set-ExecutionPolicy -Scope Process RemoteSigned` first, or call `.venv\Scripts\python.exe` directly.
+
+**bash (Linux, macOS, Git Bash):**
+
+```bash
+git clone https://github.com/umutk11/f1-strategy-optimizer.git
+cd f1-strategy-optimizer
+python3.11 -m venv .venv
+source .venv/bin/activate        # Git Bash on Windows: source .venv/Scripts/activate
+python -m pip install -r requirements.txt
+python -m pytest -q
+```
+
+**Before the first simulation:** the Monza 2024 FastF1 files in `data/raw` are not in git (see [Data Sources and Usage Notes](#data-sources-and-usage-notes)). Run `notebooks/01_eda.ipynb` once to download them; the race simulator reads the official race results from there, so the simulator, the dashboard, the CLIs and the tests that build the Monza setup need them. Jupyter is not in `requirements.txt`; open the notebook in VS Code or install Jupyter separately.
+
+## Running the Dashboard and the CLIs
+
+**Dashboard** (opens at `http://localhost:8501`; details in [Dashboard (Phase 10)](#dashboard-phase-10)):
+
+```
+streamlit run app/streamlit_app.py
+```
+
+**Command-line tools** (all from the repository root, inside the virtual environment):
+
+| Command | What it does | Time (development machine) |
+|---|---|---|
+| `python -m src.monte_carlo --driver LEC --mode debug --workers 8` | Monte Carlo strategy search, 10 scenarios; `--mode quick` 100, `--mode final` 1000; saves `outputs/mc_*` | ≈ 35–70 s (debug), ≈ 1.5–3 min (quick), ≈ 4 min with 12 workers (final) |
+| `python -m src.optimizer --driver LEC --scenarios 200` | the Phase 8 search in one process; saves `outputs/strategy_top5_<driver>.csv` | ≈ 9 min for 200 scenarios |
+| `python -m src.backtest --workers 8` | Monza 2024 and 2023 backtest (`--races monza_2024 monza_2023`, `--scenarios`, `--sim-races`, `--seed`); saves `outputs/backtest_*.csv` | ≈ 10 min |
+| `python -m src.race_simulator` | 200 seeded races of Monza 2024 with the validation tables | ≈ 30 s |
+| `python -m src.data_processing` | rebuilds `data/processed/monza_2024_laps.csv` from `data/raw` | a few seconds |
+| `python -m src.pit_data` | downloads (cached) the 2023–2024 OpenF1 races and builds the lap and pit-stop datasets | long on the first run (API rate limit) |
+| `python -m src.overtake_data` | builds the battle dataset from the lap dataset | ≈ 2 s |
+
+`python -m src.monte_carlo --help` (and the same for `optimizer` and `backtest`) lists every option. The model-fitting CLIs (`pit_decision`, `overtake_model`, `driver_profiles`, `safety_car`, `pace_variability`, `pace_validation`, `ml_pace_model`, `pit_model`, `strategy`, `circuit_features`) are described in their sections under [Model details](#model-details).
+
+## Example Output
+
+The screenshot at the top is the dashboard after **Run simulation** with LEC, Monza 2024, any starting tyre, Safety Car likelihood 1x, 10 simulated races and 8 parallel processes (1,360 races in 66 s): the recommended plan M21 → H32 (one stop, average finish P2.2, P(win) 20%, P(podium) 80%) and the top 5 plans, which are all one-stops within a few seconds of each other. Below that the app replays a typical race with the plan: the final classification in timing-screen format, gap and interval charts, every car's position and the tyre stints. The same run from the command line (`python -m src.monte_carlo --mode debug --workers 8`) gives the same table.
+
+With 10 races this is a smoke run. The V1 result is the 1000-scenario run in [Monte Carlo Run (Phase 9)](#monte-carlo-run-phase-9): rank 1 `M-H_p23` (M23 → H30), with the top 5 one-stops a statistical tie, and the best 2-stop 16.0 s slower.
+
+## Data Sources and Usage Notes
+
+| Source | Used for | How it is obtained |
+|---|---|---|
+| [FastF1](https://github.com/theOehrly/Fast-F1) 3.9 | Monza 2024 laps, results, weather and event data (the main case) | `notebooks/01_eda.ipynb` downloads them to `data/raw` (git-ignored); `python -m src.data_processing` checks and cleans them into `data/processed/monza_2024_laps.csv` |
+| [OpenF1](https://openf1.org) API | 2023–2024 laps, stints, pit stops, race control (SC/VSC), position and car data for the multi-race models, and the Monza 2023 backtest race | `python -m src.pit_data` downloads every race once into `data/cache/openf1` (git-ignored) and builds the datasets; `python -m src.overtake_data` builds the battle dataset; `python -m src.circuit_features` the circuit covariates |
+
+**What is committed and what is not:**
+
+- **In git:** the processed datasets in `data/processed` (`monza_2024_laps.csv`, `pit_laps_2023_2024.csv.gz`, `pit_stops_2023_2024.csv`, `overtake_battles_2023_2024.csv.gz`), the fitted models and circuit data in `config/*.json`, and the result files in `outputs/` that the README quotes. So the multi-race models can be refitted without downloading anything.
+- **Not in git** (`.gitignore`): `data/raw` (the FastF1 files), `data/cache` (the FastF1 and OpenF1 HTTP caches), `.venv` and `.env`.
+- The race simulator reads the official classification from `data/raw/monza_2024_race_results.csv`, so `data/raw` is needed for any simulation (see [Installation](#installation)). `tests/test_data_processing.py` skips its raw-data check when the files are missing; the backtest's Monza 2023 test skips without the OpenF1 cache.
+- Column definitions: `docs/data_dictionary.md` and `docs/data_frames.md`.
+
+**Usage notes:**
+
+- The data is used for a non-commercial portfolio project. FastF1 and OpenF1 are unofficial sources and are not associated with Formula 1; F1 data and trademarks belong to their owners.
+- FastF1 3.9 needs an F1 account for live-timing downloads of some sessions: a FastF1 download of Monza 2023 failed during the backtest, which therefore reads the race from the OpenF1 cache (`docs/backtest.md`).
+- OpenF1 has no sector or pit-lane times, so OpenF1 laps mark pit laps only, and lap 1 is timed about 0.4 s longer than in FastF1 (the start model absorbs it).
+- Lap data has no time penalties, so real reference times leave them out (MAG 10 s and RIC 15 s at Monza 2024).
+
+## Model Metrics
+
+The key validated numbers, each from the section linked in the last column. All cross-validation is grouped by race (no race is split between training and test).
+
+| Model | Check | Result | Details |
+|---|---|---|---|
+| Pace model (Monza 2024) | in-sample MAE / rolling-origin MAE (next 8 laps) / test MAE on laps 43–53 | 0.40 s / 0.473 s / 0.507 s (HistGradientBoosting 0.687 s, not used) | [Pace Model Assumptions](#pace-model-assumptions), [ML Pace Model Check](#ml-pace-model-check) |
+| Pace variability (45 races) | 80% interval coverage of forecast windows, other season / Monza 2024 8-lap totals | 82–85% / 69.7% | [Pace Uncertainty](#pace-uncertainty), [Pace Variability](#pace-variability) |
+| Pit loss (Monza 2024) | median green-flag loss (30 stops) | 24.98 s (config 25.0 s) | [Pit Model](#pit-model) |
+| Pit decision (41 races, 44,460 laps) | per-lap CV log-loss (held-out race at its average tyre life) / race log-likelihood per lap with the race tyre life integrated out | 0.1007 (constant rate 0.1271) / 0.0924 | [Pit Decision Model](#pit-decision-model) |
+| Pit decision, simulation check (37 held-out races) | 1 / 2 / 3+ stops; SC stops on the call lap | 43 / 46 / 11% (real 41 / 49 / 9%); 58% (real 72%) | [Pit Decision Model](#pit-decision-model) |
+| Overtaking (45 races, 14,460 battles) | pass model CV log-loss / Brier; with car ratings | 0.1408 / 0.0411 (constant 0.2656 / 0.0690); 0.1383 | [Overtaking Model](#overtaking-model), [Driver Profiles](#driver-profiles) |
+| Following model | CV RMSE of time lost on held-up laps | 0.456 s (unconditional penalty 0.565 s) | [Overtaking Model](#overtaking-model) |
+| Safety Car model (41 dry races) | P(≥ 1 SC) / P(≥ 1 VSC) per race, model vs observed | 0.51 / 0.29 vs 0.49 / 0.32 (Monza 0.49 / 0.28) | [Safety Car Model](#safety-car-model) |
+| Race simulator (Monza 2024, 200 races) | green races: Spearman / position error vs official; 1 / 2 / 3+ stops (all races) vs real; SC stops on the call lap | 0.87 / 2.1 places (green races, Phase 7c); 52 / 43 / 5% vs 47 / 47 / 5%; 69% (real 74%) | [Race Simulator](#race-simulator), [Strategy Optimiser](#strategy-optimiser-phase-8) |
+| Optimiser (LEC, 1000 scenarios) | recommended plan; gap of the best 2-stop / 3-stop | `M-H_p23` (one-stop; top 5 one-stops a statistical tie); +16.0 s / +39.1 s | [Monte Carlo Run (Phase 9)](#monte-carlo-run-phase-9) |
+| Monte Carlo runtime | 1000 scenarios (13,900 races) | 243 s with 12 workers (≈ 20 min estimated in one process) | [Monte Carlo Run (Phase 9)](#monte-carlo-run-phase-9) |
+| Backtest (Monza 2024, 2023) | Spearman / position error with real strategies forced; with the pit model | 0.96 / 1.1 places; 0.85–0.88 / 2.1 places | [Backtest](#backtest) |
+
+## Backtest
+
+Backtest (`python -m src.backtest`, details in [`docs/backtest.md`](docs/backtest.md)): the simulator and the optimiser were run on Monza 2024 (target LEC) and Monza 2023 (VER, SAI; OpenF1 data, same circuit models), both dry with no SC. With every car forced onto its real strategy, the simulated finishing order matches the official one closely: Spearman 0.96 and about 1.1 places mean error in both races, and LEC wins 71% of the 2024 races. When the pit model chooses every car's strategy, the error grows to Spearman 0.85–0.88 and 2.1 places, and the 2024 favourite becomes PIA (38%, LEC 21%), because the model gives the two-stopping McLarens a one-stop. Race times: the lead-lap bias is +0.4 s (MAE 4.8 s) in 2024 but +10–11 s in 2023, where the front-runners come out 10–20 s too slow (traffic cost; the config pit loss is 25.0 s against 23.2 s measured). The optimiser gets the stop count right for all three targets (one stop). It recommends stopping 5–12 laps later than the teams did. On the same 100 seeds the real plans lose 2.0–6.6 s (2.5–5.9 paired SE) and rank 8th–10th of 9–12 finalists, because the plan is fixed before the start and there is no undercut or cover logic. Each race's pace is fitted on its own laps, so this backtest tests the strategy, start, traffic and pit models given the real pace; it is not a pre-race forecast.
+
+| Race | Mode | Spearman | Mean abs. position error | Sim winner (share) | Lead-lap time bias / MAE |
+|---|---|---|---|---|---|
+| Monza 2024 | pit model (free) | 0.88 | 2.06 | PIA 38% (LEC 21%) | +0.4 / 4.8 s |
+| Monza 2024 | real strategies forced | 0.96 | 1.08 | LEC 71% | +5.1 / 6.4 s |
+| Monza 2023 | pit model (free) | 0.85 | 2.12 | VER 46% | +10.0 / 11.3 s |
+| Monza 2023 | real strategies forced | 0.96 | 1.13 | VER 61% | +11.4 / 11.4 s |
+
+| Target | Real plan (finish) | Recommended | Real plan's rank | Race-time gap of the real plan (paired SE) |
+|---|---|---|---|---|
+| Monza 2024, LEC | M15 → H38 (P1) | H27 → M26 | 10 of 11 | +6.6 s (1.1) |
+| Monza 2023, VER | M20 → H31 (P1) | M25 → H26 | 8 of 12 | +2.0 s (0.8) |
+| Monza 2023, SAI | M19 → H32 (P3) | H26 → M25 | 8 of 9 | +2.5 s (0.8) |
+
+The tables are from `outputs/backtest_summary.csv` and `outputs/backtest_strategies.csv`.
+
+## Assumptions and V1 limits
+
+This is a portfolio and learning project, not a professional F1 strategy system. Real-world race strategy depends on many unpredictable factors, including accidents, reliability issues, team orders, driver decisions, changing weather, and tyre condition details that may not be publicly available. The goal is a transparent and explainable decision-support simulator rather than a perfect reproduction of real race results.
+
+**Main assumptions:**
+
+- **Replay, not forecast.** The pace model is fitted on the race being simulated (Monza 2024), and the pace deviations are centred on each driver's race mean. A recommendation is therefore "the best fixed plan given this race's pace", not a pre-race forecast ([Race Simulator](#race-simulator), Pace deviation).
+- **One circuit.** Every circuit-specific input (pit loss, stint limits, overtaking factor, SC hazards) exists for Monza only; the dashboard offers Monza 2024 only.
+- **A fixed plan.** The target's strategy is chosen before the start; the other cars use the pit decision model, which reacts to SCs and rival stops on average but does not optimise ([Strategy Optimiser](#strategy-optimiser-phase-8)).
+- **Pit loss** is the measured full race-time cost of a stop (25.0 s at Monza), with a random stationary time and 10% slow stops; ×0.64 under SC and ×0.79 under VSC ([Pit Model](#pit-model), [Safety Car Model](#safety-car-model)).
+
+**Out of scope for V1:**
+
+- Wet and intermediate tyres (the strategy rules know them, but there is no wet pace or weather model)
+- Red flags as their own event: they are folded into the SC hazard and run as SCs, without the free tyre change or the standing restart (Virtual Safety Cars *are* modelled)
+- Mechanical failures, crashes, DNFs and driver mistakes (retirements only when forced; no SC is called for a simulated incident)
+- Team orders and time penalties
+- Real-time, in-race strategy reaction (undercut, overcut, covering a rival, reacting to an SC)
+- Corner-by-corner physics; passes are decided once per lap at the timing line
+- Soft tyres at Monza 2024 (one clean lap in the data)
+
+**Known limitations, measured:** traffic costs about 7.7 s per car against ≈ 3.6 s in the real race, and the front-runners are about 6 s too slow ([Race Simulator, Limitations (Phase 6)](#race-simulator)); the simulated first stops come later than in the real race (median lap 19–20 against 15; Phase 5b in [Race Simulator](#race-simulator)); the optimiser prefers later stops than the teams made ([Backtest](#backtest)). The detailed limitation lists are in [Race Simulator](#race-simulator) (Phase 6 and 7b), [Overtaking Model](#overtaking-model), [Driver Profiles](#driver-profiles), [Strategy Optimiser](#strategy-optimiser-phase-8), [Dashboard](#dashboard-phase-10) and [`docs/backtest.md`](docs/backtest.md).
+
+## Testing
+
+The suite has **390 tests** in `tests/` (one file per module, plus the Streamlit app through `streamlit.testing`). Run it from the repository root:
+
+```
+python -m pytest -q
+```
+
+It takes about 1.5–2 minutes (390 passed in 106 s on the last run) on the development machine. Several tests build the Monza 2024 setup and need `data/raw` (see [Installation](#installation)); the Monza 2023 backtest test needs the OpenF1 cache and is skipped without it. Run one module with, for example, `python -m pytest tests/test_race_simulator.py -q`.
+
+## Future improvements (V2)
+
+Grounded in the limitations above:
+
+- **In-race strategy:** re-optimise during the race (after an SC, a rival's stop or a pace change), with undercut, overcut and cover logic for the target and reacting rivals; the backtest shows the fixed plan is the main reason the real early stops rank low.
+- **More circuits and a pre-race forecast:** `circuits.json` entries with a measured pit loss and stint bounds for other tracks; a pace model fitted on practice or earlier races, drawing each driver's race mean and the error of the estimated pace.
+- **Pit-loss calibration per season and circuit** (Monza 2023 measured 23.2 s against the 25.0 s config).
+- **Traffic at high-speed circuits:** Monza's slipstream is only partly explained by top speed; the front group follows too closely for too long.
+- **Pit timing:** the early-stop cascade and the race tyre life (Monza 2024 was a −0.8 sd race); a per-circuit second-stop compound table.
+- **Wet races:** intermediate and wet tyres, crossover timing and weather.
+- **Red flags** with the free tyre change and the standing restart.
+- **Incidents:** crashes, DNFs, damage and SCs caused by simulated incidents; time penalties.
+- **Tyre model:** out-lap warm-up and the fresh-tyre advantage beyond linear degradation, and less wear on SC laps.
+- **Soft tyres and more seasons** for the pace, driver-rating and SC models; more backtest races, including races with an SC.
+
+## Model details
+
+The sections below document every model, its data, the choices that were tested and its checks, in the order of the pipeline. Phase numbers refer to the development plan.
+
+- [Simulation Design](#simulation-design), [Data](#data), [EDA Findings](#eda-findings-monza-2024)
+- [Pace Model Assumptions](#pace-model-assumptions) (with [Pace Uncertainty](#pace-uncertainty) and [Pace Variability](#pace-variability)), [ML Pace Model Check](#ml-pace-model-check)
+- [Race State and Timing](#race-state-and-timing), [Pit Model](#pit-model), [Pit Decision Model](#pit-decision-model), [Stint Limits and Strategy Validity](#stint-limits-and-strategy-validity)
+- [Race Simulator](#race-simulator), [Overtaking Model](#overtaking-model), [Driver Profiles](#driver-profiles), [Safety Car Model](#safety-car-model)
+- [Strategy Optimiser (Phase 8)](#strategy-optimiser-phase-8), [Monte Carlo Run (Phase 9)](#monte-carlo-run-phase-9), [Dashboard (Phase 10)](#dashboard-phase-10), [Tech Stack](#tech-stack)
 
 ## Simulation Design
 
@@ -96,24 +381,14 @@ predicted lap time
 The target driver's strategies are scored using expected race time and risk:
 
 ```text
-strategy_score = expected_race_time + risk_weight × result_variance
+score = mean race time + risk_weight × std(time vs the median other car)     # risk_weight 0.5
 ```
 
-The strategy with the lowest score is recommended.
+The strategy with the lowest score is recommended (see Strategy Optimiser (Phase 8) for the position objective and the search).
 
 ## Data
 
-The project uses historical Formula 1 timing data, including:
-
-- Lap and sector times
-- Tyre compounds and tyre life
-- Stint information
-- Pit-stop events
-- Grid and finishing positions
-- Track status and Safety Car periods
-- Weather data when available
-
-The primary data source will be [FastF1](https://github.com/theOehrly/Fast-F1), a Python package for accessing Formula 1 timing, telemetry, and session data.
+The project uses historical Formula 1 timing data: lap and sector times, tyre compounds and tyre life, stints, pit-stop events, grid and finishing positions, track status and Safety Car periods, race-control messages and weather. Sources, what is committed and how to rebuild the datasets are in [Data Sources and Usage Notes](#data-sources-and-usage-notes).
 
 ## EDA Findings (Monza 2024)
 
@@ -443,7 +718,7 @@ A car that pits gets a compound from `choose_compound`, a loss from `sample_pit_
 - **Recorded:** `CarState.traffic_penalty` and the snapshot column `traffic_penalty` hold the time traffic added to the lap (final − clean-air, 0 in clean air). This includes a defender pushed back by a pass. `RaceState.overtake_log` / `SimulatedRace.overtake_log` (`outputs/simulated_overtake_log.csv`) has one row per battle within 2.5 s: lap, attacker, defender, gap, pace advantage, DRS, probability, success.
 - **Rules.**
   - Lap 1 has no battles, since the start model already holds the first-lap bunching.
-  - Only same-lap cars fight. A lapped car neither defends nor holds a leader up (blue flags), and it races other lapped cars on its own lap. Unlapping is not modelled.
+  - Only same-lap cars fight. A lapped car neither defends nor holds a leader up (blue flags), and it races other lapped cars on its own lap. Unlapping by passing on track is not modelled (lapped cars unlap at an SC restart, Phase 7b).
   - A car on its **out-lap** neither fights nor holds anyone up. It is in the pit lane at the line, and the measured pit loss already holds out-lap traffic. From the next lap it is a normal car, so a car that rejoins behind a train pays for it.
   - **In-laps** fight normally, because the stop is decided at the end of the lap. The battle data leaves both kinds of lap out.
 - **RNG.** Since Phase 8 each car has its own traffic stream (`CarStreams.traffic`, spawned from the race `rng`): the pass draw (when there is no lap noise) and the held-up gap come from the attacker's stream, and a passed defender's gap from its own. A different number of battles therefore does not shift the start, pit-stop or other cars' draws. The same seed gives the same race. (Before Phase 8 every pass and gap draw came from one shared traffic stream; see Strategy Optimiser, Common random numbers.)
@@ -989,28 +1264,17 @@ It opens at `http://localhost:8501`. The entry point adds the repository root to
 
 ## Tech Stack
 
-- Python 3.11+
-- FastF1
+- Python 3.11
+- FastF1 (Monza 2024 data) and the OpenF1 API (2023–2024 data, through `urllib`)
 - Pandas and NumPy
-- Scikit-learn
+- SciPy and scikit-learn
 - Matplotlib and Plotly
 - Streamlit
 - Pytest
 
-## Limitations
+## License
 
-This is a portfolio and learning project, not a professional F1 strategy system. Real-world race strategy depends on many unpredictable factors, including accidents, reliability issues, team orders, driver decisions, changing weather, and tyre condition details that may not be publicly available.
-
-The goal is to build a transparent and explainable decision-support simulator rather than reproduce real race results perfectly.
-
-## Future Improvements
-
-- Dynamic strategy updates during a live race
-- Rain and wet-tyre modelling
-- Red-flag scenarios (free tyre change, standing restart)
-- Circuit-specific overtaking and pit-loss models
-- More advanced tyre-degradation models
-- Historical backtesting across multiple seasons
+This project is licensed under the [MIT License](LICENSE).
 
 ## Author
 
