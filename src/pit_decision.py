@@ -153,7 +153,7 @@ FEATURE_GROUPS = {
     "pace drop": ["pace_drop_0.5_1", "pace_drop_1+"],
     "stops so far": ["stops_so_far"],
     # adopted by stop_gain_term_comparison (docs/stop_gain_model.md)
-    "stop gain": ["undercut_opportunity", "undercut_threat", "cover_threat", "overcut", "sc_gain"],
+    "stop gain": ["sc_gain"],
 }
 FEATURES = [term for terms in FEATURE_GROUPS.values() for term in terms]
 # the Phase 7c model, the reference of the stop-gain comparison
@@ -691,15 +691,18 @@ def stop_gain_term_comparison(laps, fold_of, candidates=STOP_GAIN_CANDIDATES, al
 
 
 def adopted_stop_gain_terms(table, candidates=STOP_GAIN_CANDIDATES):
-    # the accepted set with the best 5-fold race log-likelihood, as the terms
-    # it adds to the Phase 7c model (None when no set passes)
+    # Spec section 7 is read per feature: a stop-gain term is kept only if
+    # the set that adds it alone to the Phase 7c model passes the rule. A
+    # multi-term set that passes does not carry terms that fail on their own.
     if "accepted" not in table:
-        return None
-    accepted = table[table["accepted"].astype(bool)]
-    if accepted.empty:
-        return None
-    best = accepted[f"race_{CV_FOLDS}-fold"].astype(float).idxmin()
-    return best, candidates[best]
+        return []
+    kept = []
+    for name, terms in candidates.items():
+        added = [t for t in terms if t not in PHASE_7C_FEATURES]
+        alone = len(added) == 1 and len(terms) == len(PHASE_7C_FEATURES) + 1
+        if alone and bool(table.loc[name, "accepted"]):
+            kept += added
+    return kept
 
 
 def group_ablation(laps):
@@ -921,8 +924,7 @@ def stop_gain_report(table):
     show("Stop-gain term sets: acceptance (spec section 7)",
          table[["likelihood_improves", "replay_within_noise", "accepted"]], 3)
     adopted = adopted_stop_gain_terms(table)
-    print("\nNo stop-gain set passes the acceptance rule" if adopted is None
-          else f"\nBest accepted stop-gain set: {adopted[0]}")
+    print(f"\nStop-gain terms that pass on their own: {adopted or 'none'}")
 
 
 def main():

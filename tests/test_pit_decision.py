@@ -125,8 +125,8 @@ def without_stop_gain(car):
 
 
 def test_stop_gain_group_is_in_the_model(model):
-    assert FEATURE_GROUPS["stop gain"] == ["undercut_opportunity", "undercut_threat", "cover_threat",
-                                           "overcut", "sc_gain"]
+    # only the SC / VSC call-lap gain passes the acceptance rule on its own
+    assert FEATURE_GROUPS["stop gain"] == ["sc_gain"]
     assert FEATURES == PHASE_7C_FEATURES + FEATURE_GROUPS["stop gain"]
 
 
@@ -305,3 +305,18 @@ def test_laps_remaining_bucket_matches_pd_cut():
     expected = pd.cut(values, LAPS_REMAINING_BINS, labels=LAPS_REMAINING_LABELS).astype(str)
 
     assert [laps_remaining_bucket(v) for v in values] == list(expected)
+
+
+def test_only_terms_that_pass_on_their_own_are_adopted():
+    from src.pit_decision import adopted_stop_gain_terms
+
+    candidates = {
+        "7c": PHASE_7C_FEATURES,
+        "sc": PHASE_7C_FEATURES + ["sc_gain"],
+        "threat": PHASE_7C_FEATURES + ["undercut_threat"],
+        "all": PHASE_7C_FEATURES + ["undercut_threat", "sc_gain"],
+    }
+    table = pd.DataFrame({"accepted": [False, True, False, True]}, index=list(candidates))
+
+    assert adopted_stop_gain_terms(table, candidates) == ["sc_gain"]
+    assert adopted_stop_gain_terms(table.assign(accepted=[False, False, False, True]), candidates) == []
