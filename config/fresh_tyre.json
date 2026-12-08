@@ -1,0 +1,48 @@
+{
+  "delta_s": {
+    "HARD": [
+      0.0,
+      -0.0638,
+      -0.0651,
+      0.0152,
+      -0.0172
+    ],
+    "MEDIUM": [
+      0.0,
+      0.0703,
+      -0.0346,
+      -0.0593,
+      -0.1264
+    ],
+    "SOFT": [
+      0.0,
+      -0.1079,
+      0.0676,
+      0.1307,
+      0.1004
+    ]
+  },
+  "adopted": false,
+  "checks": {
+    "five_fold": {
+      "mae_without_s": 0.3634,
+      "mae_with_s": 0.3646,
+      "fresh_mae_without_s": 0.4156,
+      "fresh_mae_with_s": 0.4231,
+      "laps": 18056,
+      "fresh_laps": 1902
+    },
+    "cross_season": {
+      "mae_without_s": 0.3634,
+      "mae_with_s": 0.3644,
+      "fresh_mae_without_s": 0.4156,
+      "fresh_mae_with_s": 0.4214,
+      "laps": 18056,
+      "fresh_laps": 1902
+    },
+    "rolling_origin_monza_2024": {
+      "mae_without_s": 0.4729,
+      "mae_with_s": 0.4757
+    }
+  }
+}

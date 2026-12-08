@@ -5,6 +5,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from src.fresh_tyre import fresh_tyre_delta
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PROCESSED_LAPS_PATH = PROJECT_ROOT / "data" / "processed" / "monza_2024_laps.csv"
@@ -144,15 +146,18 @@ def fit_pace_model(clean_laps, circuit):
     )
 
 
-def predict_lap_time(model, driver, compound, tyre_life, lap_number, gap_ahead=None):
-    # gap_ahead=None means clean air
+def predict_lap_time(model, driver, compound, tyre_life, lap_number, gap_ahead=None,
+                     fresh_tyre=None, laps_on_set=None):
+    # gap_ahead=None means clean air. fresh_tyre is the src.fresh_tyre
+    # parameter dict and laps_on_set the lap on a new set fitted at a stop
+    # (out-lap = 1, None otherwise); fresh_tyre=None leaves the lap unchanged.
     if driver not in model.driver_base_pace:
         raise ValueError(f"No pace data for driver {driver}.")
     if compound not in model.compound_offset:
         raise ValueError(f"No pace data for compound {compound}.")
 
     dirty_air = gap_ahead is not None and gap_ahead < DIRTY_AIR_GAP_S
-    return (
+    lap_time = (
         model.driver_base_pace[driver]
         + model.compound_offset[compound]
         + model.degradation_rate[compound] * tyre_life
@@ -164,18 +169,24 @@ def predict_lap_time(model, driver, compound, tyre_life, lap_number, gap_ahead=N
         )
         + (model.dirty_air_penalty if dirty_air else 0.0)
     )
+    if fresh_tyre is not None:
+        lap_time += fresh_tyre_delta(fresh_tyre, compound, laps_on_set)
+    return lap_time
 
 
-def predict_lap_times(model, laps):
+def predict_lap_times(model, laps, fresh_tyre=None):
+    # with fresh_tyre, the laps need a LapsOnSet column (fresh_tyre.add_laps_on_set)
     laps = laps.copy()
     gaps = laps["GapAhead"] if "GapAhead" in laps else pd.Series(np.nan, index=laps.index)
+    laps_on_set = laps["LapsOnSet"] if fresh_tyre is not None else pd.Series(np.nan, index=laps.index)
     laps["PredictedLapTimeSeconds"] = [
         predict_lap_time(
             model, driver, compound, tyre_life, lap_number,
             None if pd.isna(gap) else gap,
+            fresh_tyre, None if pd.isna(on_set) else on_set,
         )
-        for driver, compound, tyre_life, lap_number, gap in zip(
-            laps["Driver"], laps["Compound"], laps["TyreLife"], laps["LapNumber"], gaps
+        for driver, compound, tyre_life, lap_number, gap, on_set in zip(
+            laps["Driver"], laps["Compound"], laps["TyreLife"], laps["LapNumber"], gaps, laps_on_set
         )
     ]
     laps["PredictionError"] = (

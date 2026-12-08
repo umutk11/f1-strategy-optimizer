@@ -19,7 +19,9 @@ from src.pace_model import (
     select_clean_laps,
     total_time_std,
 )
+from src.fresh_tyre import add_laps_on_set, lap_deltas, params_without_race, prepare_laps
 from src.pace_variability import circuit_params, driver_scale, load_params, total_std
+from src.pit_data import LAPS_PATH
 
 
 SPLIT_LAPS = (30, 35, 40, 45)
@@ -43,14 +45,38 @@ def rolling_splits(clean_laps, split_laps=SPLIT_LAPS, window=TEST_WINDOW_LAPS):
         yield train, test
 
 
-def lap_mae(clean_laps, circuit, use_dirty_air=True):
+def lap_mae(clean_laps, circuit, use_dirty_air=True, fresh_tyre=None):
+    # with fresh_tyre (src.fresh_tyre parameters, laps need LapsOnSet) the
+    # delta is removed from the training laps before the fit and added to
+    # the prediction
     errors = []
     for train, test in rolling_splits(clean_laps):
+        if fresh_tyre is not None:
+            offset = lap_deltas(fresh_tyre, train["Compound"], train["LapsOnSet"])
+            train = train.assign(LapTimeSeconds=train["LapTimeSeconds"] - offset)
         model = fit_pace_model(train, circuit)
         if not use_dirty_air:
             model = replace(model, dirty_air_penalty=0.0)
-        errors.append(predict_lap_times(model, test)["PredictionError"].abs())
+        errors.append(predict_lap_times(model, test, fresh_tyre)["PredictionError"].abs())
     return pd.concat(errors).mean()
+
+
+def monza_clean_laps():
+    laps = add_gap_ahead(pd.read_csv(PROCESSED_LAPS_PATH))
+    # stint starts are pit-out laps, so mark laps on a set before filtering
+    laps = add_laps_on_set(laps, ["Driver", "Stint"], "TyreLife", "LapNumber", "Stint", out="LapsOnSet")
+    return select_clean_laps(laps)
+
+
+def monza_rolling_origin_mae(fresh_tyre):
+    # lap MAE on the Monza 2024 rolling-origin splits without and with the
+    # fresh-tyre delta (measured without this race, see fresh_tyre)
+    circuit = load_circuit("monza")
+    clean_laps = monza_clean_laps()
+    return {
+        "mae_without_s": float(lap_mae(clean_laps, circuit)),
+        "mae_with_s": float(lap_mae(clean_laps, circuit, fresh_tyre=fresh_tyre)),
+    }
 
 
 def interval_coverage(clean_laps, circuit, variability=None):
@@ -94,12 +120,15 @@ def interval_coverage(clean_laps, circuit, variability=None):
 
 def main():
     circuit = load_circuit("monza")
-    clean_laps = select_clean_laps(add_gap_ahead(pd.read_csv(PROCESSED_LAPS_PATH)))
+    clean_laps = monza_clean_laps()
+    # the fresh-tyre delta is measured on the 2023-2024 races except this one
+    fresh_tyre = params_without_race(prepare_laps(pd.read_csv(LAPS_PATH)), 2024, "Monza")
 
     print(f"Rolling-origin splits after laps {SPLIT_LAPS}, testing {TEST_WINDOW_LAPS} laps each\n")
     print("Lap MAE")
     print(f"  without dirty-air term: {lap_mae(clean_laps, circuit, use_dirty_air=False):.3f} s")
     print(f"  with dirty-air term:    {lap_mae(clean_laps, circuit, use_dirty_air=True):.3f} s")
+    print(f"  + fresh-tyre delta:     {lap_mae(clean_laps, circuit, fresh_tyre=fresh_tyre):.3f} s")
 
     coverage = interval_coverage(clean_laps, circuit)
     print("\n80% interval coverage (target 80%)")
