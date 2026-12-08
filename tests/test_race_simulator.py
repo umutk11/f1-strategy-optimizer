@@ -689,3 +689,187 @@ def test_restart_lap_passes_get_the_measured_multiplier():
     assert pass_chance(12) == pytest.approx(green * RESTART_PASS_MULTIPLIER[0], rel=1e-2)
     assert pass_chance(11) == pytest.approx(green * RESTART_PASS_MULTIPLIER[1], rel=1e-2)
     assert pass_chance(10) == pytest.approx(green)
+
+
+# ---------------------------------------------------------------- stop gain (V2 reactions, Task 4)
+
+STOP_GAIN_KEYS = ["undercut_margin_ahead_s", "undercut_threat_behind_s", "overcut_value_s",
+                  "neutralised_gain_s", "rejoin_cost_s", "threat_behind_lag1_s"]
+
+
+def record_features(monkeypatch):
+    # {lap: (deciding drivers, features)} of every pit decision of a race
+    import src.race_simulator as simulator
+
+    calls = {}
+    real_pit_features = simulator.pit_features
+
+    def recording(setup, race, cars, *args, **kwargs):
+        features = real_pit_features(setup, race, cars, *args, **kwargs)
+        calls[race.current_lap] = ([c.driver for c in cars], features)
+        return features
+
+    monkeypatch.setattr(simulator, "pit_features", recording)
+    return calls
+
+
+def test_pit_features_include_stop_gain_without_nan(monkeypatch):
+    # CCC is 50 s/lap slower, so it is lapped from lap 3: BBB's car behind on
+    # the road is then a lapped car, and AAA leads (nobody ahead)
+    calls = record_features(monkeypatch)
+    setup = synthetic_setup(base_pace={"AAA": 80.0, "BBB": 81.0, "CCC": 130.0}, total_laps=10)
+    simulate_race(setup, np.random.default_rng(0), neutralisations=[])
+
+    assert set(calls) == set(range(1, 10))
+    lapped_laps = 0
+    for lap, (drivers, features) in calls.items():
+        for key in STOP_GAIN_KEYS:
+            values = np.asarray(features[key], dtype=float)
+            assert values.shape == (len(drivers),) and np.isfinite(values).all(), (lap, key)
+        leader = drivers[list(features["position"]).index(1)]
+        assert features["undercut_margin_ahead_s"][drivers.index(leader)] == 0.0
+        assert features["overcut_value_s"][drivers.index(leader)] == 0.0
+        if lap >= 3:
+            # CCC is a lap down: no threat from it, no opportunity on BBB for it
+            i = drivers.index("BBB")
+            assert not features["behind_same_lap"][i]
+            assert features["undercut_threat_behind_s"][i] == 0.0
+            assert features["undercut_margin_ahead_s"][drivers.index("CCC")] == 0.0
+            lapped_laps += 1
+    assert lapped_laps > 0
+
+
+def test_sc_lap_stop_gain_uses_the_reduced_pit_loss(monkeypatch, monza_setup):
+    from src.stop_gain_data import stop_gain_features
+
+    calls = record_features(monkeypatch)
+    simulate_race(monza_setup, np.random.default_rng(1), neutralisations=[Neutralisation("sc", 20, 4)])
+    green_loss = monza_setup.circuit["pit_loss_s"]
+    sc_loss = pit_loss_factor(monza_setup.safety_car, "sc") * green_loss
+
+    _, call_lap = calls[20]
+    assert np.allclose(call_lap["stop_pit_loss_s"], sc_loss)
+    assert np.allclose(call_lap["green_pit_loss_s"], green_loss)
+    _, green_lap = calls[19]
+    assert np.allclose(green_lap["stop_pit_loss_s"], green_loss)
+
+    # the neutralised gain is the green stop next lap against the SC stop now
+    own = {key: call_lap[key] for key in (
+        "compound", "tyre_life", "laps_remaining", "gap_ahead", "gap_behind", "ahead_compound",
+        "ahead_tyre_life", "ahead_same_lap", "ahead_dry_compounds_used", "behind_compound",
+        "behind_tyre_life", "behind_same_lap", "behind_dry_compounds_used", "pace_diff_ahead",
+        "pace_diff_behind", "rejoin_gap_s", "dry_compounds_used")}
+    context = {"pace": {"compound": monza_setup.pace_model.compound_offset,
+                        "degradation": monza_setup.pace_model.degradation_rate},
+               "follow": circuit_follow_params(monza_setup.overtake_model["follow"], "Monza",
+                                               monza_setup.circuit.get("season", 2024),
+                                               monza_setup.circuit_features)}
+    at_sc = stop_gain_features({**own, "green_pit_loss_s": green_loss, "stop_pit_loss_s": sc_loss},
+                               monza_setup.pit_model, context, monza_setup.fresh_tyre)
+    at_green = stop_gain_features({**own, "green_pit_loss_s": green_loss, "stop_pit_loss_s": green_loss},
+                                  monza_setup.pit_model, context, monza_setup.fresh_tyre)
+    np.testing.assert_allclose(call_lap["neutralised_gain_s"], at_sc["neutralised_gain_s"])
+    # a stop under the SC saves (1 - factor) x the pit loss, unless the flag is too close
+    saving = call_lap["neutralised_gain_s"] - at_green["neutralised_gain_s"]
+    np.testing.assert_allclose(saving[call_lap["laps_remaining"] > 3], green_loss - sc_loss)
+
+
+def test_threat_lag_is_the_previous_laps_threat(monkeypatch, monza_setup):
+    calls = record_features(monkeypatch)
+    simulate_race(monza_setup, np.random.default_rng(2), neutralisations=[])
+    for lap in range(3, 40):
+        drivers, features = calls[lap]
+        previous_drivers, previous = calls[lap - 1]
+        threat = dict(zip(previous_drivers, previous["undercut_threat_behind_s"]))
+        assert list(features["threat_behind_lag1_s"]) == [threat.get(d, 0.0) for d in drivers]
+
+
+def per_race_seconds(setup, seeds):
+    import time
+
+    started = time.perf_counter()
+    for seed in seeds:
+        simulate_race(setup, np.random.default_rng(seed))
+    return (time.perf_counter() - started) / len(seeds)
+
+
+def test_runtime_budget(monza_setup):
+    from dataclasses import replace
+
+    seeds = range(20)
+    baseline = per_race_seconds(replace(monza_setup, use_stop_gain=False), seeds)
+    with_gain = per_race_seconds(monza_setup, seeds)
+    assert with_gain <= 2 * baseline, (with_gain, baseline)
+
+
+def test_disabled_stop_gain_feeds_zeros(monkeypatch, monza_setup):
+    from dataclasses import replace
+
+    calls = record_features(monkeypatch)
+    simulate_race(replace(monza_setup, use_stop_gain=False), np.random.default_rng(0))
+    for _, features in calls.values():
+        for key in STOP_GAIN_KEYS:
+            assert not np.any(features[key])
+
+
+def test_sc_call_lap_stop_share_with_sampled_safety_cars(monza_setup):
+    # Regression (V2 Task 4): fed 0 for neutralised_gain_s, the refitted pit
+    # model made 40.7% of SC stops on the call lap (real: 74%). The SC hazard
+    # is raised so that most seeded races have an SC.
+    from dataclasses import replace
+
+    sc = monza_setup.safety_car
+    hazard = {kind: {bucket: min(4 * p, 0.5) for bucket, p in h.items()} for kind, h in sc["hazard"].items()}
+    setup = replace(monza_setup, safety_car={**sc, "hazard": hazard})
+    call_lap, sc_stops = 0, 0
+    for seed in range(40):
+        log = simulate_race(setup, np.random.default_rng(1000 + seed)).pit_log
+        if len(log):
+            under_sc = log[log["track_status"].eq("sc")]
+            sc_stops += len(under_sc)
+            call_lap += int(under_sc["neutral_lap_count"].eq(1).sum())
+    assert sc_stops > 100
+    assert 100 * call_lap / sc_stops >= 58.0
+
+
+def test_back_to_back_periods_call_the_second_one(monza_setup):
+    # A one-lap VSC on lap 3 and an SC called on its restart lap 4: lap 4 is
+    # the SC's call lap, not a green restart. It used to be run as green, and
+    # the SC's next lap raised UnboundLocalError (no call lap had been seen).
+    result = simulate_race(monza_setup, np.random.default_rng(0),
+                           neutralisations=[Neutralisation("vsc", 3, 1), Neutralisation("sc", 4, 3)])
+    status = result.snapshots.groupby("lap")["track_status"].first()
+    assert list(status.loc[2:7]) == ["GREEN", "VSC", "SC", "SC", "SC", "GREEN"]
+    assert lap_rows(result, 4)["neutral_lap_count"].eq(1).all()
+
+
+def test_fresh_tyre_not_adopted_leaves_lap_times_unchanged(monza_setup):
+    from dataclasses import replace
+
+    from src.fresh_tyre import load_fresh_tyre
+
+    params = load_fresh_tyre()
+    assert params["adopted"] is False
+    with_params = simulate_race(replace(monza_setup, fresh_tyre=params), np.random.default_rng(5))
+    without = simulate_race(replace(monza_setup, fresh_tyre=None), np.random.default_rng(5))
+    pd.testing.assert_frame_equal(with_params.snapshots, without.snapshots)
+
+
+def test_adopted_fresh_tyre_delta_is_on_the_laps_after_the_out_lap():
+    setup = synthetic_setup(total_laps=8)
+    strategies = {"AAA": [Stint("MEDIUM", 4), Stint("HARD", 4)], "BBB": [Stint("MEDIUM", 8)],
+                  "CCC": [Stint("MEDIUM", 8)]}
+    fresh = {"adopted": True, "delta_s": {"HARD": [-9.0, -1.0, -0.5, 0.0, 0.0], "MEDIUM": [0.0] * 5}}
+
+    def lap_times(params):
+        setup.fresh_tyre = params
+        result = simulate_race(setup, np.random.default_rng(0), forced_strategies=strategies,
+                               neutralisations=[])
+        times = result.snapshots[result.snapshots["driver"] == "AAA"].set_index("lap")["total_time"]
+        return times.diff()
+
+    difference = lap_times(fresh) - lap_times(None)
+    # lap 5 is the out-lap (its delta sits in the pit loss), laps 6-7 are laps 2-3 on the set
+    assert difference.loc[6] == pytest.approx(-1.0)
+    assert difference.loc[7] == pytest.approx(-0.5)
+    assert difference.loc[[2, 3, 4, 5, 8]].abs().max() == pytest.approx(0.0)

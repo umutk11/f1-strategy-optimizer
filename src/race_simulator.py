@@ -7,6 +7,7 @@ import pandas as pd
 
 from src.circuit_features import load_circuit_features
 from src.driver_profiles import battle_ratings, load_driver_profiles
+from src.fresh_tyre import load_fresh_tyre
 from src.models import (
     FINISHED,
     OUTPUTS_DIR,
@@ -60,6 +61,7 @@ from src.safety_car import (
     sample_neutralisations,
     sample_restart_gaps,
 )
+from src.stop_gain_data import STOP_GAIN_COLUMNS, THREAT_LAG_COLUMN, rejoin_gaps, stop_gain_features
 from src.strategy import as_stints, pit_laps, strategy_from_pit_log, validate_strategy
 
 
@@ -126,6 +128,12 @@ class RaceSetup:
     # the circuit's SC/VSC model (safety_car.circuit_sc_params); None = no
     # periods are sampled (every race is green unless periods are given)
     safety_car: dict = None
+    # fresh-tyre params (src.fresh_tyre.load_fresh_tyre); None = no fresh-tyre
+    # delta on the laps of a new set, and none in the stop gain
+    fresh_tyre: dict = None
+    # False feeds 0 for every stop-gain input of the pit decision (a baseline
+    # for the runtime check; the race no longer reacts to the stop gain)
+    use_stop_gain: bool = True
 
 
 @dataclass
@@ -207,6 +215,7 @@ def build_setup(circuit_key="monza", laps=None, results=None):
         start_tyre_age={d: start_tyre_age[d] for d in grid["Abbreviation"]},
         driver_scale={d: driver_scale(variability, d) for d in grid["Abbreviation"]},
         safety_car=circuit_sc_params(load_safety_car_model(), circuit_key),
+        fresh_tyre=load_fresh_tyre(),
     )
 
 
@@ -227,6 +236,9 @@ def start_of_lap_order(race):
             "behind": behind.driver if behind else None,
             "gap_ahead": car.interval_to_ahead if ahead else None,
             "gap_behind": behind.interval_to_ahead if behind else np.nan,
+            # for the stop gain: the start-of-lap time and the last lap's time
+            "start_s": car.total_time,
+            "last_lap_s": (car.lap_end_times[-1] - car.lap_end_times[-2]) if car.lap >= 2 else np.inf,
         }
     return order
 
@@ -240,15 +252,24 @@ def lap_tyre(car):
     return car.compound, car.tyre_age + 1
 
 
+def laps_on_set(car, new_set):
+    # the lap on a new set fitted at a stop that the car is driving (out-lap
+    # = 1), None otherwise; new_set: the car's set was new when fitted
+    if not new_set or car.pending_stop:
+        return None
+    return car.tyre_age + 1
+
+
 def green_pace(setup, car, lap_number):
     # the car's noise-free clean-air lap on the tyre it is driving
     return predict_lap_time(setup.pace_model, car.driver, *lap_tyre(car), lap_number)
 
 
-def raw_lap_time(setup, car, lap_number, deviation, grid_slot, rng):
-    # clean-air lap; traffic is added by resolve_traffic
+def raw_lap_time(setup, car, lap_number, deviation, grid_slot, rng, on_set=None):
+    # clean-air lap; traffic is added by resolve_traffic. on_set: laps_on_set
     compound, tyre_life = lap_tyre(car)
-    pace = predict_lap_time(setup.pace_model, car.driver, compound, tyre_life, lap_number)
+    pace = predict_lap_time(setup.pace_model, car.driver, compound, tyre_life, lap_number,
+                            fresh_tyre=setup.fresh_tyre, laps_on_set=on_set)
     if lap_number == 1:
         start = setup.start_model
         return pace + start.loss_s + start.grid_slot_s * grid_slot + rng.normal(0.0, start.noise_std)
@@ -264,10 +285,11 @@ def centred_deviation(deviation, mean_tyre_life):
     return PaceDeviation(noise=deviation.noise - form, degradation_slope=deviation.degradation_slope)
 
 
-def expected_lap_time(setup, car, lap_number):
+def expected_lap_time(setup, car, lap_number, on_set=None):
     # noise-free clean-air lap, like the per-race clean-air fit behind the
     # battle data's pace advantage
-    return predict_lap_time(setup.pace_model, car.driver, car.compound, car.tyre_age + 1, lap_number)
+    return predict_lap_time(setup.pace_model, car.driver, car.compound, car.tyre_age + 1, lap_number,
+                            fresh_tyre=setup.fresh_tyre, laps_on_set=on_set)
 
 
 def racing_lap_index(race):
@@ -327,8 +349,9 @@ def behind(end_time, ahead_time, gap_quantiles, rng):
     return ahead_time + sample_gap(gap_quantiles, rng)
 
 
-def resolve_traffic(setup, race, lap_times, rng):
-    # rng: a Generator or the cars' own traffic streams (car_rng).
+def resolve_traffic(setup, race, lap_times, rng, on_set=None):
+    # rng: a Generator or the cars' own traffic streams (car_rng); on_set:
+    # {driver: laps_on_set} for the fresh-tyre delta (None = none).
     # Turns clean-air lap times into final ones. Cars on the same lap are
     # taken front to back in road order at the start of the lap; each one
     # fights the car directly ahead (the defender).
@@ -365,7 +388,8 @@ def resolve_traffic(setup, race, lap_times, rng):
     for cars in by_lap.values():
         cars.sort(key=lambda car: car.total_time)
         end = {car.driver: car.total_time + lap_times[car.driver] for car in cars}
-        expected = {car.driver: expected_lap_time(setup, car, lap) for car in cars}
+        expected = {car.driver: expected_lap_time(setup, car, lap, (on_set or {}).get(car.driver))
+                    for car in cars}
         lap_noise = {car.driver: lap_times[car.driver] - expected[car.driver] for car in cars}
         # latest line crossing among the cars ahead of the defender
         ceiling = -np.inf
@@ -460,6 +484,12 @@ def bunch_field(race, params, rng):
         set_line_gaps(queue, sample_restart_gaps(len(queue), rng, params))
 
 
+def race_lap_role(periods, lap):
+    # safety_car.lap_role, except that a period called on the restart lap of
+    # the period before it has its call lap there (latest period first)
+    return lap_role(sorted(periods, key=lambda period: period.start_lap, reverse=True), lap)
+
+
 def stop_loss_factor(params, periods, lap):
     # Factor on the whole loss of a stop at the end of `lap`. The ratio
     # (pit_decision.pit_loss_by_status) is field-relative and measured on
@@ -468,7 +498,7 @@ def stop_loss_factor(params, periods, lap):
     # 1.13x, n = 10; VSC in-lap and green out-lap 1.16x, n = 6). A stop on an
     # SC's last lap counts as under SC: its out-lap starts behind the SC, and
     # no SC stop in the data has a green out-lap.
-    period, role = lap_role(periods, lap)
+    period, role = race_lap_role(periods, lap)
     if role not in NEUTRAL_ROLES:
         return 1.0
     if period.kind == "vsc" and lap == period.end_lap:
@@ -492,8 +522,65 @@ def flag_lap(race, car):
     return race.total_laps - min(car.laps_down, 1)
 
 
-def pit_features(setup, race, cars, history, pitted, used, stint_times, life_factor=1.0):
-    # life_factor: this race's tyre life (pit_decision.sample_race_life_factor)
+def stop_gain_context(setup):
+    # the stop gain's pace and following parameters at the race's circuit
+    circuit = setup.circuit
+    pace = setup.pace_model
+    follow = circuit_follow_params(setup.overtake_model["follow"], circuit["pit_model_circuit"],
+                                   circuit.get("season", 2024), setup.circuit_features)
+    return {"pace": {"compound": pace.compound_offset, "degradation": pace.degradation_rate}, "follow": follow}
+
+
+def neighbour(starts, car, side, by_driver):
+    # The car directly ahead / behind in the start-of-lap order if it is on
+    # the same lap: the pair is less than the front car's last lap apart
+    # (it would have lapped the other otherwise). A lapped car on the road in
+    # between is not next to it in that order, which is by time on one line.
+    start = starts[car.driver]
+    other = start[side]
+    gap = start[f"gap_{side}"]
+    if other is None or gap is None or not np.isfinite(gap):
+        return None, np.nan
+    front = starts[other] if side == "ahead" else start
+    return (by_driver[other], gap) if gap < front["last_lap_s"] else (None, np.nan)
+
+
+def stop_gain_inputs(setup, race, cars, starts, used, laps_remaining, loss_factor):
+    # start-of-lap state of the deciding cars for stop_gain_data.stop_gain_features
+    by_driver = {car.driver: car for car in race.cars}
+    pace = setup.pace_model.driver_base_pace
+    own = {"compound": np.array([car.compound for car in cars], dtype=object),
+           "tyre_life": np.array([car.tyre_age for car in cars], dtype=float),
+           "laps_remaining": laps_remaining,
+           "dry_compounds_used": np.array([len(used[car.driver]) for car in cars], dtype=float)}
+    for side in ("ahead", "behind"):
+        pairs = [neighbour(starts, car, side, by_driver) for car in cars]
+        own[f"gap_{side}"] = np.array([gap for _, gap in pairs], dtype=float)
+        own[f"{side}_same_lap"] = np.array([other is not None for other, _ in pairs])
+        own[f"{side}_compound"] = np.array([other.compound if other else None for other, _ in pairs], dtype=object)
+        own[f"{side}_tyre_life"] = np.array([other.tyre_age if other else np.nan for other, _ in pairs], dtype=float)
+        own[f"{side}_dry_compounds_used"] = np.array(
+            [len(used[other.driver]) if other else np.nan for other, _ in pairs], dtype=float)
+        own[f"pace_diff_{side}"] = np.array(
+            [pace[other.driver] - pace[car.driver] if other else 0.0 for car, (other, _) in zip(cars, pairs)])
+    green = float(setup.circuit["pit_loss_s"])
+    own["green_pit_loss_s"] = np.full(len(cars), green)
+    own["stop_pit_loss_s"] = np.full(len(cars), green * loss_factor)
+    # a stop rejoins behind the last car that started the lap less than its
+    # loss after it (stop_gain_data.rejoin_gaps), in the order of the lap
+    order = sorted(starts, key=lambda driver: starts[driver]["start_s"])
+    start_s = np.array([starts[driver]["start_s"] for driver in order])
+    rejoin = dict(zip(order, rejoin_gaps(start_s, green * loss_factor)))
+    own["rejoin_gap_s"] = np.array([rejoin[car.driver] if race.current_lap > 1 else np.nan for car in cars])
+    return own
+
+
+def pit_features(setup, race, cars, history, pitted, used, stint_times, life_factor=1.0, loss_factor=1.0,
+                 threats=None, context=None):
+    # life_factor: this race's tyre life (pit_decision.sample_race_life_factor);
+    # loss_factor: the factor on a stop at the end of this lap (stop_loss_factor);
+    # threats: {lap: {driver: undercut_threat_behind_s}} of earlier laps;
+    # context: stop_gain_context(setup), built here when None
     lap = race.current_lap
     starts = history[lap]
     last, before_last = pitted.get(lap - 1, set()), pitted.get(lap - 2, set())
@@ -504,7 +591,7 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
     def rival_pitted(order, side, stops):
         return np.array([order.get(car.driver, {}).get(side) in stops for car in cars])
 
-    return {
+    features = {
         "compound": np.array([car.compound for car in cars], dtype=object),
         "tyre_life": np.array([car.tyre_age for car in cars], dtype=float),
         "target_laps": np.array([
@@ -531,11 +618,26 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
         "stops_so_far": np.array([car.pit_stops for car in cars]),
         "pace_drop_s": np.array([pace_drop(stint_times[car.driver]) for car in cars], dtype=float),
     }
+    # stop gain (src.stop_gain): deterministic expected values, no random
+    # draw. Its inputs are added under their own names; the model's own
+    # features above (gap_behind, pit_loss_s, ...) keep their definitions.
+    if setup.use_stop_gain:
+        own = stop_gain_inputs(setup, race, cars, starts, used, features["laps_remaining"], loss_factor)
+        gain = stop_gain_features(own, setup.pit_model, context or stop_gain_context(setup), setup.fresh_tyre)
+        features.update({key: value for key, value in own.items() if key not in features})
+    else:
+        gain = {column: np.zeros(len(cars)) for column in STOP_GAIN_COLUMNS}
+    features.update(gain)
+    lag = (threats or {}).get(lap - 1, {})
+    features[THREAT_LAG_COLUMN] = np.array([lag.get(car.driver, 0.0) for car in cars], dtype=float)
+    return features
 
 
-def choose_stops(setup, race, history, pitted, used, stint_times, forced, streams, life_factor=1.0):
+def choose_stops(setup, race, history, pitted, used, stint_times, forced, streams, life_factor=1.0,
+                 loss_factor=1.0, threats=None, context=None):
     # {driver: (new compound, new tyre age)} for cars pitting at the end of this lap;
-    # streams: the cars' CarStreams
+    # streams: the cars' CarStreams; loss_factor, threats, context: pit_features
+    # (this lap's undercut threats are added to threats)
     lap = race.current_lap
     running = [car for car in race.cars if car.status == RUNNING]
     stops = {}
@@ -547,7 +649,10 @@ def choose_stops(setup, race, history, pitted, used, stint_times, forced, stream
     deciding = [car for car in running if car.driver not in forced]
     if not deciding or lap >= race.total_laps:
         return stops
-    features = pit_features(setup, race, deciding, history, pitted, used, stint_times, life_factor)
+    features = pit_features(setup, race, deciding, history, pitted, used, stint_times, life_factor,
+                            loss_factor, threats, context)
+    if threats is not None:
+        threats[lap] = dict(zip([car.driver for car in deciding], features["undercut_threat_behind_s"]))
     uniforms = [streams[car.driver].pit_draws[lap - 1] for car in deciding]
     for car, pit in zip(deciding, np.atleast_1d(decide_pit(features, setup.pit_model, None, uniforms))):
         if pit:
@@ -650,10 +755,16 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
     # fuel-corrected clean lap times of the current stint, for the pace drop
     stint_times = {car.driver: [] for car in cars}
     history, pitted, snapshots = {}, {}, []
+    # the stop gain's parameters, and each lap's undercut threats for the lag
+    gain_context, threats = stop_gain_context(setup), {}
+    # the cars whose set was new when fitted at a stop (fresh-tyre delta)
+    new_set = set()
+    # laps down from the last green lap's timing, at each SC's call lap
+    lapped_at_call = set()
 
     for lap_number in range(1, total + 1):
         race.current_lap = lap_number
-        period, role = lap_role(periods, lap_number)
+        period, role = race_lap_role(periods, lap_number)
         neutral = role in NEUTRAL_ROLES
         race.track_status = period.kind.upper() if neutral else "GREEN"
         race.safety_car = neutral and period.kind == "sc"
@@ -665,8 +776,10 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
             lapped_at_call = {car.driver for car in race.cars if car.laps_down > 0}
         history[lap_number] = start_of_lap_order(race)
         running = [car for car in race.cars if car.status == RUNNING]
+        on_set = {car.driver: laps_on_set(car, car.driver in new_set) for car in running}
         clean_air = {
-            car.driver: raw_lap_time(setup, car, lap_number, deviation[car.driver], grid_slot[car.driver], rng)
+            car.driver: raw_lap_time(setup, car, lap_number, deviation[car.driver], grid_slot[car.driver], rng,
+                                     on_set[car.driver])
             for car in running
         }
         # The period's factor is on the car's own green pace; the lap noise
@@ -678,7 +791,7 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
             lap_times = neutralised_laps(race, {d: t + extra[d] for d, t in clean_air.items()}, traffic_rngs)
         else:
             # lap 1 has no battles either way: the start model orders the field
-            lap_times = resolve_traffic(setup, race, clean_air, traffic_rngs)
+            lap_times = resolve_traffic(setup, race, clean_air, traffic_rngs, on_set)
             lap_times = {d: t + extra[d] for d, t in lap_times.items()}
 
         # the race ends when the leader takes the flag; a lapped car whose
@@ -722,9 +835,10 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
         # end of its out-lap keeps both stops
         record_rejoins(race)
 
-        stops = choose_stops(setup, race, history, pitted, used, stint_times, forced, streams, life_factor)
-        by_driver = {car.driver: car for car in race.cars}
         loss_factor = stop_loss_factor(sc_params, periods, lap_number)
+        stops = choose_stops(setup, race, history, pitted, used, stint_times, forced, streams, life_factor,
+                             loss_factor, threats, gain_context)
+        by_driver = {car.driver: car for car in race.cars}
         for driver, (compound, tyre_age) in stops.items():
             # both shares scale, so the in-lap / out-lap split keeps its proportions
             stop_rng = streams[driver].stop_rng(by_driver[driver].pit_stops + 1)
@@ -735,6 +849,10 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
                                                   neutral_lap_count=race.neutral_lap_count)
             used[driver].add(compound)
             stint_times[driver] = []
+            if tyre_age == 0:
+                new_set.add(driver)
+            else:
+                new_set.discard(driver)
         pitted[lap_number] = set(stops)
 
         update_timing(race)
