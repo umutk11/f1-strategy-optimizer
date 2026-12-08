@@ -5,7 +5,10 @@ from src.overtake_model import FOLLOW_PARAMS, follow_loss
 from src.stop_gain import HORIZON_LAPS, NO_CAR, stop_gain
 
 PACE = {"compound": {"MEDIUM": 0.0, "HARD": 0.3}, "degradation": {"MEDIUM": 0.1, "HARD": 0.05}}
-OUTPUTS = ("undercut_margin_ahead_s", "undercut_threat_behind_s", "overcut_value_s", "rejoin_cost_s")
+# the Monza 2024 PaceModel (race_simulator.build_setup), rounded
+MONZA_2024 = {"compound": {"HARD": 0.0, "MEDIUM": 0.2885}, "degradation": {"HARD": 0.0520, "MEDIUM": 0.0453}}
+OUTPUTS = ("undercut_margin_ahead_s", "undercut_threat_behind_s", "overcut_value_s", "neutralised_gain_s",
+           "rejoin_cost_s")
 
 
 def make_state(**overrides):
@@ -83,11 +86,85 @@ def test_unknown_compound_does_not_raise():
 def test_rejoin_cost_follows_the_following_model():
     clear = stop_gain(make_state(rejoin_gap_s=np.nan), PACE)
     assert clear["rejoin_cost_s"][0] == 0.0
-    traffic = stop_gain(make_state(rejoin_gap_s=0.5), PACE)
-    expected = HORIZON_LAPS * follow_loss(0.5, 0.0, 0.0, FOLLOW_PARAMS)
-    assert traffic["rejoin_cost_s"][0] == pytest.approx(expected)
-    for key in ("undercut_margin_ahead_s", "undercut_threat_behind_s", "overcut_value_s"):
-        assert traffic[key][0] == pytest.approx(clear[key][0] - expected)
+
+    def cost(gap):
+        return HORIZON_LAPS * follow_loss(gap, 0.0, 0.0, FOLLOW_PARAMS)
+
+    # (default FOLLOW_PARAMS lose time within 1 s only) I rejoin 0.3 s behind
+    # a car: the car behind (gap 0.4 s) rejoins 0.7 s behind it, the car
+    # ahead (gap 1 s) rejoins ahead of it (no cost)
+    clear = stop_gain(make_state(gap_behind=0.4), PACE)
+    near = stop_gain(make_state(gap_behind=0.4, rejoin_gap_s=0.3), PACE)
+    assert near["rejoin_cost_s"][0] == pytest.approx(cost(0.3))
+    assert near["undercut_margin_ahead_s"][0] == pytest.approx(clear["undercut_margin_ahead_s"][0] - cost(0.3))
+    assert near["undercut_threat_behind_s"][0] == pytest.approx(clear["undercut_threat_behind_s"][0] - cost(0.7))
+    assert near["overcut_value_s"][0] == pytest.approx(clear["overcut_value_s"][0])
+    # 1.5 s: the car ahead rejoins 0.5 s behind it, and its loss is my overcut gain
+    far = stop_gain(make_state(gap_behind=0.4, rejoin_gap_s=1.5), PACE)
+    assert far["overcut_value_s"][0] == pytest.approx(clear["overcut_value_s"][0] + cost(0.5))
+    assert cost(0.3) > cost(0.5) > cost(0.7) > 0.0
+
+
+def test_pinned_values_of_the_default_state():
+    # me MEDIUM 5 laps old, ahead MEDIUM 20, behind MEDIUM 10, degradation
+    # 0.1 s/lap, offsets cancel, pit losses cancel (both cars stop in the
+    # 3-lap horizon); tyre loss per lap = 0.1 x age:
+    # undercut  = ahead (21, new 1, new 2) - me (new 1, 2, 3) - gap 1
+    #           = (2.1 - 0.1) + (0.1 - 0.2) + (0.2 - 0.3) - 1 = 0.8
+    # threat    = me (6, new 1, new 2) - behind (new 1, 2, 3) - gap 2
+    #           = (0.6 - 0.1) + (0.1 - 0.2) + (0.2 - 0.3) - 2 = -1.7
+    # overcut   = ahead (new 1, 2, 3) - me (6, new 1, new 2) - gap 1
+    #           = (0.1 - 0.6) + (0.2 - 0.1) + (0.3 - 0.2) - 1 = -1.3
+    # neutralised = me (6, new 1, new 2) - me (new 1, 2, 3), equal losses = 0.3
+    result = stop_gain(make_state(), PACE)
+    assert result["undercut_margin_ahead_s"][0] == pytest.approx(0.8)
+    assert result["undercut_threat_behind_s"][0] == pytest.approx(-1.7)
+    assert result["overcut_value_s"][0] == pytest.approx(-1.3)
+    assert result["neutralised_gain_s"][0] == pytest.approx(0.3)
+    assert result["rejoin_cost_s"][0] == 0.0
+
+
+def test_neutralised_gain_holds_the_pit_loss_saving():
+    # stop now under an SC at 12 s against a green stop next lap at 25 s
+    sc = stop_gain(make_state(pit_loss_s=12.0, green_pit_loss_s=25.0), PACE)
+    assert sc["neutralised_gain_s"][0] == pytest.approx(13.0 + 0.3)
+    green = stop_gain(make_state(pit_loss_s=25.0), PACE)
+    assert green["neutralised_gain_s"][0] == pytest.approx(0.3)
+    # no neighbour needed
+    alone = stop_gain(make_state(pit_loss_s=12.0, green_pit_loss_s=25.0, gap_ahead=np.nan, gap_behind=np.nan), PACE)
+    assert alone["neutralised_gain_s"][0] == pytest.approx(13.3)
+    # at the flag a stop is not paid back: I stay out instead of stopping next lap
+    late = stop_gain(make_state(laps_remaining=1, pit_loss_s=12.0, green_pit_loss_s=25.0), PACE)
+    assert late["neutralised_gain_s"][0] == pytest.approx((0.6 - 0.1) - 12.0)
+
+
+def test_new_set_uses_the_next_compound():
+    base = stop_gain(make_state(), MONZA_2024)
+    hard = stop_gain(make_state(new_compound="HARD"), MONZA_2024)
+    # my laps 1..3 on a new HARD instead of a new MEDIUM:
+    # 3 x (0 - 0.2885) + (0.0520 - 0.0453) x (1 + 2 + 3) = -0.8253 s for me
+    assert hard["undercut_margin_ahead_s"][0] - base["undercut_margin_ahead_s"][0] == pytest.approx(0.8253)
+    # the ahead car's laps 2..3 on a new HARD (ages 1, 2): -0.5770 + 0.0201
+    ahead_hard = stop_gain(make_state(ahead_new_compound="HARD"), MONZA_2024)
+    assert ahead_hard["undercut_margin_ahead_s"][0] - base["undercut_margin_ahead_s"][0] == pytest.approx(-0.5569)
+    # an unknown new compound falls back to the current one
+    unknown = stop_gain(make_state(new_compound="SOFT", behind_new_compound="SOFT"), MONZA_2024)
+    for key in OUTPUTS:
+        assert unknown[key][0] == pytest.approx(base[key][0])
+
+
+def test_no_late_undercut_or_threat_with_two_laps_left():
+    for gap in (0.2, 1.0, 3.0):
+        result = stop_gain(make_state(laps_remaining=2, gap_ahead=gap, gap_behind=gap,
+                                      ahead_tyre_life=40.0, behind_tyre_life=1.0, tyre_life=40.0), PACE)
+        assert result["undercut_margin_ahead_s"][0] <= -gap
+        assert result["undercut_threat_behind_s"][0] <= -gap
+
+
+def test_nan_laps_remaining_gives_no_car():
+    result = stop_gain(make_state(laps_remaining=np.nan, rejoin_gap_s=0.5), PACE)
+    for key in OUTPUTS:
+        assert result[key][0] == NO_CAR
 
 
 def test_fresh_tyre_term_changes_the_new_set_laps_only():
@@ -121,7 +198,12 @@ def test_vectorised_matches_scalar():
         "pace_diff_ahead": rng.normal(0, 0.4, n),
         "pace_diff_behind": rng.normal(0, 0.4, n),
         "rejoin_gap_s": np.where(rng.random(n) < 0.5, np.nan, rng.uniform(0, 5, n)),
+        "green_pit_loss_s": np.where(rng.random(n) < 0.3, np.nan, rng.uniform(20, 26, n)),
+        "new_compound": rng.choice(compounds, n),
+        "ahead_new_compound": rng.choice(compounds, n),
+        "behind_new_compound": rng.choice(compounds, n),
     }
+    state["laps_remaining"] = np.where(rng.random(n) < 0.05, np.nan, state["laps_remaining"])
     fresh = {"adopted": True, "delta_s": {"MEDIUM": [0.1, -0.3, -0.1, 0.0, 0.0]}}
     together = stop_gain(state, PACE, fresh=fresh)
     for i in range(n):
