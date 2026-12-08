@@ -12,6 +12,7 @@ from src.pit_decision import (
     circuit_max_stint_laps,
     add_target_laps,
     decide_pit,
+    design_matrix,
     fit_pit_model,
     fit_race_life,
     fit_target_stint_laps,
@@ -130,12 +131,81 @@ def test_stop_gain_group_is_in_the_model(model):
     assert FEATURES == PHASE_7C_FEATURES + FEATURE_GROUPS["stop gain"]
 
 
-def test_state_without_stop_gain_inputs_reads_as_no_gain(model):
-    # no opportunity, no threat: the same as negative margins and no SC gain
-    car = state()
-    bare = without_stop_gain(car)
+def test_a_model_with_a_stop_gain_term_needs_its_input(model):
+    # a missing input must not read as "no stop gain"
+    with pytest.raises(KeyError, match="model uses sc_gain; pass neutralised_gain_s"):
+        pit_probability(without_stop_gain(state()), model)
+    with pytest.raises(KeyError, match="neutralised_gain_s"):
+        decide_pit(pd.DataFrame([without_stop_gain(state())]), model, np.random.default_rng(0))
 
-    assert pit_probability(bare, model) == pytest.approx(pit_probability({**car, "neutralised_gain_s": 0.0}, model))
+
+def test_sc_gain_counts_only_on_a_neutral_call_lap():
+    gain = {"neutralised_gain_s": 9.0, "track_status": "sc"}
+    values = {
+        (status, lap): design_matrix({**gain, "track_status": status, "neutral_lap_count": lap}, ["sc_gain"])[0, 0]
+        for status, lap in [("sc", 1), ("vsc", 1), ("sc", 2), ("vsc", 2), ("green", 0), ("green", 1)]
+    }
+
+    assert values[("sc", 1)] == values[("vsc", 1)] == 9.0
+    assert values[("sc", 2)] == values[("vsc", 2)] == values[("green", 0)] == values[("green", 1)] == 0.0
+    negative = {"neutralised_gain_s": -3.0, "track_status": "sc", "neutral_lap_count": 1}
+    assert design_matrix(negative, ["sc_gain"])[0, 0] == 0.0
+
+
+REPLAY_REFERENCE = {
+    "0 stops_%": 0.0, "1 stops_%": 43.0, "2 stops_%": 46.0, "3+ stops_%": 11.0,
+    "first_stop_p25": 0.21, "first_stop_median": 0.30, "first_stop_p75": 0.40,
+    "stops_under_sc_%": 9.6, "stops_under_vsc_%": 4.4, "sc_stops_on_sc_lap_1_%": 60.0,
+}
+
+
+@pytest.mark.parametrize("row, step", [
+    ("1 stops_%", 3.0), ("2 stops_%", 3.0), ("3+ stops_%", 3.0), ("0 stops_%", 3.0),
+    ("first_stop_p25", 0.02), ("first_stop_median", 0.02), ("first_stop_p75", 0.02),
+    ("stops_under_sc_%", 1.5), ("stops_under_vsc_%", 1.5),
+])
+def test_replay_noise_boundaries(row, step):
+    from src.pit_decision import replay_within_noise
+
+    for sign in (1, -1):
+        inside = {**REPLAY_REFERENCE, row: REPLAY_REFERENCE[row] + sign * (step - 1e-6)}
+        outside = {**REPLAY_REFERENCE, row: REPLAY_REFERENCE[row] + sign * (step + 1e-6)}
+        assert replay_within_noise(inside, REPLAY_REFERENCE)
+        assert not replay_within_noise(outside, REPLAY_REFERENCE)
+
+
+def test_replay_needs_a_58_percent_sc_call_lap_share():
+    from src.pit_decision import replay_within_noise
+
+    assert replay_within_noise({**REPLAY_REFERENCE, "sc_stops_on_sc_lap_1_%": 58.0}, REPLAY_REFERENCE)
+    assert not replay_within_noise({**REPLAY_REFERENCE, "sc_stops_on_sc_lap_1_%": 57.99}, REPLAY_REFERENCE)
+    # the floor holds even when the reference is below it
+    low = {**REPLAY_REFERENCE, "sc_stops_on_sc_lap_1_%": 57.0}
+    assert not replay_within_noise(low, low)
+
+
+def test_stop_gain_splits_refit_the_compound_table_per_split(monkeypatch):
+    import src.pit_decision as pit_decision
+    import src.stop_gain_data as stop_gain_data
+    from src.pit_decision import fit_compound_choice, stop_gain_splits
+
+    laps = synthetic_laps(rows=4_000)
+    laps["season"] = np.where(laps["race_id"].astype(int) % 2 == 0, 2023, 2024)
+    fold_of = laps["race_id"].astype(int).to_numpy() % 5
+    tables = []
+
+    def refresh(all_laps, model, contexts, fresh):
+        tables.append(model["compound_choice"])
+        return all_laps
+
+    monkeypatch.setattr(stop_gain_data, "refresh_stop_gain", refresh)
+    monkeypatch.setattr(pit_decision, "model_laps", lambda rows: rows)
+    splits = stop_gain_splits(laps, fold_of, all_laps=laps)
+
+    trains = [fold_of != fold for fold in range(5)] + [laps["season"].eq(2023), laps["season"].eq(2024)]
+    assert [name for name, _, _ in splits] == ["5-fold"] * 5 + ["2023->2024", "2024->2023"]
+    assert tables == [fit_compound_choice(laps[train]) for train in trains]
+    assert tables[0] != fit_compound_choice(laps)
 
 
 def test_phase_7c_model_still_predicts():

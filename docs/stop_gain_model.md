@@ -77,7 +77,11 @@ Noise allowed against Phase 7c: stop shares ±3 points, first-stop quantiles ±0
 
 The acceptance rule of spec section 7 is read **per feature**: "a stop-gain feature is kept only if" it improves the held-out race log-likelihood in 5-fold and in both cross-season splits, and the replay stays within noise. A term is therefore judged by the set that adds it alone to the Phase 7c model (`adopted_stop_gain_terms`).
 
-**Adopted: `sc_gain` only** (`FEATURE_GROUPS["stop gain"] = ["sc_gain"]`). It is the only term that passes on its own: +14.1 (11.3), +5.0 (4.8) and +15.1 (11.0).
+**Adopted: `sc_gain` only** (`FEATURE_GROUPS["stop gain"] = ["sc_gain"]`). It is the only term that passes on its own: +14.1 (11.3), +5.0 (4.8) and +15.1 (11.0). The pass is **marginal**:
+
+- the gains are 1.0–1.4 SE;
+- the three splits come from the same 41 races, so they are not independent;
+- the per-feature reading of the rule was settled after the results were seen.
 
 The other terms were dropped:
 
@@ -95,7 +99,7 @@ Fitted on all 41 races (`config/pit_decision_model.json`):
 | `sc_lap_1_x_life` | +1.237 | 3.44 | 0.981 (×2.7) |
 | `sc_lap_2+` | +1.487 | 4.42 | 1.453 (×4.3) |
 
-A typical SC call-lap stop gain of 8–9 s (most of it the pit-loss saving at 0.64×) gives odds of about ×10 from `sc_gain`. With it, the call-lap effect scales with the circuit's pit loss and the car's tyre gain instead of being one constant (`sc_lap_1` ×31 → ×3.3). Held-out race log-likelihood per lap with the saved terms (in-sample compound table in the features): 5-fold 0.09218, 2023 → 2024 0.09209, 2024 → 2023 0.09311 (Phase 7c: 0.09243 / 0.09228 / 0.09383). Per-lap CV log-loss: 0.1007 → 0.0999. In the group ablation, stop gain is worth +0.76 ×1000.
+`sc_gain` is largely collinear with `sc_lap_1`: on a call lap the stop gain is mostly the pit-loss saving, 7.7 s on average on SC call laps and 4.4 s on VSC call laps (model rows, gain clipped at 0). The total SC call-lap log-odds is therefore about the same as in Phase 7c. At `life` 1 it is 1.20 + 1.24 + 0.263 × 7.7 ≈ 4.5, against 3.43 + 0.98 ≈ 4.4. The ×31 → ×3.3 drop of `sc_lap_1` alone is not a weaker SC effect; the effect moved into `sc_gain`. What `sc_gain` adds is that the call-lap effect now scales with the circuit's pit loss and the car's tyre gain instead of being one constant. A caller that does not feed `neutralised_gain_s` would lose most of the call-lap effect, so a missing input raises an error (see Compatibility). Held-out race log-likelihood per lap with the saved terms (in-sample compound table in the features): 5-fold 0.09218, 2023 → 2024 0.09209, 2024 → 2023 0.09311 (Phase 7c: 0.09243 / 0.09228 / 0.09383). Per-lap CV log-loss: 0.1007 → 0.0999. In the group ablation, stop gain is worth +0.76 ×1000.
 
 **Replay check of the saved model** (`python -m src.pit_decision`, 37 held-out races, 100 draws):
 
@@ -109,16 +113,16 @@ A typical SC call-lap stop gain of 8–9 s (most of it the pit-loss saving at 0.
 - Monza 2023: 65.5 / 30.8%, 1.38 mean stops (real 67 / 33%, 1.33).
 - Monza 2024: 63.8 / 32.7%, 1.40 (real 47 / 47%, 1.58).
 
-The Monza 2024 gap is not from the stop gain:
+The Monza numbers are as before this task:
 
-- Monza 2024 has no SC or VSC lap, so `sc_gain` is 0 there.
-- With the same fold model over 6 seeds, Phase 7c and `sc_gain` both give 60–67% one-stop (means 1.39 and 1.39).
-- The code at 517dc1c (Phase 7c, before this task) gives 62.3 / 34.3%, 1.41 for Monza 2024 in the same check, and its whole-field row equals the Phase 7c row above.
-- The README's "Monza 2024: 47 / 47%, 1.58" for Phase 7c therefore does not reproduce at 517dc1c: it is stale and should be corrected in Task 6b.
+- The README's Monza rows give the Real value in their last cell (Monza 2024: 47 / 47%, 1.58; Monza 2023: 67 / 33%, 1.33). They have no Phase 7c cell.
+- The code at 517dc1c (Phase 7c) gives 62.3 / 34.3%, 1.41 for Monza 2024 in this check, close to the README's Phase 5b value (64 / 33%, 1.40).
+- Monza 2024 has no SC or VSC lap, so `sc_gain` is 0 there. Over 6 seeds with the same fold model, Phase 7c and `sc_gain` both give 60–67% one-stop (means 1.39 and 1.39).
+- The gap to the real 47 / 47% is the known Monza 2024 tyre-life case (README "Why Monza 2024 is still off"), not this change.
 
 Monza is evaluation only, and no term was chosen by it.
 
 ## Compatibility
 
-- **Old model files.** A model file without stop-gain terms (Phase 7c, 7b) loads and predicts on a state without the new keys (`test_old_model_file_still_predicts`, `test_phase_7c_model_still_predicts`).
-- **States without the stop-gain inputs.** A state missing them reads as no opportunity, threat or SC gain (0; `pit_decision.stop_gain_input`). The race simulator does not compute them yet (Task 4), so until then its cars use the refitted model with `sc_gain` at 0. The refitted `sc_lap_1` (×3.3) is much smaller than Phase 7c's ×31, so SC call-lap stops in the race simulator will be too few until Task 4 feeds `neutralised_gain_s`.
+- **Old model files.** A model file without stop-gain terms loads and predicts on a state without the new keys. `test_old_model_file_still_predicts` loads the committed Phase 7c model (`tests/fixtures/pit_decision_model_phase7c.json`, the file at 517dc1c); `test_phase_7c_model_still_predicts` refits the Phase 7c terms.
+- **A model with a stop-gain term needs its input.** `pit_probability` (via `design_matrix`) raises `KeyError("model uses sc_gain; pass neutralised_gain_s")` when the state lacks it (`STOP_GAIN_INPUTS`). A missing input must not read as 0: the call-lap effect would vanish without notice. The race simulator therefore has to feed `neutralised_gain_s` in `pit_features` (V2 Task 4) before it can run the saved model.

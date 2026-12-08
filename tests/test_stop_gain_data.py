@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -169,11 +171,12 @@ def test_expected_next_compound_is_deterministic_and_follows_the_rule():
     assert expected_next_compound("MEDIUM", -1, 1, table) == "MEDIUM"
 
 
+PHASE_7C_MODEL = Path(__file__).parent / "fixtures" / "pit_decision_model_phase7c.json"
+
+
 def test_old_model_file_still_predicts():
-    # a model file without stop-gain terms needs none of the new columns
-    model = load_model(MODEL_PATH)
-    old_terms = [t for t in model["coefficients"] if t not in STOP_GAIN_TERMS]
-    old = {**model, "coefficients": {t: model["coefficients"][t] for t in old_terms}}
+    # the committed Phase 7c model file (517dc1c) needs none of the new columns
+    old = load_model(PHASE_7C_MODEL)
     car = {
         "compound": "MEDIUM", "tyre_life": 15, "target_laps": 18.0, "laps_remaining": 30, "total_laps": 50,
         "track_status": "green", "neutral_lap_count": 0,
@@ -183,10 +186,13 @@ def test_old_model_file_still_predicts():
         "dry_compounds_used": 2, "stops_so_far": 1, "pace_drop_s": 0.0,
     }
 
-    for version in (model, old):
-        if any(t in STOP_GAIN_TERMS for t in version["coefficients"]):
-            continue
-        assert 0 < pit_probability(car, version) < 1
+    assert not set(old["coefficients"]) & set(STOP_GAIN_TERMS)
+    assert 0 < pit_probability(car, old) < 1
+    # the current model has a stop-gain term, so the same state is refused
+    current = load_model(MODEL_PATH)
+    if set(current["coefficients"]) & set(STOP_GAIN_TERMS):
+        with pytest.raises(KeyError):
+            pit_probability(car, current)
 
 
 def test_stop_gain_terms_are_zero_without_a_neighbour():

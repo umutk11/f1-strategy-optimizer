@@ -193,7 +193,7 @@ def expected_compounds(compound, laps_remaining, dry_compounds_used, model):
     used = np.broadcast_to(dry_compounds_used, compound.shape)
     out = np.empty(compound.shape, dtype=object)
     for i, (c, n, u) in enumerate(zip(compound.ravel(), laps_remaining.ravel(), used.ravel())):
-        key = (c, n, u >= 2 if u == u else False)
+        key = (c, n, u if u == u else None)
         if key not in cache:
             cache[key] = expected_next_compound(c, n, u if u == u else 1, model) if isinstance(c, str) else c
         out.flat[i] = cache[key]

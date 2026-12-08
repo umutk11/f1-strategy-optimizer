@@ -400,6 +400,8 @@ def pit_state(**overrides):
         "behind_pitted_lag2": False, "ahead_pitted_lag2": False, "teammate_pitted_last_lap": False,
         "gap_behind": 1.0, "pit_loss_s": 22.0, "position": 5,
         "dry_compounds_used": 2, "stops_so_far": 1, "pace_drop_s": 0.0,
+        # stop-gain input of the saved model (sc_gain; 0 on these green laps)
+        "neutralised_gain_s": 0.0,
     }
     return {**car, **overrides}
 

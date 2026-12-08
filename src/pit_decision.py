@@ -59,10 +59,7 @@ def capped_life(s):
 
 
 def stop_gain_input(s, column):
-    # A state without the stop-gain inputs reads as no opportunity or threat
-    # (0), so a caller that does not compute them yet still predicts with the
-    # model (the race simulator until V2 Task 4 feeds pit_features).
-    return np.asarray(s[column], dtype=float) if column in s else np.float64(0.0)
+    return np.asarray(s[column], dtype=float)
 
 
 def positive(column):
@@ -137,6 +134,13 @@ TERMS = {
     "sc_gain": ("max(neutralised_gain_s, 0) on an SC / VSC call lap",
                 lambda s: positive("neutralised_gain_s")(s) * neutral_call_lap(s)),
 }
+# the state key each stop-gain term reads (stop_gain_data.add_stop_gain)
+STOP_GAIN_INPUTS = {
+    "undercut_opportunity": "undercut_margin_ahead_s", "undercut_threat": "undercut_threat_behind_s",
+    "undercut_opportunity_x_life": "undercut_margin_ahead_s", "undercut_threat_x_life": "undercut_threat_behind_s",
+    "undercut_open": "undercut_margin_ahead_s", "threat_open": "undercut_threat_behind_s",
+    "cover_threat": "threat_behind_lag1_s", "overcut": "overcut_value_s", "sc_gain": "neutralised_gain_s",
+}
 STOP_GAIN_TERMS = ["undercut_opportunity", "undercut_threat", "undercut_opportunity_x_life",
                    "undercut_threat_x_life", "undercut_open", "threat_open", "cover_threat", "overcut", "sc_gain"]
 
@@ -188,7 +192,18 @@ STOP_GAIN_CANDIDATES = {
 }
 
 
+def check_stop_gain_inputs(state, terms):
+    # a model with a stop-gain term needs its input: a missing one must not
+    # read as "no stop gain" (a caller that does not compute it would lose
+    # the term's effect without notice)
+    for term in terms:
+        column = STOP_GAIN_INPUTS.get(term)
+        if column is not None and column not in state:
+            raise KeyError(f"model uses {term}; pass {column}")
+
+
 def design_matrix(state, terms=FEATURES):
+    check_stop_gain_inputs(state, terms)
     columns = [np.asarray(TERMS[term][1](state), dtype=float) for term in terms]
     return np.column_stack(np.broadcast_arrays(*columns))
 
