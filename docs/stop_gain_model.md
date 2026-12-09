@@ -135,7 +135,7 @@ The V1 column is the code before V2 (489325c), the run quoted in the README's St
 
 - The call-lap share now matches the data.
 - **Known gap: too many stops under SC overall** (15.0% against 13.6% before and 10.4% real). The extra stops all come on the call lap.
-- **Reviewer's calibration note.** The term is linear in the gain, and it is too steep at a high gain. At Monza the call-lap gain is about 9.5 s, above the 7.7 s average of the SC call laps in the model rows. On the call-lap rows in the top quartile of `sc_gain`, the observed stop share is 41% against 57% predicted. A capped or a log form of the gain was not tried: it would be a new candidate term, and it would have to pass the acceptance rule again (5-fold, both cross-season splits and the replay check). Monza outcomes must not choose it.
+- **Calibration note.** The term is linear in the gain, and it is too steep at a high gain. At Monza the call-lap gain is about 9.5 s, above the 7.7 s average of the SC call laps in the model rows. On the call-lap rows in the top quartile of `sc_gain`, the observed stop share is 41% against 57% predicted. A capped or a log form of the gain was not tried: it would be a new candidate term, and it would have to pass the acceptance rule again (5-fold, both cross-season splits and the replay check). Monza outcomes must not choose it.
 
 **Definition differences between the dataset and the simulator.** They are small, and they are left as they are:
 

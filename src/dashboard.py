@@ -32,9 +32,10 @@ TEAM_COLOURS = {
 PERIOD_STYLE = {"sc": ("#F5B700", 0.30, "SC"), "vsc": ("#F5B700", 0.24, "VSC")}
 TARGET_COLOUR = "#15151E"
 # wall time per race measured in the V2 runs (README, Monte Carlo Run): one
-# process (optimizer, 0.127-0.132 s), and a pool (key 8; measured with 12
-# workers, 0.031-0.036 s, as no V2 run used 8); a pool also costs ~12 s to start
-SECONDS_PER_RACE = {1: 0.13, 8: 0.036}
+# process (optimizer, 0.127-0.132 s), and a pool of 8: 0.031-0.036 s/race
+# measured with 12 workers, scaled x1.3 to 8 workers as in V1; a pool also
+# costs ~12 s to start
+SECONDS_PER_RACE = {1: 0.13, 8: 0.047}
 POOL_START_S = 12.0
 SC_DRAWS = 2000
 TABLE_COLUMNS = {
