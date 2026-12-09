@@ -9,6 +9,9 @@ from src.race_simulator import build_setup, simulate_race
 from src.reaction_stats import (
     GAP_BIN_LABELS,
     LAP_COLUMNS,
+    cover_base_rate,
+    cover_by_gap,
+    cover_events,
     cover_rate,
     overcut_success,
     reaction_table,
@@ -118,6 +121,38 @@ def test_stop_with_no_car_within_max_gap_behind_is_not_a_cover():
     assert cover_rate(cover_race(4.0), max_gap_s=5.0) == 1.0
 
 
+def test_cover_base_rate_counts_pairs_where_the_car_behind_stayed_out():
+    # C runs 2 s behind D for 8 laps and never stops; D stops on lap 5.
+    # D's stop rules out laps 5-7 (D stopped on L-2..L) and lap 8 has no
+    # L+2, so the base pairs are laps 3 and 4, and D stops 1-2 laps after both
+    times = {"C": [LAP_S] * 8, "D": [LAP_S] * 8}
+    laps = hand_race(times, {"C": 2.0, "D": 0.0}, {("D", 5)})
+    assert math.isnan(cover_rate(laps))
+    events = cover_events(laps, behind_stopped=False)
+    assert sorted(events["lap"]) == [3, 4]
+    assert cover_base_rate(laps) == 1.0
+    # nobody stops: pairs on laps 3-6, none followed by a stop of D
+    laps = hand_race(times, {"C": 2.0, "D": 0.0}, set())
+    assert len(cover_events(laps, behind_stopped=False)) == 4
+    assert cover_base_rate(laps) == 0.0
+    # a stop by the car behind is an attempt, not a base pair
+    laps = hand_race(times, {"C": 2.0, "D": 0.0}, {("C", 3), ("D", 4)})
+    assert cover_rate(laps) == 1.0
+    assert 3 not in set(cover_events(laps, behind_stopped=False)["lap"])
+    # out of the gap: no base pairs
+    assert math.isnan(cover_base_rate(hand_race(times, {"C": 4.0, "D": 0.0}, {("D", 5)})))
+
+
+def test_cover_by_gap_bins_the_attempts_and_the_base():
+    table = cover_by_gap(cover_race(2.0)).set_index("gap_bin")
+    assert list(table.index) == ["0-1", "1-2", "2-3", "all"]
+    assert (table.loc["2-3", "attempts"], table.loc["2-3", "successes"]) == (1, 1)
+    assert table.loc["all", "attempts"] == 1
+    assert table.loc["0-1", "attempts"] == 0
+    # a gap of exactly max_gap_s sits in the last bin
+    assert cover_by_gap(cover_race(3.0)).set_index("gap_bin").loc["2-3", "attempts"] == 1
+
+
 def test_lapped_cars_are_not_neighbours():
     # C is a lap down: 1 s behind D on the road, but it starts each lap 81 s
     # after D, so its stop is not one D has to cover
@@ -187,4 +222,5 @@ def test_reaction_table_puts_data_and_simulation_side_by_side():
     assert table.loc["undercut 0-1", "data_rate"] == 1.0
     assert table.loc["undercut 0-1", "sim_rate"] == 0.0
     assert "cover" in table.index
+    assert {"cover base", "cover 0-1", "cover base 2-3"} <= set(table.index)
     assert "overcut all" in table.index

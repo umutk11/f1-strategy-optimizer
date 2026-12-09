@@ -94,8 +94,15 @@ def gap_label(gap):
     return GAP_BIN_LABELS[int(np.searchsorted(GAP_BINS, gap, side="right")) - 1]
 
 
-def cover_events(laps, max_gap_s=COVER_MAX_GAP_S):
-    """One row per cover opportunity, column `covered`.
+def cover_gap_label(gap, max_gap_s):
+    # GAP_BINS label, with a gap of exactly max_gap_s in the last bin it closes
+    shown = [label for label, low in zip(GAP_BIN_LABELS, GAP_BINS) if low < max_gap_s]
+    label = gap_label(gap)
+    return label if label in shown else (shown[-1] if shown else None)
+
+
+def cover_events(laps, max_gap_s=COVER_MAX_GAP_S, behind_stopped=True):
+    """One row per cover opportunity (or base-rate pair), column `covered`.
 
     Opportunity: car C stops at the end of lap L (L > 2) while the car D
     directly ahead of it at the start of lap L is within `max_gap_s` (same
@@ -103,10 +110,19 @@ def cover_events(laps, max_gap_s=COVER_MAX_GAP_S):
     one reacting, or both stopped together) and must still be running on
     lap L+2. Laps L to L+2 must not be excluded. Covered: D stops at the end
     of lap L+1 or L+2.
+
+    behind_stopped=False gives the base-rate pairs instead: the same pairs,
+    gap and window where C did NOT stop at the end of lap L; `covered` then
+    says D stopped on L+1 or L+2 anyway.
     """
     index = RaceIndex(laps)
+    if behind_stopped:
+        candidates = index.stop_events()
+    else:
+        candidates = ((r, d, n) for r, d, n in index.rows
+                      if n > EARLY_STOP_MAX_LAP and not index.stopped(r, d, n, n))
     rows = []
-    for r, car, lap in index.stop_events():
+    for r, car, lap in candidates:
         ahead, gap = index.rows[(r, car, lap)][:2]
         if pd.isna(ahead) or pd.isna(gap) or not 0.0 <= gap <= max_gap_s:
             continue
@@ -115,15 +131,42 @@ def cover_events(laps, max_gap_s=COVER_MAX_GAP_S):
         if not index.clear(r, lap, lap + COVER_LAPS[-1]):
             continue
         covered = index.stopped(r, ahead, lap + COVER_LAPS[0], lap + COVER_LAPS[-1])
-        rows.append({"race": r, "driver": car, "lap": lap, "car_ahead": ahead, "gap": gap, "covered": covered})
-    return pd.DataFrame(rows, columns=["race", "driver", "lap", "car_ahead", "gap", "covered"])
+        rows.append({"race": r, "driver": car, "lap": lap, "car_ahead": ahead, "gap": gap,
+                     "gap_bin": cover_gap_label(gap, max_gap_s), "covered": covered})
+    return pd.DataFrame(rows, columns=["race", "driver", "lap", "car_ahead", "gap", "gap_bin", "covered"])
+
+
+def share(events):
+    return float(events["covered"].mean()) if len(events) else float("nan")
 
 
 def cover_rate(laps, max_gap_s=COVER_MAX_GAP_S):
     """Share of cover opportunities (see `cover_events`) that the car ahead
     answered with a stop 1-2 laps later; NaN without opportunities."""
+    return share(cover_events(laps, max_gap_s))
+
+
+def cover_base_rate(laps, max_gap_s=COVER_MAX_GAP_S):
+    """Baseline of `cover_rate`: over the same pairs and window where the car
+    behind did NOT stop at the end of lap L, the share in which the car ahead
+    stopped on lap L+1 or L+2 anyway; NaN without pairs."""
+    return share(cover_events(laps, max_gap_s, behind_stopped=False))
+
+
+def cover_by_gap(laps, max_gap_s=COVER_MAX_GAP_S):
+    """Cover rate and its base rate by gap bin (bins below max_gap_s, plus
+    "all"): attempts, successes, rate, base_pairs, base_stops, base_rate."""
     events = cover_events(laps, max_gap_s)
-    return float(events["covered"].mean()) if len(events) else float("nan")
+    base = cover_events(laps, max_gap_s, behind_stopped=False)
+    labels = [label for label, low in zip(GAP_BIN_LABELS, GAP_BINS) if low < max_gap_s] + ["all"]
+    rows = []
+    for label in labels:
+        chosen = events if label == "all" else events[events["gap_bin"] == label]
+        chosen_base = base if label == "all" else base[base["gap_bin"] == label]
+        rows.append({"gap_bin": label, "attempts": len(chosen), "successes": int(chosen["covered"].sum()),
+                     "rate": share(chosen), "base_pairs": len(chosen_base),
+                     "base_stops": int(chosen_base["covered"].sum()), "base_rate": share(chosen_base)})
+    return pd.DataFrame(rows)
 
 
 def pit_cycle_events(laps, first_is_behind):
@@ -228,14 +271,18 @@ def sim_to_laps(result):
 
 
 def reaction_table(data_laps, sim_laps):
-    """Cover rate and undercut / overcut success by gap bin, data and
-    simulation side by side: one row per statistic with attempts,
-    successes and rate of each."""
+    """Cover rate with its base rate, and undercut / overcut success, by gap
+    bin, data and simulation side by side: one row per statistic with
+    attempts, successes and rate of each ("cover base": pairs, stops of the
+    car ahead anyway, base rate)."""
     def stats(laps):
-        events = cover_events(laps)
-        covered = int(events["covered"].sum())
-        rows = [{"statistic": "cover", "attempts": len(events), "successes": covered,
-                 "rate": covered / len(events) if len(events) else float("nan")}]
+        rows = []
+        for row in cover_by_gap(laps).itertuples(index=False):
+            suffix = "" if row.gap_bin == "all" else f" {row.gap_bin}"
+            rows.append({"statistic": f"cover{suffix}", "attempts": row.attempts,
+                         "successes": row.successes, "rate": row.rate})
+            rows.append({"statistic": f"cover base{suffix}", "attempts": row.base_pairs,
+                         "successes": row.base_stops, "rate": row.base_rate})
         for name, table in (("undercut", undercut_success(laps)), ("overcut", overcut_success(laps))):
             for row in table.itertuples(index=False):
                 rows.append({"statistic": f"{name} {row.gap_bin}", "attempts": row.attempts,
