@@ -3,6 +3,7 @@ import itertools
 import re
 from typing import NamedTuple
 
+import numpy as np
 import pandas as pd
 
 from src.pit_data import DRY_COMPOUNDS, LAPS_PATH
@@ -40,8 +41,10 @@ class Reaction(NamedTuple):
     # stay_out: on and after the planned lap, stay out while the overcut value
     #   is positive, up to the window.
     stay_out: bool = False
-    # neutralised: stop at the end of an SC/VSC call lap if the stop gain at
-    #   the reduced pit loss (neutralised_gain_s) is above this. It may bring
+    # neutralised: stop at the end of an SC/VSC call lap if the plan-aware
+    #   gain is above this: the pit-loss saving minus the tyre time of moving
+    #   the stop from its planned lap (race_simulator.policy_sc_gain), at
+    #   least sc_stop_min_laps laps after the last stop. It may bring
     #   the stop forward by more than the window, as long as the rest of the
     #   plan can still be completed. Only the stint that this stop ends may be
     #   shorter than the minimum stint (that minimum is measured on green
@@ -122,7 +125,8 @@ def reaction_text(reaction):
         rules.append("stay out while the overcut pays")
     text = f"within {reaction.window} laps of the plan: " + ", ".join(rules) if rules else ""
     if reaction.neutralised is not None:
-        text += ("; " if text else "") + f"stop on an SC/VSC call lap if the gain > {reaction.neutralised:g} s"
+        text += ("; " if text else "") + (f"stop on an SC/VSC call lap if the gain on the plan > "
+                                          f"{reaction.neutralised:g} s")
     return text or "fixed plan"
 
 
@@ -212,7 +216,8 @@ def neighbours(candidate, total_laps, bounds, max_shift=1):
 # 0.5}, stay out, neutralised {off, 0}: 48 per plan): each window rule alone
 # at both windows, the SC/VSC rule alone (it needs no window), and two
 # combinations at both windows. With the base plan itself (no reaction),
-# that is 14 policies per base plan.
+# that is 15 policies per base plan. The SC/VSC rule alone runs at two
+# thresholds of its plan-aware gain (race_simulator.policy_sc_gain).
 WINDOWS = (2, 4)
 POLICY_GRID = (
     *(reaction for window in WINDOWS for reaction in (
@@ -222,6 +227,7 @@ POLICY_GRID = (
         Reaction(window, stay_out=True),
     )),
     Reaction(0, neutralised=0.0),
+    Reaction(0, neutralised=2.0),
     *(Reaction(window, cover=0.0, undercut=0.5, neutralised=0.0) for window in WINDOWS),
     *(Reaction(window, cover=0.0, undercut=0.0, stay_out=True, neutralised=0.0) for window in WINDOWS),
 )
@@ -232,6 +238,26 @@ def generate_policies(base_candidates, grid=POLICY_GRID):
     # with no reaction, is the all-off policy and is not repeated)
     return [Candidate(f"{base.id}~{reaction_id(reaction)}", base.stints, reaction)
             for base in base_candidates for reaction in grid]
+
+
+def fit_sc_stop_min_laps(laps, quantile=MIN_STINT_QUANTILE):
+    # Fewest laps since the last stop (or the start) before an SC/VSC
+    # call-lap stop of a reactive policy: this quantile of the stint length
+    # (stint_lap) at the dry strategy stops made on a call lap in the pit
+    # dataset (2023-24: 125 stops, 5% quantile 7 laps; the shortest are
+    # 1, 3, 5 laps). Without it the call-lap rule could stop again on an
+    # out-lap.
+    flags = ["wet_race", "early_stop", "red_flag_stop", "no_tyre_change", "retirement_pit"]
+    stops = laps["pitted_this_lap"].astype(bool) & laps["neutral_lap_count"].eq(1)
+    for flag in flags:
+        stops &= ~laps[flag].astype(bool)
+    return max(int(np.floor(laps.loc[stops, "stint_lap"].quantile(quantile))), 1)
+
+
+@functools.lru_cache(maxsize=1)
+def sc_stop_min_laps():
+    # fit_sc_stop_min_laps on the pit dataset, once per process
+    return fit_sc_stop_min_laps(pd.read_csv(LAPS_PATH))
 
 
 @functools.lru_cache(maxsize=1)

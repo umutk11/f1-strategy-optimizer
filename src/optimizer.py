@@ -37,6 +37,12 @@ GUARD_SE = 2.0
 REFINE_TOP = 8
 # then the best few base plans also run as reactive policies (POLICY_GRID)
 POLICY_TOP = 3
+# The best policy against its base plan is measured again on fresh seeds
+# (seed + FRESH_SEED_OFFSET onwards) that took no part in choosing it, so the
+# gain is out of sample. min(n_scenarios, FRESH_SCENARIOS) seeds: 2 x 200 more
+# races add ~3% to a final run, ~4% to a quick run.
+FRESH_SEED_OFFSET = 10_000
+FRESH_SCENARIOS = 200
 
 
 # ---------------------------------------------------------------- one strategy
@@ -246,7 +252,8 @@ def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objectiv
             evaluations.label = "policies"
             alive = prune(alive + extra, evaluations, seeds, objective, risk_weight)
             log(f"policies: {len(extra)} reactive policies of the top {len(bases)} plans -> {before} candidates "
-                f"x {len(seeds)} scenarios -> {len(alive)} kept ({evaluations.races} races so far)")
+                f"x {len(seeds)} scenarios, re-pruned on the stage {number + 1} seeds -> {len(alive)} kept "
+                f"({evaluations.races} races so far)")
     return evaluations, alive
 
 
@@ -276,6 +283,29 @@ def subset_table(finalists, evaluations, seeds, kind, objective, risk_weight):
     return rank(finalists, evaluations, chosen, objective, risk_weight) if len(chosen) > 1 else None
 
 
+def fresh_policy_gain(table, finalists, evaluations, seed, n_scenarios, log=print):
+    # If rank 1 is a reactive policy: its base plan's race time minus its own
+    # (> 0: the reactions save time) and the paired SE on fresh seeds, in
+    # the columns fresh_gain_s, fresh_gain_se_s, fresh_scenarios of that row.
+    # The base plan is the policy without its reaction (it may come from
+    # the refine stage, so it need not be a generated candidate).
+    table = table.copy()
+    best_id = table.loc[0, "id"]
+    base_id, reaction = split_policy_id(best_id)
+    if reaction is None:
+        return table
+    policy = next(c for c in finalists if c.id == best_id)
+    base = policy._replace(id=base_id, reaction=None)
+    start = seed + FRESH_SEED_OFFSET
+    fresh = list(range(start, start + min(n_scenarios, FRESH_SCENARIOS)))
+    evaluations.label = "fresh seeds"
+    evaluations.fill([policy, base], fresh)
+    gain, se = paired(evaluations.get(base, fresh), evaluations.get(policy, fresh), "race_time")
+    table.loc[0, ["fresh_gain_s", "fresh_gain_se_s", "fresh_scenarios"]] = [gain, se, len(fresh)]
+    log(f"fresh seeds {fresh[0]}-{fresh[-1]}: {best_id} vs its base plan {base_id}: {gain:+.2f} s (SE {se:.2f})")
+    return table
+
+
 # ---------------------------------------------------------------- explanation
 
 def gap_text(gap):
@@ -299,10 +329,17 @@ def explain(driver, table, by_kind, objective, n_scenarios):
              f"P(podium) {100 * best['p_podium']:.0f}%."]
     base_id, reaction = split_policy_id(best["id"])
     base = table[table["id"].eq(base_id)]
-    if reaction is not None and len(base):
+    if reaction is not None and pd.notna(best.get("fresh_gain_s", np.nan)):
+        gain = best["fresh_gain_s"]
+        lines.append(f"On {int(best['fresh_scenarios'])} fresh scenarios not used in the search, its reactions "
+                     f"{'save' if gain >= 0 else 'lose'} {abs(gain):.1f} s (paired SE {best['fresh_gain_se_s']:.1f} s) "
+                     f"against its base plan {base_id} run as fixed.")
+    elif reaction is not None and len(base):
+        # in-sample: the seeds the policy was selected on (time_gap can be
+        # negative when the risk term ranks a slower plan first)
         base = base.iloc[0]
-        lines.append(f"Its reactions gain {base['time_gap']:.1f} s (paired SE {base['time_gap_se']:.1f} s) on its "
-                     f"base plan {base_id} run as fixed.")
+        lines.append(f"Its base plan {base_id} run as fixed is {gap_text(base['time_gap'])} (paired SE "
+                     f"{base['time_gap_se']:.1f} s, in-sample: on the seeds the policy was selected on).")
     # the best option of every other stop count (search keeps one of each to the end)
     others = table[table["stops"] != best["stops"]].drop_duplicates("stops").sort_values("stops")
     for _, alt in others.iterrows():
@@ -364,6 +401,7 @@ def optimise(driver, circuit="monza", n_scenarios=SCENARIOS, seed=SEED, objectiv
     table = rank(finalists, evaluations, seeds, objective, risk_weight)
     by_kind = {kind: subset_table(finalists, evaluations, seeds, kind, objective, risk_weight)
                for kind in ("green", "sc")}
+    table = fresh_policy_gain(table, finalists, evaluations, seed, n_scenarios, log)
     elapsed = time.perf_counter() - started
     log(f"search: {evaluations.races} races in {elapsed:.0f} s ({elapsed / max(evaluations.races, 1):.3f} s per race)")
     return table, by_kind, evaluations, elapsed

@@ -495,13 +495,14 @@ def test_estimated_races_of_a_debug_run_is_every_candidate_on_every_race():
 
 
 def test_estimated_races_follows_the_monza_stages():
-    # 136 x 10, 47 x 20 (+15 refined x 30), 19 x 60, then 11 finalists
+    # 136 x 10, 47 x 20 (+15 refined and 42 policies x 30), 23 x 60, then 10
+    # finalists, plus the best policy and its base plan on up to 200 fresh seeds
     assert dashboard.estimated_races(136, 30) == 1360 + 47 * 20
-    assert dashboard.estimated_races(136, 90) == 1360 + 940 + 450 + 19 * 60 == 3890
-    assert dashboard.estimated_races(136, 200) == 3890 + 11 * 110
-    assert dashboard.estimated_races(136, 1000) == 13_900   # the Phase 9 reference
+    assert dashboard.estimated_races(136, 90) == 1360 + 940 + 450 + 1260 + 23 * 60 + 180 == 5570
+    assert dashboard.estimated_races(136, 100) == 5390 + 10 * 10 + 200 == 5690
+    assert dashboard.estimated_races(136, 1000) == 5390 + 10 * 910 + 400 == 14_890
     # in proportion to the candidates
-    assert dashboard.estimated_races(68, 1000) == 13_900 // 2
+    assert dashboard.estimated_races(68, 1000) == 14_890 // 2
 
 
 def test_estimated_races_grows_with_the_scenario_count():

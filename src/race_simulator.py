@@ -64,7 +64,7 @@ from src.safety_car import (
 from src.stop_gain import stop_gain
 from src.stop_gain_data import STOP_GAIN_COLUMNS, THREAT_LAG_COLUMN, rejoin_gaps, stop_gain_features, stop_gain_state
 from src.strategy import MIN_FIRST_STOP_LAP, as_stints, pit_laps, strategy_from_pit_log, validate_strategy
-from src.strategy_generator import setup_bounds
+from src.strategy_generator import sc_stop_min_laps, setup_bounds
 
 
 SEED = 0
@@ -662,6 +662,47 @@ class TargetPolicy:
     # {compound: (min stint laps, max set age)} (strategy_generator.setup_bounds)
     bounds: dict
     total_laps: int
+    # {"compound": {c: offset}, "degradation": {c: s per lap}} (stop_gain_context)
+    pace: dict = field(default_factory=lambda: {"compound": {}, "degradation": {}})
+    # laps since the last stop before an SC/VSC call-lap stop
+    # (strategy_generator.sc_stop_min_laps)
+    min_laps_since_stop: int = 1
+
+
+def stint_tyre_time(pace, compound, start_age, laps):
+    # the tyre part of a stint's laps: compound offset + degradation x set age
+    # (ages start_age + 1 .. start_age + laps); an unknown compound costs 0
+    offset = pace["compound"].get(compound, 0.0)
+    degradation = pace["degradation"].get(compound, 0.0)
+    return laps * offset + degradation * (laps * start_age + laps * (laps + 1) / 2)
+
+
+def plan_tyre_time(target, index, start, lap):
+    # tyre time of the rest of the race when stop index + 1 is made at the
+    # end of `lap` and the later stops shift with it (policy_stopped);
+    # start: the lap the current stint began after
+    shift = lap - target.laps[index]
+    edges = [start, lap, *(planned + shift for planned in target.laps[index + 1:]), target.total_laps]
+    return sum(stint_tyre_time(target.pace, stint.compound, stint.start_age, end - begin)
+               for stint, begin, end in zip(target.stints[index:], edges, edges[1:]))
+
+
+def policy_sc_gain(target, car, lap, features):
+    # The plan-aware gain of making the next stop now, on an SC/VSC lap,
+    # instead of on its planned lap: the pit-loss saving (green loss minus
+    # this lap's loss) minus the deterministic tyre time the move costs (the
+    # current stint ends sooner, the last one runs that much longer on older
+    # tyres). Fuel and driver pace are the same either way. 0 when every
+    # planned stop is made.
+    index = car.pit_stops
+    if index >= len(target.laps):
+        return 0.0
+    start = car.pit_laps[-1] if car.pit_laps else 0
+    # (no stop-gain inputs, setup.use_stop_gain False: no saving)
+    saving = (float(np.asarray(features.get("green_pit_loss_s", 0.0)).ravel()[0])
+              - float(np.asarray(features.get("stop_pit_loss_s", 0.0)).ravel()[0]))
+    cost = plan_tyre_time(target, index, start, lap) - plan_tyre_time(target, index, start, target.laps[index])
+    return saving - cost
 
 
 def policy_can_stop(target, car, lap, short_stint=False):
@@ -690,8 +731,10 @@ def policy_stop(target, car, lap, features):
     # pit_features (one car). Deterministic: no random draw. Only the next
     # planned stop moves:
     #   cover / undercut: stop now, within the window of the planned lap;
-    #   neutralised: stop now on an SC/VSC call lap, at any lap the rest of
-    #     the plan can still be completed from;
+    #   neutralised: stop now on an SC/VSC call lap when the plan-aware gain
+    #     (policy_sc_gain) is above the threshold, at least
+    #     min_laps_since_stop laps after the last stop, at any lap the rest
+    #     of the plan can still be completed from;
     #   stay out: on or after the planned lap, wait while the overcut pays,
     #     up to the window;
     #   otherwise the stop is made on its planned lap.
@@ -708,8 +751,10 @@ def policy_stop(target, car, lap, features):
         (reaction.cover is not None and bool(np.asarray(features["behind_pitted_lag1"]).ravel()[0])
          and value(THREAT_LAG_COLUMN) > reaction.cover)
         or (reaction.undercut is not None and value("undercut_margin_ahead_s") > reaction.undercut))
+    start = car.pit_laps[-1] if car.pit_laps else 0
     neutral = (reaction.neutralised is not None and features["neutral_lap_count"] == 1
-               and value("neutralised_gain_s") > reaction.neutralised)
+               and lap - start >= target.min_laps_since_stop
+               and policy_sc_gain(target, car, lap, features) > reaction.neutralised)
     if (react or neutral) and policy_can_stop(target, car, lap, short_stint=neutral):
         return True
     if lap < planned:
@@ -835,8 +880,8 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
     forced = {d: as_stints(getattr(s, "stints", s)) for d, s in forced_strategies.items()}
     reactions = {d: s.reaction for d, s in forced_strategies.items() if getattr(s, "reaction", None) is not None}
     bounds = setup_bounds(setup) if reactions else None
-    policies = {d: TargetPolicy(forced[d], reaction, pit_laps(forced[d]), bounds,
-                                 setup.circuit["total_laps"])
+    policies = {d: TargetPolicy(forced[d], reaction, pit_laps(forced[d]), bounds, setup.circuit["total_laps"],
+                                 stop_gain_context(setup)["pace"], sc_stop_min_laps())
                 for d, reaction in reactions.items()}
     retirements = retirements or {}
     start_compounds = {**setup.start_compounds, **{d: s[0].compound for d, s in forced.items()}}

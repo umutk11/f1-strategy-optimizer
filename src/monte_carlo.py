@@ -25,11 +25,13 @@ PROGRESS_EVERY_S = 10.0
 # races per pool task: small enough for progress and load balance, large
 # enough that pickling and scheduling stay negligible next to ~0.1 s a race
 CHUNK_RACES = 10
-# Races before the full count in the Monza/LEC 200-scenario run (Phase 8:
-# 136 x 10, 47 x 20, refine, 19 x 60 = 3,890) and its finalists; used to
-# project the race count of a larger run from one that stopped before 90 seeds.
-REFERENCE_STAGED_RACES = 3890
-REFERENCE_FINALISTS = 11
+# Races before the full count in the Monza/LEC quick run with reactive
+# policies (V2 reactions: 136 x 10, 47 x 20, refine 15 x 30, policies 42 x 30,
+# 23 x 60 = 5,390) and its finalists; used to project the race count of a
+# larger run from one that stopped before 90 seeds. Its best plan was a
+# policy, so the fresh-seed check (optimizer.fresh_policy_gain) is counted too.
+REFERENCE_STAGED_RACES = 5390
+REFERENCE_FINALISTS = 10
 # the colour order of the distribution plot (fixed per rank)
 SERIES_COLOURS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
 
@@ -72,17 +74,25 @@ def estimate_runtime(seconds_per_race, races):
     return float(seconds_per_race) * races
 
 
+def fresh_races(n_scenarios):
+    # the best policy and its base plan on fresh seeds (optimizer.fresh_policy_gain)
+    return 2 * min(n_scenarios, optimizer.FRESH_SCENARIOS)
+
+
 def estimate_races(result, n_scenarios):
     # Races a run of n_scenarios would need: the staged races (every stage
-    # below the full count) plus each finalist on the remaining seeds. Taken
-    # from `result` when it got past the last stage, else from the reference run.
+    # below the full count), each finalist on the remaining seeds and the
+    # fresh-seed check when the best plan is a policy. Taken from `result`
+    # when it got past the last stage, else from the reference run.
     last_stage = max(STAGE_SCENARIOS)
     finalists = len(result.table)
     if result.n_scenarios > last_stage:
-        staged = result.races - finalists * (result.n_scenarios - last_stage)
+        fresh = "fresh_scenarios" in result.table and result.table["fresh_scenarios"].notna().any()
+        staged = (result.races - finalists * (result.n_scenarios - last_stage)
+                  - (fresh_races(result.n_scenarios) if fresh else 0))
     else:
-        staged, finalists = REFERENCE_STAGED_RACES, REFERENCE_FINALISTS
-    return staged + finalists * max(n_scenarios - last_stage, 0)
+        staged, finalists, fresh = REFERENCE_STAGED_RACES, REFERENCE_FINALISTS, True
+    return staged + finalists * max(n_scenarios - last_stage, 0) + (fresh_races(n_scenarios) if fresh else 0)
 
 
 # ---------------------------------------------------------------- progress

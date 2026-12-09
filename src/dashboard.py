@@ -94,17 +94,20 @@ def candidate_count(setup, driver, start_compound=None, bounds=None):
 
 def estimated_races(n_candidates, n_scenarios):
     # Races of a staged search (optimizer.search), scaled from the Monza run
-    # of 136 candidates: 136 x 10, 47 x 20 (+15 refined x 30), 19 x 60, then
-    # 11 finalists on the rest. A rough guide for the runtime hint only.
+    # of 136 candidates: 136 x 10, 47 x 20 (+15 refined and 42 reactive
+    # policies x 30), 23 x 60, then 10 finalists on the rest, plus the best
+    # policy and its base plan on up to 200 fresh seeds
+    # (optimizer.fresh_policy_gain). Policies run only past 30 scenarios.
+    # A rough guide for the runtime hint only.
     n = int(n_scenarios)
     if n <= 10:
         return n_candidates * n
     if n <= 30:
         races = 1360 + 47 * (n - 10)
     elif n <= 90:
-        races = 1360 + 940 + 450 + 19 * (n - 30)
+        races = 1360 + 940 + 450 + 1260 + 23 * (n - 30) + 2 * min(n, 200)
     else:
-        races = 3890 + 11 * (n - 90)
+        races = 5390 + 10 * (n - 90) + 2 * min(n, 200)
     return int(round(races * n_candidates / 136))
 
 

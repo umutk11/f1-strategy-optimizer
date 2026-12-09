@@ -103,6 +103,18 @@ def test_estimate_races_reproduces_the_monza_reference():
     assert estimate_races(monza, 200) == monza.races
 
 
+def test_estimate_races_counts_the_fresh_seed_check_of_a_policy():
+    # quick run with policies: 5,390 staged, 10 finalists, best policy and
+    # its base plan on 100 fresh seeds
+    run = finished(100, 10, 5390 + 10 * 10 + 2 * 100)
+    run.table["fresh_scenarios"] = [100.0] + [None] * 9
+
+    assert estimate_races(run, 1000) == 5390 + 10 * 910 + 2 * 200 == 14_890
+    assert estimate_races(run, 100) == run.races
+    # a run that stopped before 90 seeds uses the reference with policies
+    assert estimate_races(finished(30, 5, 0), 1000) == REFERENCE_STAGED_RACES + 10 * 910 + 400 == 14_890
+
+
 def test_estimate_races_from_a_run_past_the_last_stage():
     # staged = 500 - 4 x (120 - 90) = 380
     run = finished(120, 4, 500)
@@ -115,7 +127,7 @@ def test_estimate_races_falls_back_to_the_reference_for_a_short_run():
     # a debug run never reaches the last stage: its own races say nothing about stages 1-3
     debug = finished(10, 3, 30)
 
-    assert estimate_races(debug, 1000) == REFERENCE_STAGED_RACES + REFERENCE_FINALISTS * 910 == 13_900
+    assert estimate_races(debug, 1000) == REFERENCE_STAGED_RACES + REFERENCE_FINALISTS * 910 + 2 * 200 == 14_890
 
 
 # ---------------------------------------------------------------- progress lines

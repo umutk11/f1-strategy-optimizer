@@ -59,7 +59,8 @@ def target_features(monkeypatch):
     decide = race_simulator.policy_stop
 
     def spy(target, car, lap, features):
-        seen[lap] = features
+        # a copy, with the plan-aware SC/VSC gain of a stop now
+        seen[lap] = {**features, "plan_sc_gain": race_simulator.policy_sc_gain(target, car, lap, features)}
         return decide(target, car, lap, features)
 
     monkeypatch.setattr(race_simulator, "policy_stop", spy)
@@ -94,8 +95,8 @@ def test_reaction_text_is_plain_words():
     assert reaction_text(None) == "fixed plan"
     text = reaction_text(Reaction(window=2, cover=0.0, undercut=0.5, stay_out=True, neutralised=0.0))
     assert text == ("within 2 laps of the plan: cover the car behind if its threat > 0 s, undercut the car ahead if the "
-                    "margin > 0.5 s, stay out while the overcut pays; stop on an SC/VSC call lap if the gain > 0 s")
-    assert reaction_text(Reaction(window=0, neutralised=1.5)) == "stop on an SC/VSC call lap if the gain > 1.5 s"
+                    "margin > 0.5 s, stay out while the overcut pays; stop on an SC/VSC call lap if the gain on the plan > 0 s")
+    assert reaction_text(Reaction(window=0, neutralised=1.5)) ==         "stop on an SC/VSC call lap if the gain on the plan > 1.5 s"
     for words in ("2 laps", "cover", "undercut", "stay out", "SC/VSC"):
         assert words in text
 
@@ -145,7 +146,7 @@ def test_sc_rule_stops_on_the_call_lap_when_gain_positive(monza, target_features
     sc = [Neutralisation("sc", 15, 4)]
 
     stopped = run(setup, policy(base, Reaction(window=0, neutralised=0.0)), 1, neutralisations=sc)
-    gain = value(target_features[15], "neutralised_gain_s")
+    gain = target_features[15]["plan_sc_gain"]
     assert gain > 0
     # the stop is 9 laps before the plan, more than any window
     assert stop_laps(stopped) == [15]
@@ -154,6 +155,52 @@ def test_sc_rule_stops_on_the_call_lap_when_gain_positive(monza, target_features
     target_features.clear()
     above = run(setup, policy(base, Reaction(window=0, neutralised=gain + 0.01)), 1, neutralisations=sc)
     assert stop_laps(above) == [24]
+
+
+def test_sc_rule_does_not_stop_again_on_an_out_lap(monza, target_features):
+    # M-H-H, first stop on lap 15, SC called on lap 16: a second stop on
+    # the out-lap would leave a 1-lap Hard stint and run the last Hard set 17
+    # laps longer. The plan-aware gain is negative and the stop is too soon
+    # after the last one; a later SC (lap 25) still gives a positive gain.
+    setup, _ = monza
+    base = plan(setup, ("MEDIUM", "HARD", "HARD"), (15, 33))
+    rule = policy(base, Reaction(window=0, neutralised=0.0))
+    assert race_simulator.sc_stop_min_laps() > 1
+
+    early = run(setup, rule, 1, neutralisations=[Neutralisation("sc", 16, 4)])
+    assert stop_laps(early) == [15, 33]
+    assert target_features[16]["plan_sc_gain"] < 0
+    # the pit-loss saving alone would have said stop
+    assert value(target_features[16], "neutralised_gain_s") > 0
+
+    target_features.clear()
+    later = run(setup, rule, 1, neutralisations=[Neutralisation("sc", 25, 4)])
+    assert target_features[25]["plan_sc_gain"] > 0
+    assert stop_laps(later) == [15, 25]
+
+
+def test_sc_gain_is_the_saving_minus_the_tyre_cost_of_the_move(monza, target_features):
+    # on the planned lap the move costs nothing: the gain is the pit-loss saving
+    setup, _ = monza
+    base = plan(setup, ("MEDIUM", "HARD"), (20,))
+    run(setup, policy(base, Reaction(window=0, neutralised=0.0)), 1, neutralisations=[Neutralisation("sc", 20, 3)])
+
+    features = target_features[20]
+    saving = value(features, "green_pit_loss_s") - value(features, "stop_pit_loss_s")
+    assert saving > 0
+    assert features["plan_sc_gain"] == pytest.approx(saving)
+
+
+def test_sc_stop_min_laps_comes_from_the_call_lap_stops_in_the_data():
+    from src.strategy_generator import fit_sc_stop_min_laps
+
+    rows = pd.DataFrame({"stint_lap": [1, 8, 9, 10, 12, 30], "pitted_this_lap": True, "neutral_lap_count": 1,
+                         "wet_race": False, "early_stop": False, "red_flag_stop": False, "no_tyre_change": False,
+                         "retirement_pit": False})
+    rows.loc[5, "neutral_lap_count"] = 0
+    assert fit_sc_stop_min_laps(rows, quantile=0.0) == 1
+    assert fit_sc_stop_min_laps(rows.iloc[1:], quantile=0.0) == 8
+    assert race_simulator.sc_stop_min_laps() == 7
 
 
 def test_sc_rule_needs_a_completable_rest_of_race(monza):
@@ -314,7 +361,20 @@ def test_search_adds_policies_of_the_top_plans_after_stage_two(monkeypatch):
     base = next(c for c in candidates if c.id == base_id)
     best_candidate = next(c for c in finalists if c.id == best["id"])
     pair = optimizer.rank([best_candidate, base], evaluations, list(range(100)), "time", 0.0)
-    assert f"Its reactions gain 1.0 s (paired SE 0.0 s) on its base plan {base_id} run as fixed." in         optimizer.explain("AAA", pair, {}, "time", 100)
+    assert f"Its base plan {base_id} run as fixed is +1.0 s slower (paired SE 0.0 s, in-sample" in         optimizer.explain("AAA", pair, {}, "time", 100)
+    assert "re-pruned on the stage 2 seeds" in lines[3]
+    # out of sample: the best policy and its base plan on fresh seeds
+    fresh = optimizer.fresh_policy_gain(table, finalists, evaluations, 0, 100, log=lines.append)
+    row = fresh.iloc[0]
+    assert row["fresh_gain_s"] == pytest.approx(1.0) and row["fresh_scenarios"] == 100
+    fresh_seeds = list(range(optimizer.FRESH_SEED_OFFSET, optimizer.FRESH_SEED_OFFSET + 100))
+    assert set(fresh_seeds) <= set(evaluations.rows[best["id"]].index)
+    assert set(fresh_seeds) <= set(evaluations.rows[base_id].index)
+    text = optimizer.explain("AAA", fresh, {}, "time", 100)
+    assert f"On 100 fresh scenarios not used in the search, its reactions save 1.0 s (paired SE 0.0 s) against "            f"its base plan {base_id} run as fixed." in text
+    # a fixed plan first: nothing to add
+    assert "fresh_gain_s" not in optimizer.fresh_policy_gain(pair.iloc[1:].reset_index(drop=True), [base],
+                                                             evaluations, 0, 100).columns
     # without a grid the search is the same as before
     plain_lines = []
     optimizer.search(setup, "AAA", candidates, n_scenarios=100, bounds=bounds, log=plain_lines.append)
