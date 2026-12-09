@@ -13,7 +13,7 @@ from src.pace_model import CIRCUITS_PATH
 from src.race_simulator import simulate_race, strategy_text
 from src.safety_car import KINDS, MAX_HAZARD, race_summary
 from src.strategy import as_stints
-from src.strategy_generator import generate_strategies, make_candidate, setup_bounds, split_policy_id
+from src.strategy_generator import Candidate, generate_strategies, make_candidate, setup_bounds, split_policy_id
 
 
 # Phase 10: pure helpers behind app/streamlit_app.py (the app only wires
@@ -205,9 +205,13 @@ def example_seeds(result, candidate_id):
     return picks
 
 
-def replay_race(setup, driver, strategy_stints, seed):
-    # one race with driver forced onto the strategy (same seed = same race as in the search)
-    return simulate_race(setup, np.random.default_rng(seed), forced_strategies={driver: as_stints(strategy_stints)},
+def replay_race(setup, driver, strategy, seed):
+    # One race with driver forced onto the strategy: stints, or a Candidate
+    # (strategy_candidate). A reactive policy is passed whole, so its stops
+    # react as in the search (same seed = same race as in the search).
+    reactive = isinstance(strategy, Candidate) and strategy.reaction is not None
+    forced = strategy if reactive else as_stints(strategy.stints if isinstance(strategy, Candidate) else strategy)
+    return simulate_race(setup, np.random.default_rng(seed), forced_strategies={driver: forced},
                          scenario_id=f"dashboard_{seed}")
 
 

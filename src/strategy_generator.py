@@ -42,7 +42,11 @@ class Reaction(NamedTuple):
     stay_out: bool = False
     # neutralised: stop at the end of an SC/VSC call lap if the stop gain at
     #   the reduced pit loss (neutralised_gain_s) is above this. It may bring
-    #   the stop forward by more than the window.
+    #   the stop forward by more than the window, as long as the rest of the
+    #   plan can still be completed. Only the stint that this stop ends may be
+    #   shorter than the minimum stint (that minimum is measured on green
+    #   stints); its max set age, the later stints' min and max and the
+    #   two-compound rule still hold (race_simulator.policy_can_stop).
     neutralised: float | None = None
 
 

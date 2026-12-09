@@ -173,8 +173,10 @@ def main():
     race_seed = examples[example]
     replay_key = (run["settings"], plan, race_seed)
     if replay_key not in st.session_state.replays:
-        stints = dashboard.strategy_stints(run["setup"], result.driver, plan)
-        st.session_state.replays[replay_key] = dashboard.replay_race(run["setup"], result.driver, stints, race_seed)
+        # the whole candidate: a reactive policy's stops react as in the search
+        candidate = dashboard.strategy_candidate(run["setup"], result.driver, plan)
+        st.session_state.replays[replay_key] = dashboard.replay_race(run["setup"], result.driver, candidate,
+                                                                     race_seed)
     sim = st.session_state.replays[replay_key]
 
     periods = ", ".join(f"{'Safety Car' if p.kind == 'sc' else 'Virtual Safety Car'} on laps {p.start_lap}-{p.end_lap}"

@@ -330,3 +330,29 @@ def test_dashboard_parses_policy_ids(monza):
         assert dashboard.strategy_candidate(setup, DRIVER, candidate.id) == candidate
         assert tuple(dashboard.strategy_stints(setup, DRIVER, candidate.id)) == base.stints
     assert dashboard.strategy_candidate(setup, DRIVER, base.id) == base
+
+
+def test_dashboard_replays_a_reactive_policy_as_searched(monza, monkeypatch):
+    # the replay of a reactive id is the race the search scored for that seed
+    import src.optimizer as optimizer
+    from src import dashboard
+
+    setup, _ = monza
+    policy_id = "M-H_p26~w4c0"
+    candidate = dashboard.strategy_candidate(setup, DRIVER, policy_id)
+    searched = []
+    simulate = optimizer.simulate_race
+
+    def capture(*args, **kwargs):
+        result = simulate(*args, **kwargs)
+        searched.append(result)
+        return result
+
+    monkeypatch.setattr(optimizer, "simulate_race", capture)
+    optimizer.run_strategy(setup, DRIVER, candidate, 28)
+    replay = dashboard.replay_race(setup, DRIVER, candidate, 28)
+
+    assert stop_laps(replay) == stop_laps(searched[0]) == [24]
+    # the base plan run fixed stops on its planned lap: the reaction made the difference
+    assert stop_laps(dashboard.replay_race(setup, DRIVER, dashboard.strategy_stints(setup, DRIVER, policy_id), 28)) \
+        == [26]
