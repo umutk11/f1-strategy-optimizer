@@ -784,22 +784,31 @@ def test_threat_lag_is_the_previous_laps_threat(monkeypatch, monza_setup):
         assert list(features["threat_behind_lag1_s"]) == [threat.get(d, 0.0) for d in drivers]
 
 
-def per_race_seconds(setup, seeds):
+def race_seconds(setup, seed):
     import time
 
     started = time.perf_counter()
-    for seed in seeds:
-        simulate_race(setup, np.random.default_rng(seed))
-    return (time.perf_counter() - started) / len(seeds)
+    simulate_race(setup, np.random.default_rng(seed))
+    return time.perf_counter() - started
 
 
 def test_runtime_budget(monza_setup):
+    # Off and on alternate per seed after a warm-up, and each takes the best
+    # of 3 runs, so CPU frequency changes hit both modes alike.
     from dataclasses import replace
 
-    seeds = range(20)
-    baseline = per_race_seconds(replace(monza_setup, use_stop_gain=False), seeds)
-    with_gain = per_race_seconds(monza_setup, seeds)
-    assert with_gain <= 2 * baseline, (with_gain, baseline)
+    modes = {"off": replace(monza_setup, use_stop_gain=False), "on": monza_setup}
+    for setup in modes.values():
+        simulate_race(setup, np.random.default_rng(99))
+    totals = {"off": 0.0, "on": 0.0}
+    for seed in range(20):
+        best = {mode: np.inf for mode in modes}
+        for _ in range(3):
+            for mode, setup in modes.items():
+                best[mode] = min(best[mode], race_seconds(setup, seed))
+        for mode in modes:
+            totals[mode] += best[mode]
+    assert totals["on"] <= 2 * totals["off"], totals
 
 
 def test_disabled_stop_gain_feeds_zeros(monkeypatch, monza_setup):
