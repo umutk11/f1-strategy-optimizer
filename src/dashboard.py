@@ -8,12 +8,12 @@ import plotly.graph_objects as go
 
 from src.models import FINISHED, RETIRED, create_cars, format_gap
 from src.monte_carlo import run_monte_carlo
-from src.optimizer import TOP
+from src.optimizer import TOP, plan_text
 from src.pace_model import CIRCUITS_PATH
 from src.race_simulator import simulate_race, strategy_text
 from src.safety_car import KINDS, MAX_HAZARD, race_summary
 from src.strategy import as_stints
-from src.strategy_generator import generate_strategies, make_candidate, setup_bounds
+from src.strategy_generator import generate_strategies, make_candidate, setup_bounds, split_policy_id
 
 
 # Phase 10: pure helpers behind app/streamlit_app.py (the app only wires
@@ -144,7 +144,7 @@ def best_strategy_card(result):
     else:
         verdict = "No other plan came within the simulation's noise of it."
     stops = int(best["stops"])
-    explanation = (f"Across {result.n_scenarios} simulated races, {result.driver} on {best['strategy']} "
+    explanation = (f"Across {result.n_scenarios} simulated races, {result.driver} on {plan_text(best)} "
                    f"({stops} stop{'s' if stops != 1 else ''}) had the best score: the lowest race time "
                    f"after a small penalty for an unpredictable result. Average finish P{best['mean_position']:.1f}, "
                    f"winning {100 * best['p_win']:.0f}% of the races. {verdict}")
@@ -172,12 +172,21 @@ def top_table(result, top=TOP):
     return table.reset_index(drop=True)
 
 
-def strategy_stints(setup, driver, candidate_id):
-    # the stints of a candidate id ("M-H_p23"), as strategy_generator builds them
+def strategy_candidate(setup, driver, candidate_id):
+    # the Candidate of an id ("M-H_p23", or a reactive policy "M-H_p23~w4c0"),
+    # as strategy_generator builds it
     names = {c[0]: c for c in ("SOFT", "MEDIUM", "HARD")}
-    compounds, laps = candidate_id.split("_p")
-    return make_candidate([names[c] for c in compounds.split("-")], [int(lap) for lap in laps.split("-")],
-                          setup.circuit["total_laps"], setup.start_tyre_age[driver]).stints
+    base, reaction = split_policy_id(candidate_id)
+    compounds, laps = base.split("_p")
+    candidate = make_candidate([names[c] for c in compounds.split("-")], [int(lap) for lap in laps.split("-")],
+                               setup.circuit["total_laps"], setup.start_tyre_age[driver])
+    return candidate._replace(id=candidate_id, reaction=reaction)
+
+
+def strategy_stints(setup, driver, candidate_id):
+    # the stints of a candidate id; a reactive policy gives its base plan's
+    # (planned) stints, its reaction is in strategy_candidate
+    return strategy_candidate(setup, driver, candidate_id).stints
 
 
 def example_seeds(result, candidate_id):

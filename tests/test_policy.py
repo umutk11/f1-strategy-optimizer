@@ -1,0 +1,332 @@
+"""Reactive pit policy of the optimiser's target car (V2 reactions, Task 5)."""
+
+import math
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import src.race_simulator as race_simulator
+from src.race_simulator import build_setup, simulate_race
+from src.safety_car import Neutralisation
+from src.stop_gain_data import STOP_GAIN_COLUMNS, THREAT_LAG_COLUMN
+from src.strategy import MIN_FIRST_STOP_LAP, pit_laps, validate_strategy
+from src.strategy_generator import (
+    POLICY_GRID,
+    Candidate,
+    Reaction,
+    generate_policies,
+    make_candidate,
+    reaction_text,
+    setup_bounds,
+    split_policy_id,
+)
+
+
+DRIVER = "LEC"
+ALL_OFF = Reaction(window=4)
+
+
+@pytest.fixture(scope="module")
+def monza():
+    setup = build_setup("monza")
+    return setup, setup_bounds(setup)
+
+
+def plan(setup, compounds, laps):
+    return make_candidate(compounds, laps, setup.circuit["total_laps"], setup.start_tyre_age[DRIVER])
+
+
+def policy(base, reaction):
+    return generate_policies([base], [reaction])[0]
+
+
+def run(setup, strategy, seed, driver=DRIVER, neutralisations=None):
+    return simulate_race(setup, np.random.default_rng(seed), forced_strategies={driver: strategy},
+                         neutralisations=neutralisations)
+
+
+def stop_laps(result, driver=DRIVER):
+    log = result.pit_log
+    return log.loc[log["driver"].eq(driver), "lap"].astype(int).tolist() if len(log) else []
+
+
+@pytest.fixture
+def target_features(monkeypatch):
+    # {lap: the target's pit features} of the races run while it is active
+    seen = {}
+    decide = race_simulator.policy_stop
+
+    def spy(target, car, lap, features):
+        seen[lap] = features
+        return decide(target, car, lap, features)
+
+    monkeypatch.setattr(race_simulator, "policy_stop", spy)
+    return seen
+
+
+def value(features, key):
+    return float(np.asarray(features[key]).ravel()[0])
+
+
+# ---------------------------------------------------------------- ids and grid
+
+def test_policy_ids_are_unique_readable_and_parse_back(monza):
+    setup, _ = monza
+    base = plan(setup, ("MEDIUM", "HARD"), (21,))
+    policies = generate_policies([base], POLICY_GRID)
+
+    ids = [p.id for p in policies]
+    assert len(set(ids)) == len(ids)
+    assert 10 <= len(policies) + 1 <= 20
+    for p in policies:
+        assert p.stints == base.stints and p.reaction is not None
+        assert p.id.startswith(base.id + "~")
+        assert split_policy_id(p.id) == (base.id, p.reaction)
+    assert split_policy_id(base.id) == (base.id, None)
+    full = policy(base, Reaction(window=4, cover=0.0, undercut=0.5, stay_out=True, neutralised=0.0))
+    assert full.id == "M-H_p21~w4c0u0.5sn0"
+    assert base.reaction is None and Candidate("x", base.stints).reaction is None
+
+
+def test_reaction_text_is_plain_words():
+    assert reaction_text(None) == "fixed plan"
+    text = reaction_text(Reaction(window=2, cover=0.0, undercut=0.5, stay_out=True, neutralised=0.0))
+    assert text == ("within 2 laps of the plan: cover the car behind if its threat > 0 s, undercut the car ahead if the "
+                    "margin > 0.5 s, stay out while the overcut pays; stop on an SC/VSC call lap if the gain > 0 s")
+    assert reaction_text(Reaction(window=0, neutralised=1.5)) == "stop on an SC/VSC call lap if the gain > 1.5 s"
+    for words in ("2 laps", "cover", "undercut", "stay out", "SC/VSC"):
+        assert words in text
+
+
+# ---------------------------------------------------------------- the race
+
+@pytest.mark.parametrize("seed", [0, 2])
+def test_no_reaction_equals_fixed_plan(monza, seed):
+    setup, _ = monza
+    base = plan(setup, ("MEDIUM", "HARD"), (21,))
+
+    fixed = run(setup, list(base.stints), seed)
+    as_candidate = run(setup, base, seed)
+    all_off = run(setup, policy(base, ALL_OFF), seed)
+
+    for other in (as_candidate, all_off):
+        pd.testing.assert_frame_equal(other.snapshots, fixed.snapshots)
+        pd.testing.assert_frame_equal(other.pit_log, fixed.pit_log)
+        pd.testing.assert_frame_equal(other.overtake_log, fixed.overtake_log)
+        assert other.strategies == fixed.strategies
+
+
+def test_cover_fires_when_threatened(monza, target_features):
+    # seed 28, LEC plans lap 26 (window 4): the car directly behind stops at
+    # the end of lap 23 with a positive undercut threat on LEC
+    setup, _ = monza
+    base = plan(setup, ("MEDIUM", "HARD"), (26,))
+    assert stop_laps(run(setup, base, 28)) == [26]
+
+    covered = run(setup, policy(base, Reaction(window=4, cover=0.0)), 28)
+    features = target_features[24]
+    threat = value(features, THREAT_LAG_COLUMN)
+    assert bool(np.asarray(features["behind_pitted_lag1"]).ravel()[0])
+    assert threat > 0
+    assert not any(bool(np.asarray(target_features[lap]["behind_pitted_lag1"]).ravel()[0])
+                   and value(target_features[lap], THREAT_LAG_COLUMN) > 0 for lap in range(22, 24))
+    assert stop_laps(covered) == [24]
+
+    target_features.clear()
+    not_enough = run(setup, policy(base, Reaction(window=4, cover=threat + 0.01)), 28)
+    assert stop_laps(not_enough) == [26]
+
+
+def test_sc_rule_stops_on_the_call_lap_when_gain_positive(monza, target_features):
+    setup, _ = monza
+    base = plan(setup, ("MEDIUM", "HARD"), (24,))
+    sc = [Neutralisation("sc", 15, 4)]
+
+    stopped = run(setup, policy(base, Reaction(window=0, neutralised=0.0)), 1, neutralisations=sc)
+    gain = value(target_features[15], "neutralised_gain_s")
+    assert gain > 0
+    # the stop is 9 laps before the plan, more than any window
+    assert stop_laps(stopped) == [15]
+    assert not stopped.invalid
+
+    target_features.clear()
+    above = run(setup, policy(base, Reaction(window=0, neutralised=gain + 0.01)), 1, neutralisations=sc)
+    assert stop_laps(above) == [24]
+
+
+def test_sc_rule_needs_a_completable_rest_of_race(monza):
+    # an SC on lap 5 would leave 48 laps on Hard (max age 41): no stop
+    setup, bounds = monza
+    assert setup.circuit["total_laps"] - 5 > bounds["HARD"][1]
+    base = plan(setup, ("MEDIUM", "HARD"), (24,))
+
+    result = run(setup, policy(base, Reaction(window=0, neutralised=-1e9)), 1,
+                 neutralisations=[Neutralisation("sc", 5, 3)])
+
+    assert stop_laps(result) == [24]
+
+
+def test_rivals_draws_unchanged(monza, monkeypatch):
+    # two policies whose stops differ on one seed: the shared race stream
+    # ends in the same state and every car's streams are the same ones
+    setup, _ = monza
+    base = plan(setup, ("MEDIUM", "HARD"), (26,))
+    streams = []
+    make_streams = race_simulator.car_streams
+
+    def capture(rng, drivers, total_laps):
+        made = make_streams(rng, drivers, total_laps)
+        streams.append(made)
+        return made
+
+    monkeypatch.setattr(race_simulator, "car_streams", capture)
+    rngs = [np.random.default_rng(28), np.random.default_rng(28)]
+    results = [simulate_race(setup, rng, forced_strategies={DRIVER: p}) for rng, p in zip(rngs, (
+        policy(base, Reaction(window=4, cover=0.0)), policy(base, ALL_OFF)))]
+
+    assert stop_laps(results[0]) != stop_laps(results[1])
+    assert rngs[0].bit_generator.state == rngs[1].bit_generator.state
+    first, second = streams
+    assert list(first) == list(second)
+    for driver in first:
+        assert np.array_equal(first[driver].pit_draws, second[driver].pit_draws)
+        assert first[driver].traffic.bit_generator.seed_seq.spawn_key == \
+            second[driver].traffic.bit_generator.seed_seq.spawn_key
+        for number in (1, 2, 3):
+            assert first[driver].stop_rng(number).bit_generator.seed_seq.spawn_key == \
+                second[driver].stop_rng(number).bit_generator.seed_seq.spawn_key
+    # the target's own stop draws: each stop uses its own child stream, so
+    # the pit loss of stop 1 is drawn from the same stream in both races
+    losses = [r.pit_log.loc[r.pit_log["driver"].eq(DRIVER), "pit_loss"].iloc[0] for r in results]
+    assert all(math.isfinite(loss) for loss in losses)
+
+
+def call_laps(result):
+    return {period.start_lap for period in result.neutralisations}
+
+
+def test_policy_respects_rules(monza):
+    setup, bounds = monza
+    total = setup.circuit["total_laps"]
+    max_age = setup.pit_model["constraints"]["max_stint_laps"]
+    base = plan(setup, ("MEDIUM", "HARD", "HARD"), (15, 33))
+    policies = generate_policies([base], POLICY_GRID)
+    fired = 0
+    for candidate in policies:
+        for seed in range(20):
+            result = run(setup, candidate, seed)
+            strategy = result.strategies[DRIVER]
+            label = f"{candidate.id} seed {seed}"
+            assert not validate_strategy(strategy, total, max_age), label
+            assert tuple(s.compound for s in strategy) == base.compounds, label
+            laps = pit_laps(strategy)
+            assert laps[0] >= MIN_FIRST_STOP_LAP
+            fired += laps != base.pit_laps
+            neutral_stops = [lap for lap in laps if lap in call_laps(result)]
+            edges = [0, *laps, total]
+            for stint, start, end in zip(strategy, edges, edges[1:]):
+                low, high = bounds[stint.compound]
+                assert stint.start_age + stint.laps <= high, label
+                if end not in neutral_stops:
+                    assert stint.laps >= low, label
+            if not neutral_stops:
+                # each stop within the window of its plan, shifted by the stops before
+                window = candidate.reaction.window
+                planned = [0, *base.pit_laps]
+                actual = [0, *laps]
+                for k in range(1, len(actual)):
+                    moved = (actual[k] - actual[k - 1]) - (planned[k] - planned[k - 1])
+                    assert abs(moved) <= window, label
+    assert fired > 0
+
+
+def test_target_features_have_no_nan_when_it_leads_or_runs_last(monza, target_features):
+    setup, _ = monza
+    total = setup.circuit["total_laps"]
+    grid = setup.grid.sort_values("GridPosition")
+    for driver in (grid["Abbreviation"].iloc[0], grid["Abbreviation"].iloc[-1]):
+        target_features.clear()
+        start_age = setup.start_tyre_age[driver]
+        base = make_candidate(("MEDIUM", "HARD"), (21,), total, start_age)
+        result = simulate_race(setup, np.random.default_rng(0),
+                               forced_strategies={driver: policy(base, Reaction(window=4, cover=0.0))})
+        positions = result.snapshots[result.snapshots["driver"].eq(driver)].set_index("lap")["position"]
+        assert target_features
+        for lap, features in target_features.items():
+            for key in STOP_GAIN_COLUMNS + [THREAT_LAG_COLUMN]:
+                assert np.isfinite(value(features, key)), (driver, lap, key)
+            if lap > 1 and positions.get(lap - 1) == 1:
+                assert value(features, "undercut_margin_ahead_s") == 0.0
+                assert value(features, "overcut_value_s") == 0.0
+        assert result.snapshots["lap"].max() == total
+
+
+def test_threats_include_the_reactive_target(monza, target_features):
+    # the target's lag feature is its own threat of the lap before, so the
+    # threats table holds the target too
+    setup, _ = monza
+    base = plan(setup, ("MEDIUM", "HARD"), (22,))
+    run(setup, policy(base, Reaction(window=4, cover=0.0)), 3)
+
+    laps = sorted(target_features)
+    assert laps[0] == 1
+    lagged = [(value(target_features[lap], THREAT_LAG_COLUMN),
+               value(target_features[lap - 1], "undercut_threat_behind_s")) for lap in laps[1:]]
+    assert all(lag == before for lag, before in lagged)
+    assert any(lag != 0.0 for lag, _ in lagged)
+
+
+# ---------------------------------------------------------------- optimiser and dashboard
+
+def test_search_adds_policies_of_the_top_plans_after_stage_two(monkeypatch):
+    import src.optimizer as optimizer
+    from src.strategy_generator import generate_strategies
+
+    bounds = {"MEDIUM": (5, 20), "HARD": (6, 26)}
+    candidates = generate_strategies(30, bounds)
+
+    def fake(setup, driver, candidate, seeds, neutralisations=None):
+        # plans pitting near lap 15 are best; reacting gains 1 s
+        seeds = list(seeds)
+        base = sum(abs(lap - 15) for lap in candidate.pit_laps) + 10 * candidate.stops
+        gain = 1.0 if candidate.reaction is not None and candidate.reaction.cover is not None else 0.0
+        times = [100.0 + base - gain + 0.1 * math.sin(seed) for seed in seeds]
+        return pd.DataFrame({"seed": seeds, "race_time": times, "time_vs_field": times, "position": 1,
+                             "traffic_s": 0.0, "kind": "green", "valid": True})
+
+    monkeypatch.setattr(optimizer, "evaluate_strategy", fake)
+    lines = []
+    setup = SimpleNamespace(circuit={"total_laps": 30})
+    evaluations, finalists = optimizer.search(setup, "AAA", candidates, n_scenarios=100, bounds=bounds,
+                                              log=lines.append, policy_grid=POLICY_GRID, policy_top=2)
+
+    assert [line.split(":")[0] for line in lines] == ["stage 1", "stage 2", "refine", "policies", "stage 3"]
+    assert f"{len(POLICY_GRID) * 2} reactive policies of the top 2 plans" in lines[3]
+    table = optimizer.rank(finalists, evaluations, list(range(100)), "time", 0.0)
+    best = table.iloc[0]
+    assert "~" in best["id"] and "cover the car behind" in best["reaction"]
+    text = optimizer.explain("AAA", table, {}, "time", 100)
+    assert best["reaction"] in text
+    # against its base plan, when that is a finalist too
+    base_id, _ = split_policy_id(best["id"])
+    base = next(c for c in candidates if c.id == base_id)
+    best_candidate = next(c for c in finalists if c.id == best["id"])
+    pair = optimizer.rank([best_candidate, base], evaluations, list(range(100)), "time", 0.0)
+    assert f"Its reactions gain 1.0 s (paired SE 0.0 s) on its base plan {base_id} run as fixed." in         optimizer.explain("AAA", pair, {}, "time", 100)
+    # without a grid the search is the same as before
+    plain_lines = []
+    optimizer.search(setup, "AAA", candidates, n_scenarios=100, bounds=bounds, log=plain_lines.append)
+    assert [line.split(":")[0] for line in plain_lines] == ["stage 1", "stage 2", "refine", "stage 3"]
+
+
+def test_dashboard_parses_policy_ids(monza):
+    from src import dashboard
+
+    setup, _ = monza
+    base = plan(setup, ("MEDIUM", "HARD"), (21,))
+    for candidate in generate_policies([base], POLICY_GRID):
+        assert dashboard.strategy_candidate(setup, DRIVER, candidate.id) == candidate
+        assert tuple(dashboard.strategy_stints(setup, DRIVER, candidate.id)) == base.stints
+    assert dashboard.strategy_candidate(setup, DRIVER, base.id) == base

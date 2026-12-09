@@ -1,4 +1,6 @@
+import functools
 import itertools
+import re
 from typing import NamedTuple
 
 import pandas as pd
@@ -24,9 +26,31 @@ MIN_STINT_QUANTILE = 0.05
 PIT_LAP_STEP = 3
 
 
+class Reaction(NamedTuple):
+    # Reaction rules of a policy (V2 reactions). They move only the next
+    # planned stop; None turns a rule off.
+    # window: laps a planned stop may move earlier (cover, undercut) or later
+    #   (stay out) than its planned lap.
+    window: int
+    # cover: stop now if the car directly behind (same lap) stopped last lap
+    #   and its undercut threat on that lap (threat_behind_lag1_s) is above this.
+    cover: float | None = None
+    # undercut: stop now if the undercut margin on the car ahead is above this.
+    undercut: float | None = None
+    # stay_out: on and after the planned lap, stay out while the overcut value
+    #   is positive, up to the window.
+    stay_out: bool = False
+    # neutralised: stop at the end of an SC/VSC call lap if the stop gain at
+    #   the reduced pit loss (neutralised_gain_s) is above this. It may bring
+    #   the stop forward by more than the window.
+    neutralised: float | None = None
+
+
 class Candidate(NamedTuple):
     id: str
     stints: tuple
+    # None: the plan is run as given (a fixed plan)
+    reaction: Reaction | None = None
 
     @property
     def stops(self):
@@ -44,6 +68,58 @@ class Candidate(NamedTuple):
 def strategy_id(compounds, laps):
     # "M-H_p15", "M-H-H_p18-36"
     return "-".join(c[0] for c in compounds) + "_p" + "-".join(str(lap) for lap in laps)
+
+
+# A policy id is its base plan's id, "~" and the reaction:
+#   w<window>, then c<cover>, u<undercut>, s (stay out), n<neutralised> for
+#   the rules that are on, thresholds in seconds ("M-H_p21~w4c0u0.5sn0").
+POLICY_ID = re.compile(r"^w(?P<window>\d+)(?:c(?P<cover>[-+.\de]+?))?(?:u(?P<undercut>[-+.\de]+?))?"
+                       r"(?P<stay_out>s)?(?:n(?P<neutralised>[-+.\de]+))?$")
+
+
+def reaction_id(reaction):
+    parts = [f"w{reaction.window}"]
+    for key, threshold in (("c", reaction.cover), ("u", reaction.undercut)):
+        if threshold is not None:
+            parts.append(f"{key}{threshold:g}")
+    if reaction.stay_out:
+        parts.append("s")
+    if reaction.neutralised is not None:
+        parts.append(f"n{reaction.neutralised:g}")
+    return "".join(parts)
+
+
+def split_policy_id(candidate_id):
+    # (base plan id, Reaction or None) of a candidate id
+    base, _, rules = candidate_id.partition("~")
+    if not rules:
+        return base, None
+    match = POLICY_ID.match(rules)
+    if match is None:
+        raise ValueError(f"not a policy id: {candidate_id!r}")
+
+    def number(key):
+        return None if match[key] is None else float(match[key])
+
+    return base, Reaction(int(match["window"]), number("cover"), number("undercut"), match["stay_out"] is not None,
+                          number("neutralised"))
+
+
+def reaction_text(reaction):
+    # the rules of a reaction in plain words ("fixed plan" without one)
+    if reaction is None:
+        return "fixed plan"
+    rules = []
+    if reaction.cover is not None:
+        rules.append(f"cover the car behind if its threat > {reaction.cover:g} s")
+    if reaction.undercut is not None:
+        rules.append(f"undercut the car ahead if the margin > {reaction.undercut:g} s")
+    if reaction.stay_out:
+        rules.append("stay out while the overcut pays")
+    text = f"within {reaction.window} laps of the plan: " + ", ".join(rules) if rules else ""
+    if reaction.neutralised is not None:
+        text += ("; " if text else "") + f"stop on an SC/VSC call lap if the gain > {reaction.neutralised:g} s"
+    return text or "fixed plan"
 
 
 def make_candidate(compounds, laps, total_laps, start_age=0):
@@ -127,11 +203,45 @@ def neighbours(candidate, total_laps, bounds, max_shift=1):
     return result
 
 
+# Reaction grid of the policies searched for the best base plans. Not the
+# full product of the axes (window {2, 4}, cover {off, 0}, undercut {off, 0,
+# 0.5}, stay out, neutralised {off, 0}: 48 per plan): each window rule alone
+# at both windows, the SC/VSC rule alone (it needs no window), and two
+# combinations at both windows. With the base plan itself (no reaction),
+# that is 14 policies per base plan.
+WINDOWS = (2, 4)
+POLICY_GRID = (
+    *(reaction for window in WINDOWS for reaction in (
+        Reaction(window, cover=0.0),
+        Reaction(window, undercut=0.0),
+        Reaction(window, undercut=0.5),
+        Reaction(window, stay_out=True),
+    )),
+    Reaction(0, neutralised=0.0),
+    *(Reaction(window, cover=0.0, undercut=0.5, neutralised=0.0) for window in WINDOWS),
+    *(Reaction(window, cover=0.0, undercut=0.0, stay_out=True, neutralised=0.0) for window in WINDOWS),
+)
+
+
+def generate_policies(base_candidates, grid=POLICY_GRID):
+    # every base plan with every reaction of the grid (the base plan itself,
+    # with no reaction, is the all-off policy and is not repeated)
+    return [Candidate(f"{base.id}~{reaction_id(reaction)}", base.stints, reaction)
+            for base in base_candidates for reaction in grid]
+
+
+@functools.lru_cache(maxsize=1)
+def default_min_stint_table():
+    # fit_min_stint_laps on the pit dataset, once per process (the reactive
+    # target's simulator reads the bounds in every race)
+    laps = pd.read_csv(LAPS_PATH)
+    return fit_min_stint_laps(completed_stints(laps), laps)
+
+
 def setup_bounds(setup, laps=None):
     # bounds for a race_simulator.RaceSetup: compounds its pace model knows
-    laps = pd.read_csv(LAPS_PATH) if laps is None else laps
     compounds = [c for c in DRY_COMPOUNDS if c in setup.pace_model.compound_offset]
-    min_table = fit_min_stint_laps(completed_stints(laps), laps)
+    min_table = default_min_stint_table() if laps is None else fit_min_stint_laps(completed_stints(laps), laps)
     low = circuit_max_stint_laps(min_table, setup.circuit["pit_model_circuit"])
     # the maximum the simulator validates with (with_max_stint_limits: the
     # circuit's limits and any stricter event mandate)

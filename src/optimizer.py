@@ -8,7 +8,17 @@ import pandas as pd
 from src.models import FINISHED, OUTPUTS_DIR
 from src.race_simulator import build_setup, race_kind, simulate_race, strategy_text
 from src.strategy import as_stints
-from src.strategy_generator import PIT_LAP_STEP, Candidate, generate_strategies, neighbours, setup_bounds
+from src.strategy_generator import (
+    PIT_LAP_STEP,
+    POLICY_GRID,
+    Candidate,
+    generate_policies,
+    generate_strategies,
+    neighbours,
+    reaction_text,
+    setup_bounds,
+    split_policy_id,
+)
 
 
 SEED = 0
@@ -25,6 +35,8 @@ KEEP_FRACTION = 1 / 3
 GUARD_SE = 2.0
 # after the second stage the best few are refined to the pit laps between the grid's
 REFINE_TOP = 8
+# then the best few base plans also run as reactive policies (POLICY_GRID)
+POLICY_TOP = 3
 
 
 # ---------------------------------------------------------------- one strategy
@@ -39,7 +51,10 @@ def run_strategy(setup, driver, strategy, seed, neutralisations=None):
     # every other car uses the pit decision model. The seed fixes the SC/VSC
     # periods, the pace draws and every car's own random streams (common
     # random numbers), so two strategies on one seed differ by the strategy.
-    stints = as_stints(strategy.stints if isinstance(strategy, Candidate) else strategy)
+    # A reactive policy (a Candidate with a reaction) is passed whole; its
+    # reactions draw nothing, so the common random numbers still hold.
+    reactive = isinstance(strategy, Candidate) and strategy.reaction is not None
+    stints = strategy if reactive else as_stints(strategy.stints if isinstance(strategy, Candidate) else strategy)
     result = simulate_race(setup, np.random.default_rng(seed), forced_strategies={driver: stints},
                            scenario_id=f"opt_{seed}", neutralisations=neutralisations)
     classified = [car for car in result.race.cars if car.status == FINISHED]
@@ -189,10 +204,12 @@ def stage_seeds(n_scenarios, seed, stages=STAGE_SCENARIOS):
 
 def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objective="time",
            risk_weight=RISK_WEIGHT, bounds=None, stages=STAGE_SCENARIOS, refine_top=REFINE_TOP,
-           step=PIT_LAP_STEP, log=print, runner=None, progress=None):
+           step=PIT_LAP_STEP, log=print, runner=None, progress=None, policy_grid=None, policy_top=POLICY_TOP):
     # Staged search over the candidates on common scenario seeds. Returns the
     # Evaluations and the candidates that reached the full scenario count.
     # runner / progress: see Evaluations (None = in-process, no progress).
+    # policy_grid: reactions (strategy_generator.POLICY_GRID) tried on the
+    # best policy_top base plans after the second stage; None = none.
     evaluations = Evaluations(setup, driver, runner, progress)
     alive = list(candidates)
     total_laps = setup.circuit["total_laps"]
@@ -218,6 +235,18 @@ def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objectiv
             alive = prune(alive + list(extra.values()), evaluations, seeds, objective, risk_weight)
             log(f"refine: {len(extra)} neighbouring pit laps of the top {refine_top} -> {before} candidates "
                 f"x {len(seeds)} scenarios -> {len(alive)} kept ({evaluations.races} races so far)")
+        if number == 1 and policy_grid and policy_top:
+            # the best base plans (alive is in score order) as reactive
+            # policies, on the same seeds; they then go through the later
+            # stages like every other candidate
+            known = {c.id for c in alive} | set(evaluations.rows)
+            bases = [c for c in alive if c.reaction is None][:policy_top]
+            extra = [p for p in generate_policies(bases, policy_grid) if p.id not in known]
+            before = len(alive) + len(extra)
+            evaluations.label = "policies"
+            alive = prune(alive + extra, evaluations, seeds, objective, risk_weight)
+            log(f"policies: {len(extra)} reactive policies of the top {len(bases)} plans -> {before} candidates "
+                f"x {len(seeds)} scenarios -> {len(alive)} kept ({evaluations.races} races so far)")
     return evaluations, alive
 
 
@@ -225,7 +254,8 @@ def rank(finalists, evaluations, seeds, objective, risk_weight):
     # one row per finalist: metrics on `seeds`, score and paired gaps to the best
     rows = {c.id: evaluations.get(c, seeds) for c in finalists}
     table = pd.DataFrame([
-        {"id": c.id, "stops": c.stops, "strategy": strategy_text(c.stints), **summarise(rows[c.id], risk_weight)}
+        {"id": c.id, "stops": c.stops, "strategy": strategy_text(c.stints), "reaction": reaction_text(c.reaction),
+         **summarise(rows[c.id], risk_weight)}
         for c in finalists
     ])
     table["score"] = table[f"score_{objective}"]
@@ -253,12 +283,26 @@ def gap_text(gap):
     return f"{gap:+.1f} s slower" if gap >= 0 else f"{-gap:.1f} s faster"
 
 
+def plan_text(row):
+    # "M21 -> H32", plus the reaction rules of a reactive policy
+    reaction = row.get("reaction", "fixed plan")
+    if not isinstance(reaction, str) or reaction == "fixed plan":
+        return row["strategy"]
+    return f"{row['strategy']}, {reaction}"
+
+
 def explain(driver, table, by_kind, objective, n_scenarios):
     best = table.iloc[0]
-    lines = [f"{driver}: {best['id']} ({best['strategy']}) ranks first of {len(table)} finalists over "
+    lines = [f"{driver}: {best['id']} ({plan_text(best)}) ranks first of {len(table)} finalists over "
              f"{n_scenarios} scenarios on the {objective} score: mean race time {best['mean_race_time']:.1f} s, "
              f"mean position {best['mean_position']:.2f}, P(win) {100 * best['p_win']:.0f}%, "
              f"P(podium) {100 * best['p_podium']:.0f}%."]
+    base_id, reaction = split_policy_id(best["id"])
+    base = table[table["id"].eq(base_id)]
+    if reaction is not None and len(base):
+        base = base.iloc[0]
+        lines.append(f"Its reactions gain {base['time_gap']:.1f} s (paired SE {base['time_gap_se']:.1f} s) on its "
+                     f"base plan {base_id} run as fixed.")
     # the best option of every other stop count (search keeps one of each to the end)
     others = table[table["stops"] != best["stops"]].drop_duplicates("stops").sort_values("stops")
     for _, alt in others.iterrows():
@@ -280,7 +324,7 @@ def explain(driver, table, by_kind, objective, n_scenarios):
                          + (" (the same)." if leader == best["id"] else "."))
     if len(table) > 1:
         runner = table.iloc[1]
-        lines.append(f"The runner-up, {runner['id']}, is {gap_text(runner['time_gap'])} "
+        lines.append(f"The runner-up, {runner['id']} ({plan_text(runner)}), is {gap_text(runner['time_gap'])} "
                      f"(SE {runner['time_gap_se']:.1f} s) and {abs(runner['position_gap']):.2f} places "
                      f"{'ahead' if runner['position_gap'] < 0 else 'behind'} on average.")
     flagged = table[table["invalid_share"] > 0]
@@ -297,7 +341,8 @@ def optimise(driver, circuit="monza", n_scenarios=SCENARIOS, seed=SEED, objectiv
     # runner / progress: see Evaluations (src.monte_carlo passes a process pool).
     # candidate_filter(candidate) -> bool keeps only some candidates (the
     # dashboard's start tyre); None keeps all. The refine stage only moves pit
-    # laps, so its neighbours keep the compounds of the candidates kept.
+    # laps and the policies only add reactions, so both keep the compounds of
+    # the candidates kept.
     setup = setup or build_setup(circuit)
     if driver not in setup.start_tyre_age:
         raise ValueError(f"{driver} is not a simulated driver at {circuit} "
@@ -313,7 +358,8 @@ def optimise(driver, circuit="monza", n_scenarios=SCENARIOS, seed=SEED, objectiv
     log(f"{len(candidates)} candidate strategies (by stops {counts}), stint bounds {bounds}, pit-lap step {step}")
     started = time.perf_counter()
     evaluations, finalists = search(setup, driver, candidates, n_scenarios, seed, objective, risk_weight,
-                                    bounds=bounds, step=step, log=log, runner=runner, progress=progress)
+                                    bounds=bounds, step=step, log=log, runner=runner, progress=progress,
+                                    policy_grid=POLICY_GRID)
     seeds = list(range(seed, seed + n_scenarios))
     table = rank(finalists, evaluations, seeds, objective, risk_weight)
     by_kind = {kind: subset_table(finalists, evaluations, seeds, kind, objective, risk_weight)
@@ -323,7 +369,7 @@ def optimise(driver, circuit="monza", n_scenarios=SCENARIOS, seed=SEED, objectiv
     return table, by_kind, evaluations, elapsed
 
 
-PRINT_COLUMNS = ["rank", "id", "strategy", "score", "mean_race_time", "time_gap", "time_gap_se", "mean_position",
+PRINT_COLUMNS = ["rank", "id", "strategy", "reaction", "score", "mean_race_time", "time_gap", "time_gap_se", "mean_position",
                  "position_gap", "position_gap_se", "p_win", "p_podium", "risk_time", "mean_traffic_s"]
 
 

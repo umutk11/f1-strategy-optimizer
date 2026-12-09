@@ -61,8 +61,10 @@ from src.safety_car import (
     sample_neutralisations,
     sample_restart_gaps,
 )
-from src.stop_gain_data import STOP_GAIN_COLUMNS, THREAT_LAG_COLUMN, rejoin_gaps, stop_gain_features
-from src.strategy import as_stints, pit_laps, strategy_from_pit_log, validate_strategy
+from src.stop_gain import stop_gain
+from src.stop_gain_data import STOP_GAIN_COLUMNS, THREAT_LAG_COLUMN, rejoin_gaps, stop_gain_features, stop_gain_state
+from src.strategy import MIN_FIRST_STOP_LAP, as_stints, pit_laps, strategy_from_pit_log, validate_strategy
+from src.strategy_generator import setup_bounds
 
 
 SEED = 0
@@ -536,6 +538,10 @@ def neighbour(starts, car, side, by_driver):
     # the same lap: the pair is less than the front car's last lap apart
     # (it would have lapped the other otherwise). A lapped car on the road in
     # between is not next to it in that order, which is by time on one line.
+    # The pit dataset (stop_gain_data) compares the gap with the deciding
+    # car's own previous lap instead; the two differ only for a gap near one
+    # lap time, so the difference is left as it is (V2 Task 5 review note).
+    # The reactive target (TargetPolicy) gets its neighbours from here too.
     start = starts[car.driver]
     other = start[side]
     gap = start[f"gap_{side}"]
@@ -576,11 +582,13 @@ def stop_gain_inputs(setup, race, cars, starts, used, laps_remaining, loss_facto
 
 
 def pit_features(setup, race, cars, history, pitted, used, stint_times, life_factor=1.0, loss_factor=1.0,
-                 threats=None, context=None):
+                 threats=None, context=None, next_compounds=None):
     # life_factor: this race's tyre life (pit_decision.sample_race_life_factor);
     # loss_factor: the factor on a stop at the end of this lap (stop_loss_factor);
     # threats: {lap: {driver: undercut_threat_behind_s}} of earlier laps;
-    # context: stop_gain_context(setup), built here when None
+    # context: stop_gain_context(setup), built here when None;
+    # next_compounds: {driver: compound} of the cars whose next set is known
+    # (a reactive target's plan) in place of expected_next_compound
     lap = race.current_lap
     starts = history[lap]
     last, before_last = pitted.get(lap - 1, set()), pitted.get(lap - 2, set())
@@ -623,7 +631,14 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
     # features above (gap_behind, pit_loss_s, ...) keep their definitions.
     if setup.use_stop_gain:
         own = stop_gain_inputs(setup, race, cars, starts, used, features["laps_remaining"], loss_factor)
-        gain = stop_gain_features(own, setup.pit_model, context or stop_gain_context(setup), setup.fresh_tyre)
+        context = context or stop_gain_context(setup)
+        if next_compounds:
+            state = stop_gain_state(own, setup.pit_model)
+            state["new_compound"] = np.array([next_compounds.get(car.driver, compound)
+                                              for car, compound in zip(cars, state["new_compound"])], dtype=object)
+            gain = stop_gain(state, context["pace"], setup.fresh_tyre, context["follow"])
+        else:
+            gain = stop_gain_features(own, setup.pit_model, context, setup.fresh_tyre)
         features.update({key: value for key, value in own.items() if key not in features})
     else:
         gain = {column: np.zeros(len(cars)) for column in STOP_GAIN_COLUMNS}
@@ -633,33 +648,130 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
     return features
 
 
+# ---------------------------------------------------------------- reactive target
+
+@dataclass
+class TargetPolicy:
+    # A forced car's plan with reaction rules (strategy_generator.Reaction).
+    # The compounds and the number of stops are the plan's; laps[k] is the lap
+    # stop k + 1 is planned at now: the plan's lap, shifted by as many laps as
+    # the stops before it moved (the stints between stops keep their length).
+    stints: list
+    reaction: object
+    laps: list
+    # {compound: (min stint laps, max set age)} (strategy_generator.setup_bounds)
+    bounds: dict
+    total_laps: int
+
+
+def policy_can_stop(target, car, lap, short_stint=False):
+    # Can the next stop be made at the end of `lap`? The stint it ends must
+    # stay within the bounds (short_stint waives its minimum: an SC/VSC stop),
+    # and so must every later stint once the later stops shift with it.
+    index = car.pit_stops
+    if not MIN_FIRST_STOP_LAP <= lap < target.total_laps:
+        return False
+    stint = target.stints[index]
+    low, high = target.bounds[stint.compound]
+    start = car.pit_laps[-1] if car.pit_laps else 0
+    if car.tyre_age + (lap - car.lap) > high or (not short_stint and lap - start < low):
+        return False
+    shift = lap - target.laps[index]
+    edges = [lap, *(planned + shift for planned in target.laps[index + 1:]), target.total_laps]
+    for later, begin, end in zip(target.stints[index + 1:], edges, edges[1:]):
+        low, high = target.bounds[later.compound]
+        if end - begin < low or later.start_age + end - begin > high:
+            return False
+    return True
+
+
+def policy_stop(target, car, lap, features):
+    # Does the reactive target stop at the end of `lap`? features: its
+    # pit_features (one car). Deterministic: no random draw. Only the next
+    # planned stop moves:
+    #   cover / undercut: stop now, within the window of the planned lap;
+    #   neutralised: stop now on an SC/VSC call lap, at any lap the rest of
+    #     the plan can still be completed from;
+    #   stay out: on or after the planned lap, wait while the overcut pays,
+    #     up to the window;
+    #   otherwise the stop is made on its planned lap.
+    index = car.pit_stops
+    if index >= len(target.laps):
+        return False
+    reaction, planned = target.reaction, target.laps[index]
+
+    def value(key):
+        return float(np.asarray(features[key]).ravel()[0])
+
+    near = abs(lap - planned) <= reaction.window
+    react = near and (
+        (reaction.cover is not None and bool(np.asarray(features["behind_pitted_lag1"]).ravel()[0])
+         and value(THREAT_LAG_COLUMN) > reaction.cover)
+        or (reaction.undercut is not None and value("undercut_margin_ahead_s") > reaction.undercut))
+    neutral = (reaction.neutralised is not None and features["neutral_lap_count"] == 1
+               and value("neutralised_gain_s") > reaction.neutralised)
+    if (react or neutral) and policy_can_stop(target, car, lap, short_stint=neutral):
+        return True
+    if lap < planned:
+        return False
+    # on or after the planned lap: the stop is due (a delay was only taken
+    # when a stop a lap later was possible)
+    wait = (reaction.stay_out and value("overcut_value_s") > 0 and lap + 1 <= planned + reaction.window
+            and policy_can_stop(target, car, lap + 1))
+    return not wait
+
+
+def policy_stopped(target, index, lap):
+    # stop `index` (0 = first) was made at the end of `lap`: later stops shift with it
+    shift = lap - target.laps[index]
+    target.laps[index:] = [planned + shift for planned in target.laps[index:]]
+
+
 def choose_stops(setup, race, history, pitted, used, stint_times, forced, streams, life_factor=1.0,
-                 loss_factor=1.0, threats=None, context=None):
+                 loss_factor=1.0, threats=None, context=None, policies=None):
     # {driver: (new compound, new tyre age)} for cars pitting at the end of this lap;
     # streams: the cars' CarStreams; loss_factor, threats, context: pit_features
-    # (this lap's undercut threats are added to threats)
+    # (this lap's undercut threats are added to threats); policies: {driver:
+    # TargetPolicy} of the forced cars that react (the others run their plan)
     lap = race.current_lap
+    policies = policies or {}
     running = [car for car in race.cars if car.status == RUNNING]
     stops = {}
     for car in running:
-        if car.driver in forced and car.pit_in:
+        if car.driver in forced and car.driver not in policies and car.pit_in:
             stint = forced[car.driver][car.pit_stops + 1]
             stops[car.driver] = (stint.compound, stint.start_age)
 
     deciding = [car for car in running if car.driver not in forced]
-    if not deciding or lap >= race.total_laps:
-        return stops
-    features = pit_features(setup, race, deciding, history, pitted, used, stint_times, life_factor,
-                            loss_factor, threats, context)
-    if threats is not None:
-        threats[lap] = dict(zip([car.driver for car in deciding], features["undercut_threat_behind_s"]))
-    uniforms = [streams[car.driver].pit_draws[lap - 1] for car in deciding]
-    for car, pit in zip(deciding, np.atleast_1d(decide_pit(features, setup.pit_model, None, uniforms))):
-        if pit:
-            laps_remaining = flag_lap(race, car) - lap
-            compound = choose_compound(car.compound, laps_remaining, len(used[car.driver]), setup.pit_model,
-                                       streams[car.driver].stop_rng(car.pit_stops + 1))
-            stops[car.driver] = (compound, 0)
+    if deciding and lap < race.total_laps:
+        features = pit_features(setup, race, deciding, history, pitted, used, stint_times, life_factor,
+                                loss_factor, threats, context)
+        if threats is not None:
+            threats[lap] = dict(zip([car.driver for car in deciding], features["undercut_threat_behind_s"]))
+        uniforms = [streams[car.driver].pit_draws[lap - 1] for car in deciding]
+        for car, pit in zip(deciding, np.atleast_1d(decide_pit(features, setup.pit_model, None, uniforms))):
+            if pit:
+                laps_remaining = flag_lap(race, car) - lap
+                compound = choose_compound(car.compound, laps_remaining, len(used[car.driver]), setup.pit_model,
+                                           streams[car.driver].stop_rng(car.pit_stops + 1))
+                stops[car.driver] = (compound, 0)
+
+    # Reactive targets: their own features every lap, computed as the
+    # deciding cars' (no draw), with the plan's next compound as the new set;
+    # their threats join this lap's, for their cover rule on the next lap.
+    for car in running:
+        target = policies.get(car.driver)
+        if target is None or lap >= race.total_laps:
+            continue
+        upcoming = target.stints[min(car.pit_stops + 1, len(target.stints) - 1)]
+        features = pit_features(setup, race, [car], history, pitted, used, stint_times, life_factor, loss_factor,
+                                threats, context, next_compounds={car.driver: upcoming.compound})
+        if threats is not None:
+            threats.setdefault(lap, {})[car.driver] = float(features["undercut_threat_behind_s"][0])
+        if policy_stop(target, car, lap, features):
+            policy_stopped(target, car.pit_stops, lap)
+            stint = target.stints[car.pit_stops + 1]
+            stops[car.driver] = (stint.compound, stint.start_age)
     return stops
 
 
@@ -712,18 +824,27 @@ def race_periods(setup, total_laps, neutralisations, rng):
 
 
 def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario_id="sim", neutralisations=None):
-    # forced_strategies: {driver: [Stint, ...]} run as given (pit laps and
-    # compounds); everyone else uses the pit decision model.
+    # forced_strategies: {driver: [Stint, ...] or strategy_generator.Candidate}
+    # run as given (pit laps and compounds); a Candidate with a reaction
+    # moves its stops by its rules (TargetPolicy). Everyone else uses the
+    # pit decision model.
     # retirements: {driver: lap} retires the car at the end of that lap.
     # neutralisations: None samples SC/VSC periods from setup.safety_car;
     # a list of safety_car.Neutralisation runs those ([] = a green race).
-    forced = {d: as_stints(s) for d, s in (forced_strategies or {}).items()}
+    forced_strategies = forced_strategies or {}
+    forced = {d: as_stints(getattr(s, "stints", s)) for d, s in forced_strategies.items()}
+    reactions = {d: s.reaction for d, s in forced_strategies.items() if getattr(s, "reaction", None) is not None}
+    bounds = setup_bounds(setup) if reactions else None
+    policies = {d: TargetPolicy(forced[d], reaction, pit_laps(forced[d]), bounds,
+                                 setup.circuit["total_laps"])
+                for d, reaction in reactions.items()}
     retirements = retirements or {}
     start_compounds = {**setup.start_compounds, **{d: s[0].compound for d, s in forced.items()}}
     start_tyre_age = {**setup.start_tyre_age, **{d: s[0].start_age for d, s in forced.items()}}
     cars = create_cars(setup.grid, start_compounds, start_tyre_age)
     for car in cars:
-        if car.driver in forced:
+        # a reactive car's pit laps are the stops it makes (apply_pit_stop)
+        if car.driver in forced and car.driver not in policies:
             car.pit_laps = pit_laps(forced[car.driver])
 
     circuit = setup.circuit
@@ -837,7 +958,7 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
 
         loss_factor = stop_loss_factor(sc_params, periods, lap_number)
         stops = choose_stops(setup, race, history, pitted, used, stint_times, forced, streams, life_factor,
-                             loss_factor, threats, gain_context)
+                             loss_factor, threats, gain_context, policies)
         by_driver = {car.driver: car for car in race.cars}
         for driver, (compound, tyre_age) in stops.items():
             # both shares scale, so the in-lap / out-lap split keeps its proportions
