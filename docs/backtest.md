@@ -6,7 +6,40 @@
 python -m src.backtest [--races monza_2024 monza_2023] [--scenarios 100] [--sim-races 100] [--seed 0] [--workers 8]
 ```
 
-Default run (both races, 100 Monte Carlo scenarios per target driver, 100 seeded races per whole-field simulation, 8 workers, 16-CPU development machine with other jobs running): **574 s** in total. Monza 2024: whole-field simulations 30 s, LEC optimiser run 4,000 races in 191 s. Monza 2023: whole-field simulations 27 s, VER 3,070 races in 140 s, SAI 2,860 races in 134 s. Two runs gave the same Monza 2024 numbers to the last digit.
+V2 run (`--workers 12`, both races, 100 Monte Carlo scenarios per target driver, 100 seeded races per whole-field simulation, 16-CPU development machine): **614 s** in total. Monza 2024: whole-field simulations 20 s, LEC optimiser run 5,690 races in 199 s. Monza 2023: whole-field simulations 17 s, VER 5,120 races in 173 s, SAI 5,010 races in 165 s. The V2 results are in [V2 results](#v2-results-reactive-policies); the sections after it are the V1 (Phase 11) results.
+
+V1 run (Phase 11): default run (both races, 100 Monte Carlo scenarios per target driver, 100 seeded races per whole-field simulation, 8 workers, 16-CPU development machine with other jobs running): **574 s** in total. Monza 2024: whole-field simulations 30 s, LEC optimiser run 4,000 races in 191 s. Monza 2023: whole-field simulations 27 s, VER 3,070 races in 140 s, SAI 2,860 races in 134 s. Two runs gave the same Monza 2024 numbers to the last digit.
+
+## V2 results (reactive policies)
+
+What changed for the backtest in V2 (spec `docs/superpowers/specs/2026-12-08-pit-reactions-design.md`): every model-driven car gets the stop gain each lap and the pit model has one new term, `sc_gain` (Pit Decision Model in the README, `docs/stop_gain_model.md`); the optimiser's candidates include reactive policies of the top 3 base plans (cover, undercut, stay out and an SC/VSC call-lap rule). Both Monza races are dry without SC or VSC, so `sc_gain` is 0 in their whole-field simulations; it only acts in the optimiser's sampled SC scenarios.
+
+**The pit model is in-sample for Monza.** Monza 2023 and 2024 are two of the 41 races the pit decision model (and its `sc_gain` term) is fitted on, as decided in spec section 7. No parameter was chosen by a backtest outcome: the stop-gain terms were accepted or rejected only on the held-out scores of all races, the policy grid was fixed before the run, and the policy thresholds are searched by the optimiser on its own simulated scenarios, not on the real result.
+
+### Finishing order and race time (100 green races each), V2
+
+| Race | Mode | Spearman | Mean abs. position error | Winner: sim (share) / real (its share) | Winner time median (p10–p90) vs real | Lead-lap time bias / MAE | Top-6 time bias |
+|---|---|---|---|---|---|---|---|
+| Monza 2024 | free | 0.88 | 2.07 | PIA 40% / LEC 21% | 4478.6 s (4473.4–4489.8) vs 4480.7 s | +0.5 / 4.8 s | +3.5 s |
+| Monza 2024 | forced real | **0.96** | **1.08** | LEC 71% / LEC 71% | 4485.7 s (4477.6–4494.0) vs 4480.7 s | +5.1 / 6.4 s | +6.3 s |
+| Monza 2023 | free | 0.85 | 2.14 | VER 44% / VER 44% | 4437.0 s (4428.8–4445.3) vs 4421.4 s | +10.3 / 11.4 s | +17.3 s |
+| Monza 2023 | forced real | **0.96** | **1.13** | VER 61% / VER 61% | 4433.1 s (4426.7–4440.3) vs 4421.4 s | +11.4 / 11.4 s | +12.2 s |
+
+The forced-real rows are V1's to the reported digit; the free rows move within the noise of 100 races (V1: 0.88 / 2.06, PIA 38%; 0.85 / 2.12, VER 46%). The stop gain does not change a green race much, because the only adopted term is 0 on green laps.
+
+### Real strategy against the recommended one (100 scenarios, seeds 0–99, sampled SC/VSC), V2
+
+| Race, driver | Real (finish) | Recommended | Real strategy's rank among the finalists | Score gap | Race-time gap (paired SE) | Green scenarios only | Position gap (SE) | P(win) real / recommended |
+|---|---|---|---|---|---|---|---|---|
+| Monza 2024, LEC | `M-H_p15` M15 → H38 (P1) | `M-H_p25~w4c0u0.5n0` M25 → H28, cover, undercut 0.5 s, SC/VSC, window 4 | 9 of 10 (below every one-stop) | +8.1 | **+8.8 s (0.8)** | +6.8 s (1.0), 33 races | +0.76 (0.11) | 18 / 42% |
+| Monza 2023, VER | `M-H_p20` M20 → H31 (P1) | `M-H_p25~w0n0` M25 → H26, SC/VSC rule | 10 of 11 (below every one-stop) | +4.7 | +3.8 s (0.7) | +1.5 s (0.9), 35 races | +0.46 (0.13) | 64 / 72% |
+| Monza 2023, SAI | `M-H_p19` M19 → H32 (P3) | `M-H_p25~w0n0` M25 → H26, SC/VSC rule | 9 of 10 (below every one-stop) | +5.8 | +4.9 s (0.7) | +3.1 s (0.7), 35 races | +0.56 (0.20) | 33 / 36% |
+
+- **Every recommendation is now a reactive policy of a lap-25 one-stop** (V1: `H-M_p27`, `M-H_p25`, `H-M_p26`). The stop count is still right for all three targets; the best 2-stop is 11.7–18.9 s and the best 3-stop 32–41 s slower (`backtest_finalists.csv`).
+- **The first stop is still 5–10 laps later than the teams'**: LEC +10 laps (25 against 15), VER +5 (25 against 20), SAI +6 (25 against 19).
+- The real plans lose more than in V1 (3.8–8.8 s against 2.0–6.6 s), but this is not a like-for-like comparison: the real plan is run as a fixed plan, the recommendation reacts, and most of the extra gap is the SC/VSC rule in the sampled SC scenarios. On the green scenarios alone the gaps are +6.8, +1.5 and +3.1 s (V1: +8.6, +1.7, +2.5 s).
+- **Why the stop is still late (diagnosis, not fixed).** The Monza pace fit has low, linear tyre degradation (Medium 0.045, Hard 0.052 s/lap; the Medium only +0.29 s per lap slower than the Hard), which puts the one-stop M → H optimum at about lap 25. The undercut pressure from the rivals is near zero in the simulator: in the 1000-scenario Monza 2024 run, the cover and undercut rules add about 0.1 s over the SC/VSC rule alone (README, Monte Carlo Run), and the measured fresh-tyre effect was not adopted (`docs/fresh_tyre_analysis.md`). This is a model limitation, not a bug, and the backtest was not used to change it.
+- Point 3 of "Three failed predictions" below (V1) therefore still holds in V2, with the undercut and cover logic now present but weak.
 
 ## Races and why
 
@@ -36,7 +69,7 @@ Default run (both races, 100 Monte Carlo scenarios per target driver, 100 seeded
 
 Outputs: `backtest_summary.csv` (one row per race and mode), `backtest_drivers.csv` (per driver: official position, real strategy, mean / median position, P(win), median time and stops in both modes, and the free mode's most common strategy), `backtest_strategies.csv` (per target: real against recommended), `backtest_finalists.csv` (the optimiser's finalist table plus one `real …` row per target).
 
-## Results
+## Results (V1, Phase 11)
 
 ### Finishing order and race time (100 green races each)
 

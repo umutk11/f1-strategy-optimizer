@@ -880,8 +880,10 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
     forced = {d: as_stints(getattr(s, "stints", s)) for d, s in forced_strategies.items()}
     reactions = {d: s.reaction for d, s in forced_strategies.items() if getattr(s, "reaction", None) is not None}
     bounds = setup_bounds(setup) if reactions else None
+    # the stop gain's parameters (shared by the reactive targets and pit_features)
+    gain_context = stop_gain_context(setup)
     policies = {d: TargetPolicy(forced[d], reaction, pit_laps(forced[d]), bounds, setup.circuit["total_laps"],
-                                 stop_gain_context(setup)["pace"], sc_stop_min_laps())
+                                 gain_context["pace"], sc_stop_min_laps())
                 for d, reaction in reactions.items()}
     retirements = retirements or {}
     start_compounds = {**setup.start_compounds, **{d: s[0].compound for d, s in forced.items()}}
@@ -921,8 +923,8 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
     # fuel-corrected clean lap times of the current stint, for the pace drop
     stint_times = {car.driver: [] for car in cars}
     history, pitted, snapshots = {}, {}, []
-    # the stop gain's parameters, and each lap's undercut threats for the lag
-    gain_context, threats = stop_gain_context(setup), {}
+    # each lap's undercut threats for the lag
+    threats = {}
     # the cars whose set was new when fitted at a stop (fresh-tyre delta)
     new_set = set()
     # laps down from the last green lap's timing, at each SC's call lap

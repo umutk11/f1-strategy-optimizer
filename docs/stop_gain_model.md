@@ -122,6 +122,27 @@ The Monza numbers are as before this task:
 
 Monza is evaluation only, and no term was chosen by it.
 
+## In the full race simulator (V2 Tasks 4–6)
+
+The race simulator feeds the stop gain to every model-driven car each lap (`race_simulator.pit_features`), so the saved model runs with `sc_gain` there too. `python -m src.race_simulator` (Monza 2024, 200 seeded races, the README validation table):
+
+| 200 races, Monza 2024 | V1 (Phase 7c model, per-car streams) | **V2 (`sc_gain`)** | Real |
+|---|---|---|---|
+| SC stops at the end of the call lap | 69.2% | **73.6%** | 73.7% (2023–24 dry) |
+| Stops under SC / VSC, all stops | 13.6 / 2.3% | **15.0 / 2.2%** | 10.4 / 3.9% (37 races, pit model check) |
+
+The V1 column is the code before V2 (489325c), the run quoted in the README's Strategy Optimiser section, "Common random numbers".
+
+- The call-lap share now matches the data.
+- **Known gap: too many stops under SC overall** (15.0% against 13.6% before and 10.4% real). The extra stops all come on the call lap.
+- **Reviewer's calibration note.** The term is linear in the gain, and it is too steep at a high gain. At Monza the call-lap gain is about 9.5 s, above the 7.7 s average of the SC call laps in the model rows. On the call-lap rows in the top quartile of `sc_gain`, the observed stop share is 41% against 57% predicted. A capped or a log form of the gain was not tried: it would be a new candidate term, and it would have to pass the acceptance rule again (5-fold, both cross-season splits and the replay check). Monza outcomes must not choose it.
+
+**Definition differences between the dataset and the simulator.** They are small, and they are left as they are:
+
+- **VSC pit loss on the last VSC lap.** The simulator charges a stop at the end of a VSC's last lap the full green loss (factor 1.0, `race_simulator.stop_loss_factor`), because its out-lap is green. The dataset (`stop_gain_data.add_pit_loss`) applies the VSC factor 0.795 to every VSC lap, including the last one. The neutralised gain is therefore higher in the dataset on those rows.
+- **Same-lap rule.** The dataset counts a neighbour as on the same lap if its gap is below my own previous lap time, else the field's median lap (`stop_gain_data.lap_reference`). The simulator compares the gap with the front car's last lap (`race_simulator.neighbour`). The two differ only for a gap near one lap time.
+- **Melbourne 2023** has no identified pace (see Features in the dataset), so all its rows have a stop gain of 0, including `sc_gain` on its call laps. The model sees them as call laps with no gain.
+
 ## Compatibility
 
 - **Old model files.** A model file without stop-gain terms loads and predicts on a state without the new keys. `test_old_model_file_still_predicts` loads the committed Phase 7c model (`tests/fixtures/pit_decision_model_phase7c.json`, the file at 517dc1c); `test_phase_7c_model_still_predicts` refits the Phase 7c terms.
