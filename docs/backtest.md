@@ -45,7 +45,7 @@ The forced-real rows are V1's to the reported digit; the free rows move within t
 
 | Race | Laps | Target drivers | Data | Simulated cars |
 |---|---|---|---|---|
-| Monza 2024 (built-in case) | 53 | LEC (winner) | FastF1 files in `data/raw` / `data/processed` (as before) | 19 (TSU retired on lap 7, no clean laps) |
+| Monza 2024 (built-in case) | 53 | LEC (winner) | laps from `data/processed/monza_2024_laps.csv` (built from the FastF1 files in `data/raw`); results from `data/reference/monza_2024_race_results.csv` (fallback `data/raw`) | 19 (TSU retired on lap 7, no clean laps) |
 | Monza 2023 | 51 | VER (winner), SAI (pole, P3) | OpenF1 cache `data/cache/openf1/9157` (already there for the pit and battle datasets); a tracked copy of its nine files in `data/reference/openf1/9157` is read first | 18 (TSU did not start, OCO retired on lap 39) |
 
 **Why Monza 2023.** Both races are dry, with no SC, VSC or red flag. Every model that depends on the circuit has an entry for Monza: the pit decision model and its stint limits, the minimum stint lengths, the SC/VSC hazards, the pace-variability circuit scale, the overtaking factor and the follow model's circuit covariate (`config/circuit_features.json` has Monza 2023). Only the lap data, the grid and the season change. The season sets the DRS lockout after a restart and the circuit covariate. Another circuit would also need its own `circuits.json` entry, a measured pit loss and a check of the stint bounds. Monza 2023 needs only a new `circuits.json` key. Like Monza 2024, it was a one-stop race at the front, decided on track position, so the two races test the same question.

@@ -24,8 +24,9 @@ The optimiser puts the first stop 5–10 laps later than the teams did: LEC 25 a
   1. Race-grouped 5-fold (`fresh_tyre.race_fold_splits`). This is the lap MAE of the per-race fit `overtake_data.fit_race_pace` on each test race, with the shape from the other folds.
   2. Cross-season, 2023 → 2024 and 2024 → 2023 (`fresh_tyre.season_splits`).
   3. Rolling-origin on Monza 2024 (`pace_validation.rolling_splits`). This is `pace_model.fit_pace_model` on the laps up to laps 30, 35, 40 and 45, tested on the next 8 laps. The shape is fitted on the 45 races other than Monza 2024.
-  4. Each check also gives the MAE on old-tyre laps only (tyre life ≥ 20), where a cliff would show.
-- **Rule.** A shape counts as better only if it improves the 5-fold check, both cross-season checks and the rolling-origin check.
+
+  Each check also reports the MAE on old-tyre laps only (tyre life ≥ 20), where a cliff would show. The old-tyre MAE is reported, not part of the rule.
+- **Rule.** A shape counts as better only if it improves the all-lap MAE of all four checks: the 5-fold check, both cross-season checks and the rolling-origin check (old-tyre MAE is reported, not part of the rule).
 - **Exactness.** With the linear shape, `race_shape_errors` is exactly `fit_race_pace` / `predict_race_pace`, and `monza_rolling_origin` is exactly `pace_validation.lap_mae` (both are tested). The linear column below reproduces `docs/fresh_tyre_analysis.md` (5-fold 0.3634 s, rolling-origin 0.4729 s).
 
 ## Held-out lap MAE (s): all laps / laps with tyre life ≥ 20

@@ -80,6 +80,7 @@ flowchart LR
     subgraph data["Data"]
         RAW[("data/raw<br/>FastF1, Monza 2024<br/>notebooks/01_eda.ipynb")]
         OF1[("OpenF1 API 2023–2024<br/>data/cache/openf1")]
+        REF[("data/reference (in git)<br/>Monza 2024 results,<br/>Monza 2023 OpenF1 race")]
         DP["src/data_processing"]
         PD["src/pit_data"]
         OD["src/overtake_data"]
@@ -113,7 +114,10 @@ flowchart LR
 
     RAW -.-> DP
     DP -. "data/processed/monza_2024_laps.csv" .-> PM
-    RAW -. "race results" .-> RS
+    RAW -. "copy" .-> REF
+    OF1 -. "copy" .-> REF
+    REF -. "race results" .-> RS
+    REF -. "Monza 2023 race" .-> BT
     OF1 -.-> PD
     OF1 -.-> CF
     PD --> OD
@@ -246,7 +250,7 @@ With 10 races this is a smoke run, and the screenshot is from V1 (fixed plans). 
 **What is committed and what is not:**
 
 - **In git:** the processed datasets in `data/processed` (`monza_2024_laps.csv`, `pit_laps_2023_2024.csv.gz`, `pit_stops_2023_2024.csv`, `overtake_battles_2023_2024.csv.gz`), the fitted models and circuit data in `config/*.json`, and the result files in `outputs/` that the README quotes. So the multi-race models can be refitted without downloading anything.
-- **In git, in `data/reference`** (about 0.6 MB): the inputs of the simulator and the backtest that come from the git-ignored folders, byte-identical copies: `monza_2024_race_results.csv` (the official Monza 2024 classification from `data/raw`, 5.8 KB) and `openf1/9157/*.json` (the nine OpenF1 endpoints of the Monza 2023 race the backtest reads, from `data/cache/openf1`; `laps.json` is 516 KB). The simulator and the backtest read these copies and fall back to `data/raw` and `data/cache/openf1` if they are missing. They hold public timing and classification data only (driver names, teams, lap times, race-control messages, weather).
+- **In git, in `data/reference`** (about 0.6 MB): the inputs of the simulator and the backtest that come from the git-ignored folders, copies with the same content (the CSV is stored with LF line endings): `monza_2024_race_results.csv` (the official Monza 2024 classification from `data/raw`, 5.8 KB) and `openf1/9157/*.json` (the nine OpenF1 endpoints of the Monza 2023 race the backtest reads, from `data/cache/openf1`; `laps.json` is 516 KB). The simulator and the backtest read these copies and fall back to `data/raw` and `data/cache/openf1` if they are missing. They hold public timing and classification data only (driver names, teams, lap times, race-control messages, weather). The files in `data/reference` are F1 timing data from FastF1/OpenF1 and are not covered by the MIT license; F1 data belongs to its owners.
 - **Not in git** (`.gitignore`): `data/raw` (the FastF1 files), `data/cache` (the FastF1 and OpenF1 HTTP caches, about 50 MB), `.venv` and `.env`.
 - `tests/test_data_processing.py` skips its raw-data rebuild check when `data/raw` is missing (see [Installation](#installation)).
 - Column definitions: `docs/data_dictionary.md` and `docs/data_frames.md`.
