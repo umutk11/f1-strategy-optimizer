@@ -5,6 +5,8 @@ import pytest
 
 from src.models import (
     FINISHED,
+    REFERENCE_DIR,
+    RESULTS_PATH,
     RETIRED,
     SNAPSHOT_COLUMNS,
     CarState,
@@ -12,6 +14,8 @@ from src.models import (
     apply_pit_stop,
     complete_lap,
     create_cars,
+    exit_if_missing,
+    first_existing,
     format_gap,
     is_pit_in_lap,
     record_rejoins,
@@ -363,3 +367,22 @@ def test_rejoin_log_can_name_a_lapped_car():
     entry = race.pit_log[0]
     assert (entry["rejoin_ahead"], entry["gap_ahead"]) == ("LEAD", pytest.approx(50.0))
     assert (entry["rejoin_behind"], entry["gap_behind"]) == ("BACK", pytest.approx(5.0))
+
+
+def test_race_results_are_read_from_the_tracked_copy():
+    # data/raw is not in git; the simulator reads the copy in data/reference
+    assert RESULTS_PATH == REFERENCE_DIR / "monza_2024_race_results.csv"
+    assert RESULTS_PATH.exists()
+
+
+def test_first_existing_falls_back_and_else_names_the_first(tmp_path):
+    present = tmp_path / "present.csv"
+    present.write_text("x\n")
+    assert first_existing(tmp_path / "missing.csv", present) == present
+    assert first_existing(tmp_path / "a.csv", tmp_path / "b.csv") == tmp_path / "a.csv"
+
+
+def test_exit_if_missing_names_the_path_and_the_fix(tmp_path):
+    exit_if_missing([tmp_path], "unused")
+    with pytest.raises(SystemExit, match="Missing input data: .*nope.csv\nrun the pipeline"):
+        exit_if_missing([tmp_path / "nope.csv"], "run the pipeline")

@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 
 from src.data_processing import prepare_laps, validate_laps
-from src.models import FINISHED, OUTPUTS_DIR, PROCESSED_LAPS_PATH, RESULTS_PATH
+from src.models import FINISHED, OUTPUTS_DIR, PROCESSED_LAPS_PATH, REFERENCE_DIR, RESULTS_PATH, first_existing
 from src.monte_carlo import run_monte_carlo
 from src.optimizer import evaluate_strategy, paired, summarise
 from src.pit_data import CACHE_DIR, fetch_json, openf1_to_laps, read_race
@@ -147,11 +147,16 @@ def openf1_race(race_dir, grid):
     return processed, results
 
 
+def openf1_race_dir(session_key):
+    # the tracked copy of the race's OpenF1 files, else the download cache
+    return first_existing(REFERENCE_DIR / "openf1" / str(session_key), CACHE_DIR / str(session_key))
+
+
 def load_race(name):
     race = RACES[name]
     if race["source"] == "fastf1":
         return pd.read_csv(PROCESSED_LAPS_PATH), pd.read_csv(RESULTS_PATH)
-    race_dir = CACHE_DIR / str(race["session_key"])
+    race_dir = openf1_race_dir(race["session_key"])
     return openf1_race(race_dir, starting_grid(race_dir, race["meeting_key"]))
 
 

@@ -5,8 +5,26 @@ import pandas as pd
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+# Tracked copies of the few inputs from the git-ignored data/raw and
+# data/cache that the simulator and the backtest read, so a fresh clone runs
+REFERENCE_DIR = PROJECT_ROOT / "data" / "reference"
+
+
+def first_existing(*paths):
+    # the first path that exists, else the first one (a read then names the tracked copy)
+    return next((path for path in paths if Path(path).exists()), paths[0])
+
+
+def exit_if_missing(paths, how):
+    # a CLI whose inputs are not in git stops with what to run, not a traceback
+    missing = [str(path) for path in paths if not Path(path).exists()]
+    if missing:
+        raise SystemExit(f"Missing input data: {', '.join(missing)}\n{how}")
+
+
 PROCESSED_LAPS_PATH = PROJECT_ROOT / "data" / "processed" / "monza_2024_laps.csv"
-RESULTS_PATH = PROJECT_ROOT / "data" / "raw" / "monza_2024_race_results.csv"
+RESULTS_PATH = first_existing(REFERENCE_DIR / "monza_2024_race_results.csv",
+                              PROJECT_ROOT / "data" / "raw" / "monza_2024_race_results.csv")
 OUTPUTS_DIR = PROJECT_ROOT / "outputs"
 
 RUNNING = "RUNNING"

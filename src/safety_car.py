@@ -19,6 +19,7 @@ import pandas as pd
 from scipy.special import gammaln
 from scipy.stats import poisson
 
+from src.models import exit_if_missing
 from src.pit_data import CACHE_DIR, LAPS_PATH, PROJECT_ROOT, openf1_to_laps, read_race, seconds_since
 
 
@@ -953,6 +954,8 @@ def rounded(table, digits=4):
 def main():
     pd.set_option("display.width", 200)
     rng = np.random.default_rng(SEED)
+    exit_if_missing([CACHE_DIR], "data/cache/openf1 is not in git: download the 2023-24 OpenF1 races once with "
+                    "python -m src.pit_data (network, long first run), see README Installation.")
     all_races = load_races()
     races = dry_races(all_races)
     wet = [f"{r['circuit']} {r['season']}" for r in all_races if r["wet_race"]]

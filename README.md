@@ -201,7 +201,12 @@ python -m pip install -r requirements.txt
 python -m pytest -q
 ```
 
-**Before the first simulation:** the Monza 2024 FastF1 files in `data/raw` are not in git (see [Data Sources and Usage Notes](#data-sources-and-usage-notes)). Run `notebooks/01_eda.ipynb` once to download them; the race simulator reads the official race results from there, so the simulator, the dashboard, the CLIs and the tests that build the Monza setup need them. Jupyter is not in `requirements.txt`; open the notebook in VS Code or install Jupyter separately.
+**Data:** a fresh clone needs no download. Everything the simulator, the optimiser, the Monte Carlo run, the dashboard, the backtest and the test suite read is in git: the processed datasets in `data/processed`, the fitted models in `config/`, and in `data/reference` the official Monza 2024 classification (`monza_2024_race_results.csv`, a copy of the FastF1 file) and the OpenF1 files of the Monza 2023 backtest race (`openf1/9157`). Only the commands that rebuild a dataset or refit a model from every race need data that is not in git (see [Data Sources and Usage Notes](#data-sources-and-usage-notes)):
+
+- `python -m src.data_processing` rebuilds `data/processed/monza_2024_laps.csv` from the Monza 2024 FastF1 files in `data/raw`. Run `notebooks/01_eda.ipynb` once first to download them (network; Jupyter is not in `requirements.txt`, so open the notebook in VS Code or install Jupyter separately).
+- `python -m src.safety_car` and `python -m src.circuit_features` read every 2023–2024 race from `data/cache/openf1`. Run `python -m src.pit_data` once first (network; long on the first run because of the API rate limit). It also rebuilds the committed lap and pit-stop datasets.
+
+Without these files the commands stop with a message that names the missing path and the command to run.
 
 ## Running the Dashboard and the CLIs
 
@@ -241,8 +246,9 @@ With 10 races this is a smoke run, and the screenshot is from V1 (fixed plans). 
 **What is committed and what is not:**
 
 - **In git:** the processed datasets in `data/processed` (`monza_2024_laps.csv`, `pit_laps_2023_2024.csv.gz`, `pit_stops_2023_2024.csv`, `overtake_battles_2023_2024.csv.gz`), the fitted models and circuit data in `config/*.json`, and the result files in `outputs/` that the README quotes. So the multi-race models can be refitted without downloading anything.
-- **Not in git** (`.gitignore`): `data/raw` (the FastF1 files), `data/cache` (the FastF1 and OpenF1 HTTP caches), `.venv` and `.env`.
-- The race simulator reads the official classification from `data/raw/monza_2024_race_results.csv`, so `data/raw` is needed for any simulation (see [Installation](#installation)). `tests/test_data_processing.py` skips its raw-data check when the files are missing; the backtest's Monza 2023 test skips without the OpenF1 cache.
+- **In git, in `data/reference`** (about 0.6 MB): the inputs of the simulator and the backtest that come from the git-ignored folders, byte-identical copies: `monza_2024_race_results.csv` (the official Monza 2024 classification from `data/raw`, 5.8 KB) and `openf1/9157/*.json` (the nine OpenF1 endpoints of the Monza 2023 race the backtest reads, from `data/cache/openf1`; `laps.json` is 516 KB). The simulator and the backtest read these copies and fall back to `data/raw` and `data/cache/openf1` if they are missing. They hold public timing and classification data only (driver names, teams, lap times, race-control messages, weather).
+- **Not in git** (`.gitignore`): `data/raw` (the FastF1 files), `data/cache` (the FastF1 and OpenF1 HTTP caches, about 50 MB), `.venv` and `.env`.
+- `tests/test_data_processing.py` skips its raw-data rebuild check when `data/raw` is missing (see [Installation](#installation)).
 - Column definitions: `docs/data_dictionary.md` and `docs/data_frames.md`.
 
 **Usage notes:**
@@ -319,19 +325,19 @@ This is a portfolio and learning project, not a professional F1 strategy system.
 - **Too many stops under SC in V2:** 15.0% of all stops in the 200-race validation, against 13.6% before V2 and 10.4% real. The extra stops all come on the call lap: the `sc_gain` term is linear and too steep at a high gain (Monza ≈ 9.5 s); on the call laps in its top quartile, 41% of the cars stopped against 57% predicted ([`docs/stop_gain_model.md`](docs/stop_gain_model.md)).
 - **Cover is weaker in the simulator than in the data, and its slope against the gap is inverted;** undercut success at 0–1 s is too low in the simulator and at 3–5 s too high ([Reactions (V2)](#reactions-v2)).
 - **Pit-loss mismatch:** the simulator uses `circuits.json` `pit_loss_s` 25.0 s at Monza, the pit dataset (and so the fitted stop-gain terms) `circuit_pit_lane_s` 24.6 s. A small inconsistency.
-- **A fresh clone needs `data/raw`** (the Monza 2024 FastF1 files, not in git) before any simulation ([Installation](#installation)).
+- **A fresh clone runs the simulator, the optimiser, the Monte Carlo run, the dashboard, the backtest and the tests without a download;** only rebuilding `data/processed/monza_2024_laps.csv` (needs `data/raw`) and refitting the Safety Car model and the circuit covariates (need the full OpenF1 cache) need the download steps in [Installation](#installation).
 
 The detailed limitation lists are in [Race Simulator](#race-simulator) (Phase 6 and 7b), [Overtaking Model](#overtaking-model), [Driver Profiles](#driver-profiles), [Strategy Optimiser](#strategy-optimiser-phase-8), [Dashboard](#dashboard-phase-10) and [`docs/backtest.md`](docs/backtest.md).
 
 ## Testing
 
-The suite has **478 tests** in `tests/` (one file per module, plus the Streamlit app through `streamlit.testing`). Run it from the repository root:
+The suite has **491 tests** in `tests/` (one file per module, plus the Streamlit app through `streamlit.testing`). Run it from the repository root:
 
 ```
 python -m pytest -q
 ```
 
-It takes about 2–4 minutes (478 passed in 230 s on the last run, V2) on the development machine. Several tests build the Monza 2024 setup and need `data/raw` (see [Installation](#installation)); the Monza 2023 backtest test needs the OpenF1 cache and is skipped without it. Run one module with, for example, `python -m pytest tests/test_race_simulator.py -q`.
+It takes about 2–4 minutes on the development machine (491 passed in 221 s on the last run). It needs no download: in a fresh clone without `data/raw` and `data/cache`, 490 passed and 1 skipped in 220 s; the skipped test rebuilds `data/processed/monza_2024_laps.csv` from `data/raw` (see [Installation](#installation)). Run one module with, for example, `python -m pytest tests/test_race_simulator.py -q`.
 
 ## Future improvements (V2)
 

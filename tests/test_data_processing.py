@@ -98,6 +98,18 @@ def test_finished_driver_is_included_in_simulation():
     assert processed["IncludeInSimulation"].tolist() == [True, True]
 
 
+def test_missing_raw_data_stops_with_the_download_step(tmp_path, monkeypatch, capsys):
+    # a fresh clone has no data/raw: the CLI names the file and the notebook, not a traceback
+    monkeypatch.setattr(data_processing, "RAW_DIR", tmp_path)
+
+    with pytest.raises(SystemExit) as stop:
+        data_processing.main()
+
+    message = str(stop.value)
+    assert str(tmp_path / "monza_2024_race_laps.csv") in message
+    assert "notebooks/01_eda.ipynb" in message
+
+
 @pytest.mark.skipif(
     not (RAW_DIR / "monza_2024_race_laps.csv").exists(),
     reason="data/raw is not in git; download it with notebooks/01_eda.ipynb",

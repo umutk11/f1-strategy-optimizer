@@ -12,6 +12,7 @@ from src.backtest import (
     in_candidate_set,
     load_race,
     modelled_strategy,
+    openf1_race_dir,
     openf1_results,
     position_errors,
     real_strategies,
@@ -23,7 +24,6 @@ from src.backtest import (
     time_penalties,
 )
 from src.pace_model import load_circuit
-from src.pit_data import CACHE_DIR
 from src.race_simulator import build_setup, strategy_text
 from src.strategy import Stint
 
@@ -225,10 +225,9 @@ def test_starting_grid_does_not_cache_an_empty_answer(tmp_path, monkeypatch):
     assert (tmp_path / "starting_grid.json").exists()
 
 
-@pytest.mark.skipif(not (CACHE_DIR / "9157" / "laps.json").exists(), reason="OpenF1 Monza 2023 cache not present")
 def test_monza_2023_from_the_openf1_cache():
-    if not (CACHE_DIR / "9157" / "starting_grid.json").exists():
-        pytest.skip("starting grid not cached")
+    # read from the tracked copy in data/reference, so it runs in a fresh clone
+    assert (openf1_race_dir(9157) / "starting_grid.json").exists()
     laps, results = load_race("monza_2023")
     assert laps["LapNumber"].max() == 51
     official = results.set_index("Abbreviation")

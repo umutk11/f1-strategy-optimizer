@@ -3,6 +3,7 @@ import json
 import numpy as np
 import pandas as pd
 
+from src.models import exit_if_missing
 from src.pit_data import CACHE_DIR, PROJECT_ROOT, fetch_json
 
 
@@ -116,6 +117,8 @@ def load_circuit_features(path=FEATURES_PATH):
 
 
 def main():
+    exit_if_missing([CACHE_DIR], "data/cache/openf1 is not in git: download the 2023-24 OpenF1 races once with "
+                    "python -m src.pit_data (network, long first run), see README Installation.")
     rows = [race_features(race_dir) for race_dir in sorted(CACHE_DIR.iterdir())
             if (race_dir / "session.json").exists()]
     save_features(build_features(rows))

@@ -2,6 +2,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from src.models import exit_if_missing
+
 
 # find the project folder from this file
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -164,6 +166,9 @@ def format_time_columns(laps):
 
 def main():
     # prepare and check the data before saving it
+    exit_if_missing([RAW_DIR / "monza_2024_race_laps.csv", RAW_DIR / "monza_2024_race_results.csv"],
+                    "data/raw is not in git: download the Monza 2024 FastF1 files once with "
+                    "notebooks/01_eda.ipynb (network), see README Installation.")
     laps, results = load_raw_data(RAW_DIR)
     processed_laps = prepare_laps(laps, results)
     validate_laps(processed_laps)
