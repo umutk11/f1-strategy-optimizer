@@ -31,6 +31,7 @@ from src.overtake_model import (
     FOLLOW_GAP_QUANTILES_S,
     MAX_ATTACK_GAP_S,
     PASS_GAP_QUANTILES_S,
+    REJOIN_FOLLOW_LAPS,
     circuit_follow_params,
     drs_available,
     follow_loss,
@@ -351,6 +352,19 @@ def behind(end_time, ahead_time, gap_quantiles, rng):
     return ahead_time + sample_gap(gap_quantiles, rng)
 
 
+def laps_since_out_lap(car, lap):
+    # laps since the car's last out-lap (the lap after a pit lap), None
+    # before its first stop; planned stops later in the race do not count
+    done = [pit_lap for pit_lap in car.pit_laps if pit_lap < lap]
+    return lap - max(done) - 1 if done else None
+
+
+def rejoining(car, lap):
+    # in the REJOIN_FOLLOW_LAPS laps after its out-lap (follow_loss's rejoin term)
+    since = laps_since_out_lap(car, lap)
+    return since is not None and 1 <= since <= REJOIN_FOLLOW_LAPS
+
+
 def resolve_traffic(setup, race, lap_times, rng, on_set=None):
     # rng: a Generator or the cars' own traffic streams (car_rng); on_set:
     # {driver: laps_on_set} for the fresh-tyre delta (None = none).
@@ -363,7 +377,9 @@ def resolve_traffic(setup, race, lap_times, rng, on_set=None):
     #   no pass: the attacker's lap follows the defender's final lap
     #     (follow_loss, measured given the defender's own loss), so a train
     #     moves with its leader on slow and on fast laps. Its own lap noise
-    #     keeps the share the follow fit leaves unexplained. It then crosses
+    #     keeps the share the follow fit leaves unexplained. In the laps
+    #     after its out-lap it takes on less of its pace advantage (the
+    #     follow model's rejoin term). It then crosses
     #     the line behind every car that was ahead of it.
     # Only same-lap cars fight, so a lapped car neither defends nor holds a
     # leader up (blue flags). A car on its out-lap is in the pit lane at the
@@ -415,7 +431,8 @@ def resolve_traffic(setup, race, lap_times, rng, on_set=None):
             else:
                 defender_loss = end[defender.driver] - defender.total_time - expected[defender.driver]
                 weight = follow_weight(gap, follow)
-                lap_time = (expected[attacker.driver] + follow_loss(gap, pace_advantage, defender_loss, follow)
+                lap_time = (expected[attacker.driver]
+                            + follow_loss(gap, pace_advantage, defender_loss, follow, rejoining(attacker, lap))
                             + math.sqrt(1 - weight**2) * lap_noise[attacker.driver])
                 end[attacker.driver] = behind(attacker.total_time + lap_time, max(ceiling, end[defender.driver]),
                                               FOLLOW_GAP_QUANTILES_S, attacker_rng)

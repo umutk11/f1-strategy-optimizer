@@ -123,18 +123,20 @@
     "min_follow_gap_s": 0.42
   },
   "follow": {
-    "follow_gap_s": 4.0,
-    "follow_share": 0.953,
-    "tow_share": 0.488,
-    "dirty_air_s": 0.251,
+    "follow_gap_s": 4.25,
+    "follow_share": 0.948,
+    "tow_share": 0.486,
+    "dirty_air_s": 0.264,
     "covariate": "top_speed_kph",
     "covariate_mean": 313.8261,
     "covariate_sd": 13.707,
-    "dirty_air_per_sd_s": 0.16,
-    "slipstream_per_sd_s": -0.061,
+    "dirty_air_per_sd_s": 0.15,
+    "slipstream_per_sd_s": -0.055,
     "slipstream_gap_s": 2.5,
     "circuit_prior_sd": null,
-    "circuit_residuals": {}
+    "circuit_residuals": {},
+    "rejoin_pace_share": -0.239,
+    "rejoin_laps": 5
   },
   "thresholds": {
     "traffic_gap_s": 2.75,

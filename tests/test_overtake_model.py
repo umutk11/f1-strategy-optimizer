@@ -12,6 +12,7 @@ from src.overtake_model import (
     MAX_ATTACK_GAP_S,
     MIN_FOLLOW_GAP_S,
     PASS_GAP_QUANTILES_S,
+    REJOIN_FOLLOW_LAPS,
     TRAFFIC_GAP_S,
     TRAFFIC_PARAMS,
     circuit_follow_params,
@@ -26,6 +27,7 @@ from src.overtake_model import (
     load_overtake_model,
     overtake_probability,
     passed_gaps,
+    rejoining,
     sample_gap,
     save_model,
     traffic_penalty,
@@ -255,6 +257,48 @@ def test_follow_loss_behaviour():
     assert follow_weight(FOLLOW_PARAMS["follow_gap_s"]) == 0.0 < follow_weight(2.0) < follow_weight(0.5) < 1
     assert follow_loss(np.array([0.5, 5.0]), np.array([1.0, 1.0]), np.zeros(2)).tolist() == [
         follow_loss(0.5, 1.0, 0.0), 0.0]
+
+
+def test_rejoin_term_lowers_a_faster_car_s_loss_after_its_stop():
+    # in the 5 laps after its out-lap a faster car takes on less of its pace
+    # advantage behind a slower one; a slower car and an old model are unchanged
+    params = {**FOLLOW_PARAMS, "rejoin_pace_share": -0.2}
+    reach = 1 - 0.8 / FOLLOW_PARAMS["follow_gap_s"]
+    assert follow_loss(0.8, 0.6, 0.1, params, rejoining=True) == pytest.approx(
+        follow_loss(0.8, 0.6, 0.1, params) - 0.2 * reach * 0.6)
+    assert follow_loss(0.8, -0.6, 0.1, params, rejoining=True) == follow_loss(0.8, -0.6, 0.1, params)
+    assert follow_loss(0.8, 0.6, 0.1, FOLLOW_PARAMS, rejoining=True) == follow_loss(0.8, 0.6, 0.1, FOLLOW_PARAMS)
+    gaps, rejoin = np.array([0.5, 0.5, 5.0]), np.array([True, False, True])
+    assert follow_loss(gaps, 1.0, 0.0, params, rejoining=rejoin).tolist() == pytest.approx([
+        follow_loss(0.5, 1.0, 0.0, params, rejoining=True), follow_loss(0.5, 1.0, 0.0, params), 0.0])
+
+
+def test_rejoining_laps_are_the_laps_after_the_out_lap():
+    laps = pd.DataFrame({"laps_since_out_lap": [np.nan, 0, 1, REJOIN_FOLLOW_LAPS, REJOIN_FOLLOW_LAPS + 1]})
+    assert rejoining(laps).tolist() == [False, False, True, True, False]
+    # battles without the column (older datasets) have no rejoin laps
+    assert not rejoining(pd.DataFrame({"gap_s": [0.5]})).any()
+
+
+def test_fit_recovers_a_planted_rejoin_share():
+    laps = synthetic_circuit_laps()
+    rng = np.random.default_rng(7)
+    laps["laps_since_out_lap"] = np.where(rng.random(len(laps)) < 0.3, rng.integers(1, 6, len(laps)), np.nan)
+    reach = np.clip(1 - laps["gap_s"] / FOLLOW_PARAMS["follow_gap_s"], 0, 1)
+    laps["time_lost_s"] += -0.25 * rejoining(laps) * reach * np.maximum(laps["pace_advantage_s"], 0)
+    fitted = fit_circuit_follow_model(laps, SYNTHETIC_FEATURES, "full_throttle_share", rejoin=True)
+    assert fitted["rejoin_pace_share"] == pytest.approx(-0.25, abs=0.05)
+    assert fitted["slipstream_per_sd_s"] == pytest.approx(PLANTED_FOLLOW["slipstream_per_sd_s"], abs=0.05)
+    # it reaches the circuit's parameters; a model without it gets none
+    assert circuit_follow_params(fitted, "Fast", 2024, SYNTHETIC_FEATURES)["rejoin_pace_share"] ==         fitted["rejoin_pace_share"]
+    without = fit_circuit_follow_model(laps, SYNTHETIC_FEATURES, "full_throttle_share")
+    assert "rejoin_pace_share" not in circuit_follow_params(without, "Fast", 2024, SYNTHETIC_FEATURES)
+
+
+def test_saved_follow_model_has_the_rejoin_term():
+    follow = load_overtake_model()["follow"]
+    assert follow["rejoin_laps"] == REJOIN_FOLLOW_LAPS
+    assert -follow["follow_share"] < follow["rejoin_pace_share"] < 0
 
 
 def test_saved_model_matches_constants_and_circuit_config():

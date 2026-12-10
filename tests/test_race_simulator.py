@@ -7,6 +7,7 @@ from src.overtake_model import (
     FOLLOW_GAP_QUANTILES_S,
     MAX_ATTACK_GAP_S,
     PASS_GAP_QUANTILES_S,
+    REJOIN_FOLLOW_LAPS,
     circuit_follow_params,
     circuit_overtake_factor,
     follow_loss,
@@ -379,6 +380,30 @@ def test_a_train_passes_the_leaders_delay_back():
     assert fa1 > 1.0
     assert race_car(race, "FA2").traffic_penalty == pytest.approx(follow_loss(0.8, 0.0, fa1, follow))
     assert sorted(end, key=end.get) == ["SLO", "FA1", "FA2"]
+
+
+def test_a_faster_car_just_out_of_the_pits_loses_less_behind_a_slower_one():
+    # FAS stopped at the end of lap `pit_lap`, so lap pit_lap + 1 was its
+    # out-lap; in the next REJOIN_FOLLOW_LAPS laps the rejoin term applies
+    # (1 s/lap faster, so the order floor does not bind)
+    def penalty(pit_lap):
+        setup = synthetic_setup(base_pace={"SLO": 81.0, "FAS": 80.0}, overtake_factor=NO_PASS)
+        setup.overtake_model = {**setup.overtake_model,
+                                "follow": {**setup.overtake_model["follow"], "rejoin_pace_share": -0.2}}
+        race = lap_start(setup, [0.7], lap=10)
+        if pit_lap is not None:
+            race_car(race, "FAS").pit_laps = [pit_lap]
+        resolve(setup, race)
+        return race_car(race, "FAS").traffic_penalty, circuit_follow(setup)
+
+    clean, follow = penalty(None)
+    assert clean == pytest.approx(follow_loss(0.7, 1.0, 0.0, follow))
+    assert penalty(8)[0] == pytest.approx(follow_loss(0.7, 1.0, 0.0, follow, rejoining=True))
+    assert penalty(8)[0] < clean
+    assert penalty(10 - REJOIN_FOLLOW_LAPS - 1)[0] < clean
+    assert penalty(10 - REJOIN_FOLLOW_LAPS - 2)[0] == clean
+    # a planned stop later in the race does not count
+    assert penalty(12)[0] == clean
 
 
 def test_drs_train_lowers_the_pass_probability():
