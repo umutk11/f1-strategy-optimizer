@@ -46,6 +46,7 @@ from src.pit_data import FUEL_EFFECT_RACE_S, PACE_WINDOW_LAPS
 from src.pit_decision import (
     choose_compound,
     decide_pit,
+    forced_and_blocked,
     load_model,
     sample_race_life_factor,
     target_laps,
@@ -68,6 +69,7 @@ from src.rejoin_data import (HORIZON_MIDDLE, REJOIN_COLUMNS, ahead_known, expect
                              set_lap_delta)
 from src.stop_gain import stop_gain
 from src.stop_gain_data import STOP_GAIN_COLUMNS, THREAT_LAG_COLUMN, rejoin_gaps, stop_gain_state
+from src.strategist import in_pit_window, is_on, later_clear_air, load_strategist, min_stint_of, strategist_shift
 from src.strategy import MIN_FIRST_STOP_LAP, as_stints, pit_laps, strategy_from_pit_log, validate_strategy
 from src.strategy_generator import sc_stop_min_laps, setup_bounds
 
@@ -141,6 +143,9 @@ class RaceSetup:
     # False feeds 0 for every stop-gain input of the pit decision (a baseline
     # for the runtime check; the race no longer reacts to the stop gain)
     use_stop_gain: bool = True
+    # the strategist layer of every deciding car (src.strategist); None or
+    # strength 0 = off (the baseline hazard only)
+    strategist: dict = None
 
 
 @dataclass
@@ -210,6 +215,7 @@ def build_setup(circuit_key="monza", laps=None, results=None):
 
     pit_model = with_max_stint_limits(load_model(), circuit["pit_model_circuit"])
     pit_model = restrict_compound_choice(pit_model, pace_model.compound_offset)
+    strategist = load_strategist()
     return RaceSetup(
         circuit=circuit,
         pace_model=pace_model,
@@ -223,6 +229,7 @@ def build_setup(circuit_key="monza", laps=None, results=None):
         driver_scale={d: driver_scale(variability, d) for d in grid["Abbreviation"]},
         safety_car=circuit_sc_params(load_safety_car_model(), circuit_key),
         fresh_tyre=load_fresh_tyre(),
+        strategist=strategist if is_on(strategist) else None,
     )
 
 
@@ -602,17 +609,24 @@ def stop_gain_inputs(setup, race, cars, starts, used, laps_remaining, loss_facto
     return own
 
 
-def rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context):
+def rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context, project=None, strategist=False):
     # The rejoin-projection terms (rejoin_data) of the deciding cars, built
     # from the start-of-lap field as the pit dataset builds them: expected
     # laps at the horizon's middle, the lead lap, the cars on their out-lap,
     # the field's rejoin laps, the expected neutral laps and the stop's loss.
-    # Deterministic: no random draw.
+    # Deterministic: no random draw. project: bool per car, the cars to
+    # project (None = all); the others (a forced or blocked stop, whose
+    # decision the terms cannot change) get 0 / False. strategist: also the
+    # strategist's inputs (clear_air_later from the same projection inputs,
+    # undercut_projected_ahead).
     lap = race.current_lap
     n = len(cars)
     out = {"rejoin_positions_lost": np.zeros(n), "rejoin_traffic_cost_s": np.zeros(n),
            "rejoin_drs_train": np.zeros(n, dtype=bool), "rejoin_clear_air": np.zeros(n, dtype=bool)}
-    if lap > 1 and n:
+    if strategist:
+        out["clear_air_later"] = np.zeros(n, dtype=bool)
+    chosen = np.arange(n) if project is None else np.flatnonzero(project)
+    if lap > 1 and len(chosen):
         by_driver = {car.driver: car for car in race.cars}
         order = sorted(starts, key=lambda driver: starts[driver]["start_s"])
         field = [by_driver[driver] for driver in order]
@@ -627,30 +641,42 @@ def rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context):
 
         expected = np.array([clean_lap(car.driver, car.compound, car.tyre_age + HORIZON_MIDDLE) for car in field])
         since = [laps_since_out_lap(car, lap) for car in field]
-        new = [c if c in pace.compound_offset else car.compound for car, c in zip(cars, state["new_compound"])]
+        projected = [cars[i] for i in chosen]
+        new = [c if c in pace.compound_offset else car.compound
+               for car, c in zip(projected, np.asarray(state["new_compound"], dtype=object)[chosen])]
         delta = {c: set_lap_delta(setup.fresh_tyre, c) for c in set(new)}
-        new_lap = np.array([clean_lap(car.driver, c, HORIZON_MIDDLE) + delta[c] for car, c in zip(cars, new)])
+        new_lap = np.array([clean_lap(car.driver, c, HORIZON_MIDDLE) + delta[c] for car, c in zip(projected, new)])
         status = race.track_status.lower()
         if status in ("sc", "vsc"):
             durations = (setup.safety_car or load_safety_car_model())["duration"]
-            neutral = np.full(n, expected_neutral_laps(np.array([status], dtype=object),
-                                                       np.array([race.neutral_lap_count]), durations)[0])
+            neutral = np.full(len(chosen), expected_neutral_laps(np.array([status], dtype=object),
+                                                                np.array([race.neutral_lap_count]), durations)[0])
         else:
-            neutral = np.zeros(n, dtype=int)
+            neutral = np.zeros(len(chosen), dtype=int)
         index = {driver: i for i, driver in enumerate(order)}
+        stopping = np.array([index[car.driver] for car in projected])
+        loss = np.asarray(own["stop_pit_loss_s"], dtype=float)[chosen]
+        # the lead lap is laps_down == 0 here; the pit dataset uses the
+        # field's median previous lap after the leader (rejoin_data), which
+        # differs only for a car about a lap down
         result = project_rejoin(
             order_start_s=start - start.min(), expected_lap_s=expected,
             on_lead_lap=np.array([car.laps_down == 0 for car in field]),
             in_pit=np.array([driver in pitted.get(lap - 1, set()) for driver in order]),
-            stopping=np.array([index[car.driver] for car in cars]), pit_loss_s=own["stop_pit_loss_s"],
+            stopping=stopping, pit_loss_s=loss,
             new_lap_s=new_lap, neutral_laps=neutral, follow=context["follow"], drs_enabled=True,
             overtake=setup.overtake_model, overtake_factor=setup.circuit.get("overtake_factor", 1.0),
             rejoining=np.array([s is not None and 1 <= s + HORIZON_MIDDLE <= REJOIN_FOLLOW_LAPS for s in since]))
-        out = {"rejoin_positions_lost": result["positions_lost"].astype(float),
-               "rejoin_traffic_cost_s": result["traffic_cost_s"], "rejoin_drs_train": result["drs_train_ahead"],
-               "rejoin_clear_air": result["clear_air"]}
+        for key, column, cast in (("rejoin_positions_lost", "positions_lost", float),
+                                  ("rejoin_traffic_cost_s", "traffic_cost_s", float),
+                                  ("rejoin_drs_train", "drs_train_ahead", bool),
+                                  ("rejoin_clear_air", "clear_air", bool)):
+            out[key][chosen] = result[column].astype(cast)
+        if strategist:
+            # stay out k laps: the same inputs moved k expected laps on (no second projection)
+            out["clear_air_later"][chosen] = later_clear_air(start - start.min(), expected, stopping, loss).any(axis=1)
     out["undercut_projected_ahead"] = np.zeros(n, dtype=bool)
-    if "undercut_projected_ahead" in setup.pit_model["coefficients"]:
+    if strategist or "undercut_projected_ahead" in setup.pit_model["coefficients"]:
         known = ahead_known(own["compound"], own["ahead_compound"], own["gap_ahead"], own["ahead_same_lap"],
                             own["laps_remaining"], context["pace"])
         out["undercut_projected_ahead"] = projected_ahead(gain["undercut_margin_ahead_s"], gain["rejoin_cost_s"],
@@ -659,13 +685,16 @@ def rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context):
 
 
 def pit_features(setup, race, cars, history, pitted, used, stint_times, life_factor=1.0, loss_factor=1.0,
-                 threats=None, context=None, next_compounds=None):
+                 threats=None, context=None, next_compounds=None, open_only=False):
     # life_factor: this race's tyre life (pit_decision.sample_race_life_factor);
     # loss_factor: the factor on a stop at the end of this lap (stop_loss_factor);
     # threats: {lap: {driver: undercut_threat_behind_s}} of earlier laps;
     # context: stop_gain_context(setup), built here when None;
     # next_compounds: {driver: compound} of the cars whose next set is known
-    # (a reactive target's plan) in place of expected_next_compound
+    # (a reactive target's plan) in place of expected_next_compound;
+    # open_only: project the rejoin only for the cars whose stop is neither
+    # forced nor blocked (pit_decision.forced_and_blocked), as the pit
+    # decision cannot use it for the others
     lap = race.current_lap
     starts = history[lap]
     last, before_last = pitted.get(lap - 1, set()), pitted.get(lap - 2, set())
@@ -716,11 +745,18 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
                                               for car, compound in zip(cars, state["new_compound"])], dtype=object)
         gain = stop_gain(state, context["pace"], setup.fresh_tyre, context["follow"])
         features.update({key: value for key, value in own.items() if key not in features})
-        if uses_rejoin(setup.pit_model):
-            features.update(rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context))
+        strategist = setup.strategist is not None
+        if uses_rejoin(setup.pit_model) or strategist:
+            project = None
+            if open_only:
+                forced, blocked = forced_and_blocked(features, setup.pit_model)
+                project = ~np.broadcast_to(forced, (len(cars),)) & ~np.broadcast_to(blocked, (len(cars),))
+            features.update(rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context, project,
+                                          strategist))
     else:
         gain = {column: np.zeros(len(cars)) for column in STOP_GAIN_COLUMNS}
         features.update({column: np.zeros(len(cars)) for column in REJOIN_COLUMNS})
+        features["clear_air_later"] = np.zeros(len(cars), dtype=bool)
     features.update(gain)
     lag = (threats or {}).get(lap - 1, {})
     features[THREAT_LAG_COLUMN] = np.array([lag.get(car.driver, 0.0) for car in cars], dtype=float)
@@ -869,11 +905,18 @@ def choose_stops(setup, race, history, pitted, used, stint_times, forced, stream
     deciding = [car for car in running if car.driver not in forced]
     if deciding and lap < race.total_laps:
         features = pit_features(setup, race, deciding, history, pitted, used, stint_times, life_factor,
-                                loss_factor, threats, context)
+                                loss_factor, threats, context, open_only=True)
         if threats is not None:
             threats[lap] = dict(zip([car.driver for car in deciding], features["undercut_threat_behind_s"]))
         uniforms = [streams[car.driver].pit_draws[lap - 1] for car in deciding]
-        for car, pit in zip(deciding, np.atleast_1d(decide_pit(features, setup.pit_model, None, uniforms))):
+        # the strategist layer (src.strategist) of every deciding car; no draw
+        shift = None
+        if setup.strategist is not None:
+            min_stint = min_stint_of(setup.strategist, setup.circuit["pit_model_circuit"], features["compound"])
+            features["in_pit_window"] = in_pit_window(features, setup.pit_model, min_stint)
+            shift = strategist_shift(features, setup.strategist)
+        for car, pit in zip(deciding, np.atleast_1d(decide_pit(features, setup.pit_model, None, uniforms,
+                                                                shift=shift))):
             if pit:
                 laps_remaining = flag_lap(race, car) - lap
                 compound = choose_compound(car.compound, laps_remaining, len(used[car.driver]), setup.pit_model,

@@ -506,9 +506,15 @@ def forced_and_blocked(features, model):
     return forced & ~blocked, blocked
 
 
-def decide_pit(features, model, rng, uniforms=None):
-    # uniforms: the cars' own U(0, 1) draws for this call, instead of drawing from rng
+def decide_pit(features, model, rng, uniforms=None, shift=None):
+    # uniforms: the cars' own U(0, 1) draws for this call, instead of drawing
+    # from rng; shift: the strategist's logit shift per car (src.strategist),
+    # None = the baseline hazard
     probability = pit_probability(features, model)
+    if shift is not None:
+        from src.strategist import stopped_probability
+
+        probability = stopped_probability(probability, shift)
     forced, blocked = forced_and_blocked(features, model)
     draws = rng.random(np.shape(probability)) if uniforms is None else np.reshape(uniforms, np.shape(probability))
     pit = (draws < probability) | forced
@@ -810,7 +816,8 @@ def replay_stop_gain(lap, compound, tyre_life, used, model, context, fresh):
     return stop_gain_features(own, model, context, fresh)
 
 
-def simulate_driver(driver_laps, model, rng, draws=SIM_DRAWS, life_factor=1.0, context=None, fresh=None):
+def simulate_driver(driver_laps, model, rng, draws=SIM_DRAWS, life_factor=1.0, context=None, fresh=None,
+                    strategist=None, record=None):
     # Re-run one real driver lap by lap with model decisions. Track status,
     # gaps, position and rival/teammate stops come from the real race; tyre
     # state, stop count and compounds come from the simulation. Pace drop is
@@ -822,13 +829,17 @@ def simulate_driver(driver_laps, model, rng, draws=SIM_DRAWS, life_factor=1.0, c
     # A model with rejoin terms gets them from the real field at the start of
     # the lap and the replayed tyres (rejoin_data.replay_rejoin; driver_laps
     # also from rejoin_data.add_rejoin_state).
+    # strategist: the strategist layer's params (src.strategist), applied to
+    # every replayed decision (driver_laps also from
+    # strategist.add_stay_out_state); it draws nothing. record: a list that
+    # gets (lap, base logit, signed term inputs, shift, stopped) per lap.
     first = driver_laps.iloc[0]
     compound = np.full(draws, first["compound"], dtype=object)
     tyre_life = np.full(draws, first["tyre_life"], dtype=float)
     stops = np.zeros(draws, dtype=int)
     used = [{first["compound"]} for _ in range(draws)]
-    stop_gain_on = uses_stop_gain(model)
-    rejoin_on = uses_rejoin(model)
+    stop_gain_on = uses_stop_gain(model) or strategist is not None
+    rejoin_on = uses_rejoin(model) or strategist is not None
     threat_lag = np.zeros(draws)
     records = []
     for lap in driver_laps.itertuples(index=False):
@@ -852,7 +863,20 @@ def simulate_driver(driver_laps, model, rng, draws=SIM_DRAWS, life_factor=1.0, c
             from src.rejoin_data import replay_rejoin
 
             state.update(replay_rejoin(lap, compound, used, gain, model, context))
-        pit = decide_pit(state, model, rng)
+        shift = None
+        if strategist is not None:
+            from src.strategist import in_pit_window, min_stint_of, signed_inputs, strategist_shift
+
+            moves = {**state, "clear_air_later": getattr(lap, "clear_air_later", False)}
+            moves["in_pit_window"] = in_pit_window(moves, model, min_stint_of(strategist, lap.circuit, compound))
+            shift = strategist_shift(moves, strategist)
+            if record is not None:
+                p = np.clip(np.broadcast_to(pit_probability(state, model), (draws,)), 1e-12, 1 - 1e-12)
+                x = signed_inputs(moves, strategist)
+                record.append([lap.lap_number, np.log(p) - np.log1p(-p), x, shift])
+        pit = decide_pit(state, model, rng, shift=shift)
+        if record is not None and strategist is not None:
+            record[-1].append(np.broadcast_to(pit, (draws,)).copy())
         for draw in np.flatnonzero(pit):
             records.append({"draw": draw, "lap": lap.lap_number, "race_fraction": lap.lap_number / lap.race_laps,
                             "compound": compound[draw], "tyre_life": tyre_life[draw],

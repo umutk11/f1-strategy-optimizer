@@ -1,0 +1,144 @@
+{
+  "strength": 0.0,
+  "weights": {
+    "undercut_attempt": 1.124,
+    "cover": 1.226,
+    "stay_out": 2.531,
+    "traffic": 1.149
+  },
+  "caps": {
+    "undercut_attempt": 3.311,
+    "cover": 2.593,
+    "stay_out": 3.203,
+    "traffic": 4.831
+  },
+  "blocked_cost_s": 1.932,
+  "min_stint_laps": {
+    "quantile": 0.05,
+    "prior_stints": 10,
+    "global": {
+      "SOFT": 5,
+      "MEDIUM": 8,
+      "HARD": 13
+    },
+    "circuits": {
+      "Austin": {
+        "HARD": 15,
+        "MEDIUM": 9
+      },
+      "Baku": {
+        "HARD": 19,
+        "MEDIUM": 7
+      },
+      "Catalunya": {
+        "HARD": 15,
+        "MEDIUM": 15,
+        "SOFT": 8
+      },
+      "Hungaroring": {
+        "HARD": 18,
+        "MEDIUM": 7,
+        "SOFT": 5
+      },
+      "Imola": {
+        "HARD": 11,
+        "MEDIUM": 8,
+        "SOFT": 5
+      },
+      "Interlagos": {
+        "MEDIUM": 14,
+        "SOFT": 10
+      },
+      "Jeddah": {
+        "MEDIUM": 8,
+        "SOFT": 6
+      },
+      "Las Vegas": {
+        "HARD": 14,
+        "MEDIUM": 8,
+        "SOFT": 5
+      },
+      "Lusail": {
+        "HARD": 13,
+        "MEDIUM": 10
+      },
+      "Melbourne": {
+        "HARD": 14,
+        "MEDIUM": 7,
+        "SOFT": 5
+      },
+      "Mexico City": {
+        "HARD": 15,
+        "MEDIUM": 12
+      },
+      "Miami": {
+        "HARD": 21,
+        "MEDIUM": 10,
+        "SOFT": 5
+      },
+      "Monte Carlo": {
+        "HARD": 12
+      },
+      "Montreal": {
+        "MEDIUM": 10
+      },
+      "Monza": {
+        "HARD": 13,
+        "MEDIUM": 10
+      },
+      "Sakhir": {
+        "HARD": 12,
+        "MEDIUM": 8,
+        "SOFT": 8
+      },
+      "Shanghai": {
+        "HARD": 13,
+        "MEDIUM": 8,
+        "SOFT": 6
+      },
+      "Silverstone": {
+        "HARD": 12,
+        "MEDIUM": 13,
+        "SOFT": 7
+      },
+      "Singapore": {
+        "HARD": 17,
+        "MEDIUM": 11,
+        "SOFT": 6
+      },
+      "Spa-Francorchamps": {
+        "HARD": 13,
+        "MEDIUM": 8,
+        "SOFT": 5
+      },
+      "Spielberg": {
+        "HARD": 17,
+        "MEDIUM": 10
+      },
+      "Suzuka": {
+        "HARD": 12,
+        "MEDIUM": 8,
+        "SOFT": 5
+      },
+      "Yas Marina Circuit": {
+        "HARD": 15,
+        "MEDIUM": 7,
+        "SOFT": 7
+      },
+      "Zandvoort": {
+        "HARD": 18,
+        "MEDIUM": 12,
+        "SOFT": 7
+      }
+    }
+  },
+  "fit": {
+    "method": "simulated method of moments, importance-weighted 37-race replay",
+    "kind": "free",
+    "draws": 100,
+    "objective": 68.269,
+    "objective_layer_off": 76.467,
+    "anti_goal_passes": true,
+    "held_out_improves": false
+  }
+}
