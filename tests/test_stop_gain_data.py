@@ -10,6 +10,7 @@ from src.pit_decision import (
     MODEL_PATH,
     STOP_GAIN_TERMS,
     TERMS,
+    V2_FEATURES,
     design_matrix,
     expected_next_compound,
     load_model,
@@ -219,7 +220,7 @@ def replay_laps(laps=30):
 
 
 def replay_model(weight):
-    terms = [t for t in FEATURES] + ["undercut_opportunity"]
+    terms = V2_FEATURES + ["undercut_opportunity"]
     coefficients = {t: 0.0 for t in terms}
     coefficients["undercut_opportunity"] = weight
     return {

@@ -1,0 +1,406 @@
+{
+  "intercept": -6.5951,
+  "coefficients": {
+    "life": 3.8178,
+    "life_over_0.5": 0.4676,
+    "life_over_1": -3.7395,
+    "soft": 0.428,
+    "hard": -0.5048,
+    "can_finish": -0.074,
+    "final_laps": -2.4272,
+    "sc_lap_1": 1.2012,
+    "sc_lap_1_x_life": 1.2367,
+    "sc_lap_2+": 1.4869,
+    "vsc_first_2_laps": 1.4102,
+    "vsc_first_2_laps_x_life": -0.3764,
+    "behind_pitted_lag1": 1.0996,
+    "ahead_pitted_lag1": 0.4934,
+    "rival_pitted_lag2": 0.2439,
+    "teammate_pitted_last_lap": 1.1538,
+    "free_stop": 2.2897,
+    "pace_drop_0.5_1": 0.2891,
+    "pace_drop_1+": 0.8365,
+    "stops_so_far": -0.3938,
+    "sc_gain": 0.2633
+  },
+  "terms": {
+    "life": "tyre_life / target_laps",
+    "life_over_0.5": "max(life - 0.5, 0)",
+    "life_over_1": "max(life - 1, 0)",
+    "soft": "compound is SOFT",
+    "hard": "compound is HARD",
+    "can_finish": "(tyre_life + laps_remaining) / target_laps <= 1.2",
+    "final_laps": "laps_remaining <= 12",
+    "sc_lap_1": "SC call lap (neutral_lap_count 1)",
+    "sc_lap_1_x_life": "SC lap 1 x min(life, 1.5)",
+    "sc_lap_2+": "SC lap 2+",
+    "vsc_first_2_laps": "VSC lap 1 or 2",
+    "vsc_first_2_laps_x_life": "VSC lap 1-2 x min(life, 1.5)",
+    "behind_pitted_lag1": "car behind pitted last lap",
+    "ahead_pitted_lag1": "car ahead pitted last lap",
+    "rival_pitted_lag2": "car ahead or behind pitted 2 laps ago",
+    "teammate_pitted_last_lap": "teammate pitted last lap",
+    "free_stop": "last 10% of laps, green, top 10, gap behind > pit loss",
+    "pace_drop_0.5_1": "pace_drop_s in [0.5, 1)",
+    "pace_drop_1+": "pace_drop_s >= 1",
+    "stops_so_far": "stops already made",
+    "sc_gain": "max(neutralised_gain_s, 0) on an SC / VSC call lap"
+  },
+  "target_stint_laps": {
+    "global": {
+      "SOFT": 14.0,
+      "MEDIUM": 18.0,
+      "HARD": 22.5
+    },
+    "circuits": {
+      "Austin": {
+        "HARD": 20.6,
+        "MEDIUM": 18.8
+      },
+      "Baku": {
+        "HARD": 26.7,
+        "MEDIUM": 15.2
+      },
+      "Catalunya": {
+        "HARD": 21.9,
+        "MEDIUM": 22.1,
+        "SOFT": 16.4
+      },
+      "Hungaroring": {
+        "HARD": 26.8,
+        "MEDIUM": 18.8,
+        "SOFT": 11.9
+      },
+      "Imola": {
+        "HARD": 26.0,
+        "MEDIUM": 20.5,
+        "SOFT": 12.9
+      },
+      "Interlagos": {
+        "MEDIUM": 22.5,
+        "SOFT": 20.3
+      },
+      "Jeddah": {
+        "HARD": 23.0,
+        "MEDIUM": 16.3,
+        "SOFT": 14.2
+      },
+      "Las Vegas": {
+        "HARD": 20.4,
+        "MEDIUM": 13.6,
+        "SOFT": 12.8
+      },
+      "Lusail": {
+        "HARD": 19.6,
+        "MEDIUM": 18.0,
+        "SOFT": 14.5
+      },
+      "Melbourne": {
+        "HARD": 24.6,
+        "MEDIUM": 12.5,
+        "SOFT": 12.2
+      },
+      "Mexico City": {
+        "HARD": 31.4,
+        "MEDIUM": 25.1,
+        "SOFT": 13.7
+      },
+      "Miami": {
+        "HARD": 29.5,
+        "MEDIUM": 17.3,
+        "SOFT": 11.9
+      },
+      "Monte Carlo": {
+        "HARD": 30.5,
+        "MEDIUM": 23.5
+      },
+      "Montreal": {
+        "HARD": 24.5,
+        "MEDIUM": 18.0,
+        "SOFT": 13.6
+      },
+      "Monza": {
+        "HARD": 22.8,
+        "MEDIUM": 16.9
+      },
+      "Sakhir": {
+        "HARD": 19.7,
+        "MEDIUM": 17.3,
+        "SOFT": 14.8
+      },
+      "Shanghai": {
+        "HARD": 21.2,
+        "MEDIUM": 13.9,
+        "SOFT": 12.3
+      },
+      "Silverstone": {
+        "HARD": 21.1,
+        "MEDIUM": 22.7,
+        "SOFT": 17.0
+      },
+      "Singapore": {
+        "HARD": 27.2,
+        "MEDIUM": 24.8,
+        "SOFT": 13.5
+      },
+      "Spa-Francorchamps": {
+        "HARD": 20.0,
+        "MEDIUM": 13.2,
+        "SOFT": 10.3
+      },
+      "Spielberg": {
+        "HARD": 26.0,
+        "MEDIUM": 20.3
+      },
+      "Suzuka": {
+        "HARD": 18.0,
+        "MEDIUM": 17.3,
+        "SOFT": 11.1
+      },
+      "Yas Marina Circuit": {
+        "HARD": 23.2,
+        "MEDIUM": 15.3,
+        "SOFT": 15.0
+      },
+      "Zandvoort": {
+        "HARD": 25.7,
+        "MEDIUM": 24.3,
+        "SOFT": 14.2
+      }
+    }
+  },
+  "race_life": {
+    "sd": 0.29,
+    "noise_var": 0.1444
+  },
+  "compound_choice": {
+    "SOFT": {
+      "0-10": {
+        "SOFT": 6,
+        "MEDIUM": 2,
+        "HARD": 1
+      },
+      "11-20": {
+        "SOFT": 5,
+        "MEDIUM": 2,
+        "HARD": 1
+      },
+      "21-35": {
+        "SOFT": 4,
+        "MEDIUM": 10,
+        "HARD": 10
+      },
+      "36+": {
+        "SOFT": 14,
+        "MEDIUM": 65,
+        "HARD": 72
+      }
+    },
+    "MEDIUM": {
+      "0-10": {
+        "SOFT": 11,
+        "MEDIUM": 1,
+        "HARD": 1
+      },
+      "11-20": {
+        "SOFT": 32,
+        "MEDIUM": 8,
+        "HARD": 23
+      },
+      "21-35": {
+        "SOFT": 23,
+        "MEDIUM": 18,
+        "HARD": 162
+      },
+      "36+": {
+        "SOFT": 5,
+        "MEDIUM": 40,
+        "HARD": 330
+      }
+    },
+    "HARD": {
+      "0-10": {
+        "SOFT": 23,
+        "MEDIUM": 4,
+        "HARD": 1
+      },
+      "11-20": {
+        "SOFT": 21,
+        "MEDIUM": 46,
+        "HARD": 38
+      },
+      "21-35": {
+        "SOFT": 14,
+        "MEDIUM": 96,
+        "HARD": 124
+      },
+      "36+": {
+        "SOFT": 4,
+        "MEDIUM": 27,
+        "HARD": 29
+      }
+    }
+  },
+  "pace_drop_shares": [
+    [
+      0.918,
+      0.059,
+      0.023
+    ],
+    [
+      0.525,
+      0.304,
+      0.171
+    ],
+    [
+      0.294,
+      0.325,
+      0.381
+    ],
+    [
+      0.195,
+      0.271,
+      0.534
+    ],
+    [
+      0.175,
+      0.219,
+      0.606
+    ]
+  ],
+  "constraints": {
+    "max_stint_laps": null,
+    "min_stops": null,
+    "source": "max_stint_laps / min_stops are event mandates; none at Monza 2023-2024"
+  },
+  "max_stint_laps": {
+    "quantile": 0.975,
+    "prior_stints": 10,
+    "global": {
+      "SOFT": 28,
+      "MEDIUM": 35,
+      "HARD": 48
+    },
+    "circuits": {
+      "Austin": {
+        "HARD": 42,
+        "MEDIUM": 32,
+        "SOFT": 23
+      },
+      "Baku": {
+        "HARD": 50,
+        "MEDIUM": 22,
+        "SOFT": 18
+      },
+      "Catalunya": {
+        "HARD": 41,
+        "MEDIUM": 33,
+        "SOFT": 27
+      },
+      "Hungaroring": {
+        "HARD": 42,
+        "MEDIUM": 32,
+        "SOFT": 23
+      },
+      "Imola": {
+        "HARD": 51,
+        "MEDIUM": 37,
+        "SOFT": 23
+      },
+      "Interlagos": {
+        "MEDIUM": 33,
+        "SOFT": 29
+      },
+      "Jeddah": {
+        "HARD": 45,
+        "MEDIUM": 37,
+        "SOFT": 24
+      },
+      "Las Vegas": {
+        "HARD": 36,
+        "MEDIUM": 27,
+        "SOFT": 22
+      },
+      "Lusail": {
+        "HARD": 28,
+        "MEDIUM": 35,
+        "SOFT": 24
+      },
+      "Melbourne": {
+        "HARD": 36,
+        "MEDIUM": 28,
+        "SOFT": 23
+      },
+      "Mexico City": {
+        "HARD": 49,
+        "MEDIUM": 34,
+        "SOFT": 23
+      },
+      "Miami": {
+        "HARD": 50,
+        "MEDIUM": 34,
+        "SOFT": 28
+      },
+      "Monte Carlo": {
+        "HARD": 51,
+        "MEDIUM": 34,
+        "SOFT": 28
+      },
+      "Montreal": {
+        "HARD": 58,
+        "MEDIUM": 37,
+        "SOFT": 25
+      },
+      "Monza": {
+        "HARD": 41,
+        "MEDIUM": 26,
+        "SOFT": 26
+      },
+      "Sakhir": {
+        "HARD": 31,
+        "MEDIUM": 33,
+        "SOFT": 22
+      },
+      "Shanghai": {
+        "HARD": 40,
+        "MEDIUM": 28,
+        "SOFT": 25
+      },
+      "Silverstone": {
+        "HARD": 40,
+        "MEDIUM": 34,
+        "SOFT": 29
+      },
+      "Singapore": {
+        "HARD": 46,
+        "MEDIUM": 38,
+        "SOFT": 29
+      },
+      "Spa-Francorchamps": {
+        "HARD": 36,
+        "MEDIUM": 24,
+        "SOFT": 26
+      },
+      "Spielberg": {
+        "HARD": 36,
+        "MEDIUM": 31,
+        "SOFT": 24
+      },
+      "Suzuka": {
+        "HARD": 33,
+        "MEDIUM": 26,
+        "SOFT": 23
+      },
+      "Yas Marina Circuit": {
+        "HARD": 45,
+        "MEDIUM": 29,
+        "SOFT": 27
+      },
+      "Zandvoort": {
+        "HARD": 51,
+        "MEDIUM": 33,
+        "SOFT": 26
+      }
+    }
+  }
+}

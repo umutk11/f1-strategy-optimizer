@@ -120,13 +120,14 @@ def test_no_reaction_equals_fixed_plan(monza, seed):
 
 
 def test_cover_fires_when_threatened(monza, target_features):
-    # seed 28, LEC plans lap 26 (window 4): the car directly behind stops at
+    # seed 61 (seed 28 before the V3 rejoin terms changed the rivals' stops),
+    # LEC plans lap 26 (window 4): the car directly behind stops at
     # the end of lap 23 with a positive undercut threat on LEC
     setup, _ = monza
     base = plan(setup, ("MEDIUM", "HARD"), (26,))
-    assert stop_laps(run(setup, base, 28)) == [26]
+    assert stop_laps(run(setup, base, 61)) == [26]
 
-    covered = run(setup, policy(base, Reaction(window=4, cover=0.0)), 28)
+    covered = run(setup, policy(base, Reaction(window=4, cover=0.0)), 61)
     features = target_features[24]
     threat = value(features, THREAT_LAG_COLUMN)
     assert bool(np.asarray(features["behind_pitted_lag1"]).ravel()[0])
@@ -136,7 +137,7 @@ def test_cover_fires_when_threatened(monza, target_features):
     assert stop_laps(covered) == [24]
 
     target_features.clear()
-    not_enough = run(setup, policy(base, Reaction(window=4, cover=threat + 0.01)), 28)
+    not_enough = run(setup, policy(base, Reaction(window=4, cover=threat + 0.01)), 61)
     assert stop_laps(not_enough) == [26]
 
 
@@ -229,7 +230,7 @@ def test_rivals_draws_unchanged(monza, monkeypatch):
         return made
 
     monkeypatch.setattr(race_simulator, "car_streams", capture)
-    rngs = [np.random.default_rng(28), np.random.default_rng(28)]
+    rngs = [np.random.default_rng(61), np.random.default_rng(61)]
     results = [simulate_race(setup, rng, forced_strategies={DRIVER: p}) for rng, p in zip(rngs, (
         policy(base, Reaction(window=4, cover=0.0)), policy(base, ALL_OFF)))]
 
@@ -409,10 +410,10 @@ def test_dashboard_replays_a_reactive_policy_as_searched(monza, monkeypatch):
         return result
 
     monkeypatch.setattr(optimizer, "simulate_race", capture)
-    optimizer.run_strategy(setup, DRIVER, candidate, 28)
-    replay = dashboard.replay_race(setup, DRIVER, candidate, 28)
+    optimizer.run_strategy(setup, DRIVER, candidate, 61)
+    replay = dashboard.replay_race(setup, DRIVER, candidate, 61)
 
     assert stop_laps(replay) == stop_laps(searched[0]) == [24]
     # the base plan run fixed stops on its planned lap: the reaction made the difference
-    assert stop_laps(dashboard.replay_race(setup, DRIVER, dashboard.strategy_stints(setup, DRIVER, policy_id), 28)) \
+    assert stop_laps(dashboard.replay_race(setup, DRIVER, dashboard.strategy_stints(setup, DRIVER, policy_id), 61)) \
         == [26]

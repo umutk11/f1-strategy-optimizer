@@ -275,4 +275,11 @@ def refresh_stop_gain(laps, model=None, contexts=None, fresh=None):
             values[column].loc[race.index] = result[column]
     for column in STOP_GAIN_COLUMNS:
         laps[column] = values[column]
-    return add_threat_lag(laps)
+    laps = add_threat_lag(laps)
+    # the rejoin-projection features follow the same compound table
+    # (rejoin_data.add_rejoin_state rows only)
+    from src.rejoin_data import COST_COLUMNS, add_rejoin_features
+
+    if set(COST_COLUMNS.values()) <= set(laps.columns):
+        laps = add_rejoin_features(laps, contexts)
+    return laps

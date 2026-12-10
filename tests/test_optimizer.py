@@ -402,6 +402,8 @@ def pit_state(**overrides):
         "dry_compounds_used": 2, "stops_so_far": 1, "pace_drop_s": 0.0,
         # stop-gain input of the saved model (sc_gain; 0 on these green laps)
         "neutralised_gain_s": 0.0,
+        # rejoin-projection inputs of the saved model (docs/rejoin_model.md)
+        "rejoin_positions_lost": 3.0, "rejoin_traffic_cost_s": 0.0, "rejoin_clear_air": True,
     }
     return {**car, **overrides}
 

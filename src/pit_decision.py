@@ -133,6 +133,17 @@ TERMS = {
     "overcut": ("max(overcut_value_s, 0)", positive("overcut_value_s")),
     "sc_gain": ("max(neutralised_gain_s, 0) on an SC / VSC call lap",
                 lambda s: positive("neutralised_gain_s")(s) * neutral_call_lap(s)),
+    # rejoin projection (src.rejoin, src.rejoin_data): a stop now
+    "rejoin_positions_lost": ("projected positions lost at the rejoin",
+                              lambda s: stop_gain_input(s, "rejoin_positions_lost")),
+    "rejoin_traffic_cost_s": ("projected traffic cost over the horizon after the rejoin (s)",
+                              lambda s: stop_gain_input(s, "rejoin_traffic_cost_s")),
+    "rejoin_drs_train": ("the car ahead at the rejoin is in a DRS train",
+                         lambda s: np.asarray(s["rejoin_drs_train"], dtype=bool)),
+    "rejoin_clear_air": ("nobody within 2.5 s ahead at the rejoin",
+                         lambda s: np.asarray(s["rejoin_clear_air"], dtype=bool)),
+    "undercut_projected_ahead": ("the undercut margin with the projected traffic cost is > 0",
+                                 lambda s: np.asarray(s["undercut_projected_ahead"], dtype=bool)),
 }
 # the state key each stop-gain term reads (stop_gain_data.add_stop_gain)
 STOP_GAIN_INPUTS = {
@@ -143,6 +154,10 @@ STOP_GAIN_INPUTS = {
 }
 STOP_GAIN_TERMS = ["undercut_opportunity", "undercut_threat", "undercut_opportunity_x_life",
                    "undercut_threat_x_life", "undercut_open", "threat_open", "cover_threat", "overcut", "sc_gain"]
+# rejoin-projection terms (rejoin_data.REJOIN_COLUMNS): each reads the state key of its own name
+REJOIN_TERMS = ["rejoin_positions_lost", "rejoin_traffic_cost_s", "rejoin_drs_train", "rejoin_clear_air",
+                "undercut_projected_ahead"]
+STOP_GAIN_INPUTS.update({term: term for term in REJOIN_TERMS})
 
 # term groups, kept or dropped together during selection
 FEATURE_GROUPS = {
@@ -158,10 +173,13 @@ FEATURE_GROUPS = {
     "stops so far": ["stops_so_far"],
     # adopted by stop_gain_term_comparison (docs/stop_gain_model.md)
     "stop gain": ["sc_gain"],
+    # adopted by rejoin_term_comparison (docs/rejoin_model.md)
+    "rejoin": ["rejoin_positions_lost", "rejoin_traffic_cost_s", "rejoin_clear_air"],
 }
 FEATURES = [term for terms in FEATURE_GROUPS.values() for term in terms]
 # the Phase 7c model, the reference of the stop-gain comparison
-PHASE_7C_FEATURES = [term for group, terms in FEATURE_GROUPS.items() if group != "stop gain" for term in terms]
+PHASE_7C_FEATURES = [term for group, terms in FEATURE_GROUPS.items() if group not in ("stop gain", "rejoin")
+                     for term in terms]
 # SC / VSC term sets compared out of sample (Phase 7c); the first is Phase 7b
 NEUTRAL_TERM_CANDIDATES = {
     "SC laps 1-2 pooled (7b)": ["sc_first_2_laps", "sc_first_2_laps_x_life", "sc_later",
@@ -189,6 +207,22 @@ STOP_GAIN_CANDIDATES = {
     "+ SC / VSC call-lap gain": PHASE_7C_FEATURES + ["sc_gain"],
     "+ all stop-gain terms": PHASE_7C_FEATURES + [
         "undercut_opportunity", "undercut_threat", "cover_threat", "overcut", "sc_gain"],
+}
+
+# the V2 model (Phase 7c + sc_gain), the reference of the rejoin comparison
+V2_FEATURES = PHASE_7C_FEATURES + ["sc_gain"]
+# Rejoin-projection term sets compared out of sample against the V2 model
+REJOIN_CANDIDATES = {
+    "V2 (current)": V2_FEATURES,
+    "+ positions lost": V2_FEATURES + ["rejoin_positions_lost"],
+    "+ traffic cost": V2_FEATURES + ["rejoin_traffic_cost_s"],
+    "+ DRS train": V2_FEATURES + ["rejoin_drs_train"],
+    "+ clear air": V2_FEATURES + ["rejoin_clear_air"],
+    "+ undercut projected ahead": V2_FEATURES + ["undercut_projected_ahead"],
+    "+ all rejoin terms": V2_FEATURES + REJOIN_TERMS,
+    # the terms that pass on their own (docs/rejoin_model.md), together
+    "+ adopted (positions lost, traffic cost, clear air)": V2_FEATURES + [
+        "rejoin_positions_lost", "rejoin_traffic_cost_s", "rejoin_clear_air"],
 }
 
 
@@ -645,14 +679,16 @@ def stop_gain_splits(laps, fold_of, all_laps=None, contexts=None, fresh=None):
 
 
 def stop_gain_term_comparison(laps, fold_of, candidates=STOP_GAIN_CANDIDATES, all_laps=None,
-                              draws=SIM_DRAWS, seed=SEED, replay=True):
+                              draws=SIM_DRAWS, seed=SEED, replay=True, real_reference=False):
     # Each stop-gain term set against the first (the Phase 7c model): per-lap
     # CV log-loss (held-out race at u = 0), held-out race log-likelihood per
     # lap (5-fold and each season held out), the race log-likelihood gain in
     # each split with the standard error of its race-level paired difference,
     # and, with all_laps (stop_gain_data.add_stop_gain_state), the replay
     # check of the 5-fold models (one seed for every set) and the acceptance
-    # rule of spec section 7.
+    # rule of spec section 7. real_reference: the replay rows are judged
+    # against the real data (replay_within_real_noise, V3 spec section 7)
+    # instead of against the first set.
     contexts = fresh = None
     if all_laps is not None:
         from src.fresh_tyre import load_fresh_tyre
@@ -662,7 +698,7 @@ def stop_gain_term_comparison(laps, fold_of, candidates=STOP_GAIN_CANDIDATES, al
     splits = stop_gain_splits(laps, fold_of, all_laps, contexts, fresh)
     names = list(dict.fromkeys(name for name, _, _ in splits))
     sim = simulation_laps(all_laps) if all_laps is not None and replay else None
-    rows, per_race = {}, {}
+    rows, per_race, real = {}, {}, None
     for candidate, terms in candidates.items():
         races = {name: [] for name in names}
         y, p, fold_models = [], [], []
@@ -689,7 +725,8 @@ def stop_gain_term_comparison(laps, fold_of, candidates=STOP_GAIN_CANDIDATES, al
             rng = np.random.default_rng(seed)
             parts = [simulate_races(sim, model, held_out, rng, draws, contexts, fresh)
                      for model, held_out in fold_models]
-            simulated = compare_strategies(*[pd.concat(frames) for frames in zip(*parts)])["simulated"]
+            compared = compare_strategies(*[pd.concat(frames) for frames in zip(*parts)])
+            simulated, real = compared["simulated"], compared["real"]
             for replay_row in REPLAY_SHARE_ROWS + REPLAY_FIRST_STOP_ROWS + REPLAY_NEUTRAL_ROWS + [
                     REPLAY_SC_CALL_ROW, "sc_stops_on_sc_lap_2_%", "sc_stops_on_sc_lap_3+_%", "mean_stops"]:
                 row[f"replay_{replay_row}"] = simulated[replay_row]
@@ -699,23 +736,42 @@ def stop_gain_term_comparison(laps, fold_of, candidates=STOP_GAIN_CANDIDATES, al
     if sim is not None:
         replay_table = table.filter(like="replay_").rename(columns=lambda c: c.removeprefix("replay_"))
         reference_row = replay_table.iloc[0]
-        table["replay_within_noise"] = [replay_within_noise(replay_table.loc[name], reference_row)
-                                        for name in table.index]
+        if real_reference:
+            table["replay_within_noise"] = [replay_within_real_noise(replay_table.loc[name], reference_row, real)
+                                            for name in table.index]
+            table.attrs["real"] = {key: float(value) for key, value in real.items()}
+        else:
+            table["replay_within_noise"] = [replay_within_noise(replay_table.loc[name], reference_row)
+                                            for name in table.index]
         table["accepted"] = table["likelihood_improves"] & table["replay_within_noise"]
     return table
 
 
-def adopted_stop_gain_terms(table, candidates=STOP_GAIN_CANDIDATES):
+def rejoin_term_comparison(laps, fold_of, candidates=REJOIN_CANDIDATES, all_laps=None, draws=SIM_DRAWS, seed=SEED,
+                           replay=True):
+    # The V2 protocol for the rejoin-projection terms (V3 Task 3): each set
+    # against the V2 model in 5-fold and both cross-season splits, and the
+    # replay check judged against the real data (V3 spec section 7). all_laps:
+    # stop_gain_data.add_stop_gain_state + rejoin_data.add_rejoin_state rows.
+    return stop_gain_term_comparison(laps, fold_of, candidates, all_laps, draws, seed, replay, real_reference=True)
+
+
+def adopted_rejoin_terms(table, candidates=REJOIN_CANDIDATES):
+    return adopted_stop_gain_terms(table, candidates, base=V2_FEATURES)
+
+
+def adopted_stop_gain_terms(table, candidates=STOP_GAIN_CANDIDATES, base=PHASE_7C_FEATURES):
     # Spec section 7 is read per feature: a stop-gain term is kept only if
-    # the set that adds it alone to the Phase 7c model passes the rule. A
-    # multi-term set that passes does not carry terms that fail on their own.
+    # the set that adds it alone to the base model (Phase 7c) passes the
+    # rule. A multi-term set that passes does not carry terms that fail on
+    # their own.
     if "accepted" not in table:
         return []
     kept = []
     for name, terms in candidates.items():
-        added = [t for t in terms if t not in PHASE_7C_FEATURES]
-        alone = len(added) == 1 and len(terms) == len(PHASE_7C_FEATURES) + 1
-        if alone and bool(table.loc[name, "accepted"]):
+        added = [t for t in terms if t not in base]
+        alone = len(added) == 1 and len(terms) == len(base) + 1
+        if alone and name in table.index and bool(table.loc[name, "accepted"]):
             kept += added
     return kept
 
@@ -735,6 +791,10 @@ def group_ablation(laps):
 
 def uses_stop_gain(model):
     return any(term in STOP_GAIN_TERMS for term in model["coefficients"])
+
+
+def uses_rejoin(model):
+    return any(term in REJOIN_TERMS for term in model["coefficients"])
 
 
 def replay_stop_gain(lap, compound, tyre_life, used, model, context, fresh):
@@ -759,12 +819,16 @@ def simulate_driver(driver_laps, model, rng, draws=SIM_DRAWS, life_factor=1.0, c
     # with stop-gain terms gets them from the replayed tyres against the real
     # neighbours (driver_laps from stop_gain_data.add_stop_gain; context: the
     # race's entry of stop_gain_data.race_contexts; fresh: fresh-tyre params).
+    # A model with rejoin terms gets them from the real field at the start of
+    # the lap and the replayed tyres (rejoin_data.replay_rejoin; driver_laps
+    # also from rejoin_data.add_rejoin_state).
     first = driver_laps.iloc[0]
     compound = np.full(draws, first["compound"], dtype=object)
     tyre_life = np.full(draws, first["tyre_life"], dtype=float)
     stops = np.zeros(draws, dtype=int)
     used = [{first["compound"]} for _ in range(draws)]
     stop_gain_on = uses_stop_gain(model)
+    rejoin_on = uses_rejoin(model)
     threat_lag = np.zeros(draws)
     records = []
     for lap in driver_laps.itertuples(index=False):
@@ -780,10 +844,14 @@ def simulate_driver(driver_laps, model, rng, draws=SIM_DRAWS, life_factor=1.0, c
             "dry_compounds_used": np.array([len(u) for u in used]), "stops_so_far": stops,
             "pace_drop_s": sample_pace_drop(tyre_life / targets, model, rng),
         }
-        if stop_gain_on:
+        if stop_gain_on or rejoin_on:
             gain = replay_stop_gain(lap, compound, tyre_life, used, model, context, fresh)
             state.update(gain, threat_behind_lag1_s=threat_lag)
             threat_lag = gain["undercut_threat_behind_s"]
+        if rejoin_on:
+            from src.rejoin_data import replay_rejoin
+
+            state.update(replay_rejoin(lap, compound, used, gain, model, context))
         pit = decide_pit(state, model, rng)
         for draw in np.flatnonzero(pit):
             records.append({"draw": draw, "lap": lap.lap_number, "race_fraction": lap.lap_number / lap.race_laps,
@@ -862,7 +930,7 @@ def compare_strategies(sim_counts, sim_stops, real_counts, real_stops):
 
 def simulation_check(all_laps, laps, fold_of, rng, draws=SIM_DRAWS, terms=FEATURES, contexts=None, fresh=None):
     # all_laps: with stop_gain_data.add_stop_gain when `terms` has stop-gain terms
-    if any(term in STOP_GAIN_TERMS for term in terms):
+    if any(term in STOP_GAIN_TERMS + REJOIN_TERMS for term in terms):
         from src.fresh_tyre import load_fresh_tyre
         from src.stop_gain_data import race_contexts
 
@@ -892,6 +960,21 @@ def replay_within_noise(row, reference):
     checks = [abs(row[r] - reference[r]) <= REPLAY_TOLERANCE["share"] for r in REPLAY_SHARE_ROWS]
     checks += [abs(row[r] - reference[r]) <= REPLAY_TOLERANCE["first_stop"] for r in REPLAY_FIRST_STOP_ROWS]
     checks += [abs(row[r] - reference[r]) <= REPLAY_TOLERANCE["neutral"] for r in REPLAY_NEUTRAL_ROWS]
+    checks.append(row[REPLAY_SC_CALL_ROW] >= MIN_SC_CALL_SHARE)
+    return bool(all(checks))
+
+
+def replay_within_real_noise(row, reference, real):
+    # V3 spec section 7: the real data is the reference. A row may move
+    # toward the real value freely; it fails only if it ends further from the
+    # real value than the reference model by more than the row's noise. The
+    # SC call-lap share must stay at 58% or more.
+    def no_further(rows, tolerance):
+        return [abs(row[r] - real[r]) - abs(reference[r] - real[r]) <= tolerance for r in rows]
+
+    checks = no_further(REPLAY_SHARE_ROWS, REPLAY_TOLERANCE["share"])
+    checks += no_further(REPLAY_FIRST_STOP_ROWS, REPLAY_TOLERANCE["first_stop"])
+    checks += no_further(REPLAY_NEUTRAL_ROWS, REPLAY_TOLERANCE["neutral"])
     checks.append(row[REPLAY_SC_CALL_ROW] >= MIN_SC_CALL_SHARE)
     return bool(all(checks))
 
@@ -942,12 +1025,30 @@ def stop_gain_report(table):
     print(f"\nStop-gain terms that pass on their own: {adopted or 'none'}")
 
 
+def rejoin_report(table):
+    columns = {f"race_{name}": f"race {name}" for name in (f"{CV_FOLDS}-fold", "2023->2024", "2024->2023")}
+    gains = table.filter(like="gain_")
+    show("Rejoin term sets: held-out race log-likelihood (minus, per lap) and gain over V2 (SE)",
+         table[["terms", "cv_log_loss", *columns]].astype(float).rename(columns=columns).join(gains.astype(float)), 5)
+    replay = table.filter(like="replay_").drop(columns="replay_within_noise", errors="ignore")
+    replay = replay.astype(float).rename(columns=lambda c: c.removeprefix("replay_"))
+    if "real" in table.attrs:
+        replay.loc["Real"] = pd.Series(table.attrs["real"]).reindex(replay.columns)
+    show("Rejoin term sets: replay check (held-out races, 5-fold models)", replay, 3)
+    show("Rejoin term sets: acceptance (V3 spec section 7, real-data reference)",
+         table[["likelihood_improves", "replay_within_noise", "accepted"]], 3)
+    adopted = adopted_rejoin_terms(table)
+    print(f"\nRejoin terms that pass on their own: {adopted or 'none'}")
+
+
 def main():
+    from src.rejoin_data import add_rejoin_state
     from src.stop_gain_data import add_stop_gain_state, race_contexts, refresh_stop_gain
 
     all_laps = pd.read_csv(LAPS_PATH)
     contexts = race_contexts(all_laps)
-    all_laps = refresh_stop_gain(add_stop_gain_state(all_laps, contexts), None, contexts)
+    state = add_rejoin_state(add_stop_gain_state(all_laps, contexts), contexts)
+    all_laps = refresh_stop_gain(state, None, contexts)
     laps = model_laps(all_laps)
     y = laps["pitted_this_lap"].to_numpy()
     print(f"Model rows: {len(laps)} laps, {int(y.sum())} stops, {laps['race_id'].nunique()} races")
@@ -977,6 +1078,7 @@ def main():
     show("SC / VSC term sets (log-loss per lap; race gain = 5-fold race log-likelihood vs the first set)",
          neutral_term_comparison(laps, fold_of), 5)
     stop_gain_report(stop_gain_term_comparison(laps, fold_of, all_laps=all_laps))
+    rejoin_report(rejoin_term_comparison(laps, fold_of, all_laps=all_laps))
     show("Calibration (CV predictions, deciles)", calibration_table(y, p_full), 2)
     show("Feature group ablation (CV log-loss without the group)", group_ablation(laps), 4)
 

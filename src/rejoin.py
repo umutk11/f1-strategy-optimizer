@@ -74,18 +74,23 @@ def default_overtake_model():
 
 def passes(gap_s, pace_advantage_s, defender_in_train, drs_enabled, overtake, overtake_factor):
     # the pass rule: within attack range and at least even odds per lap
+    # (the odds are only computed for the rows within range)
     gap_s = np.asarray(gap_s, dtype=float)
     in_range = gap_s <= MAX_ATTACK_GAP_S
-    gap = np.where(in_range, gap_s, MAX_ATTACK_GAP_S)
+    out = np.zeros(gap_s.shape, dtype=bool)
+    if not in_range.any():
+        return out
+    gap = gap_s[in_range]
     probability = overtake_probability({
         "gap_s": gap,
-        "pace_advantage_s": np.asarray(pace_advantage_s, dtype=float),
+        "pace_advantage_s": np.broadcast_to(np.asarray(pace_advantage_s, dtype=float), gap_s.shape)[in_range],
         "tyre_age_diff": 0.0,
         "drs_available": (gap < DRS_GAP_S) & drs_enabled,
-        "defender_drs_available": np.asarray(defender_in_train) & drs_enabled,
+        "defender_drs_available": np.broadcast_to(np.asarray(defender_in_train), gap_s.shape)[in_range] & drs_enabled,
         "circuit_overtake_factor": overtake_factor,
     }, overtake)
-    return in_range & (np.asarray(probability) >= PASS_ODDS)
+    out[in_range] = np.asarray(probability) >= PASS_ODDS
+    return out
 
 
 def nearest_ahead(candidates, times, reference):
@@ -110,8 +115,8 @@ def field_losses(start, expected, holder, group, follow, drs_enabled, overtake, 
     advantage = expected[ahead] - expected
     passed = has & passes(gap, advantage, in_train[ahead], drs_enabled, overtake, overtake_factor)
     reachable = np.where(has, gap, 0.0)
-    base = np.where(passed, follow_loss(reachable, 0.0, 0.0, follow),
-                    follow_loss(reachable, advantage, 0.0, follow, rejoining))
+    # a passing car loses the dirty air only: pace advantage 0
+    base = follow_loss(reachable, np.where(passed, 0.0, advantage), 0.0, follow, rejoining)
     weight = np.where(passed, 0.0, follow_weight(reachable, follow))
     base, weight = np.where(has, base, 0.0), np.where(has, weight, 0.0)
     loss = np.zeros(n)
@@ -178,14 +183,21 @@ def project_rejoin(order_start_s, expected_lap_s, on_lead_lap, in_pit, stopping,
     for lap in range(1, horizon + 1):
         green = lap > neutral
         index, has = nearest_ahead(unpassed, line, t)
+        if not has.any():
+            # nobody left to meet: the rest of the horizon costs nothing
+            break
         gap = np.where(has, t - line[rows, index], 0.0)
         advantage = expected[index] - new_lap
         meets = has & green
-        passed = meets & passes(gap, advantage, in_train[index], drs_enabled, overtake, overtake_factor)
+        passed = meets.copy()
+        if meets.any():
+            passed &= passes(gap, advantage, in_train[index], drs_enabled, overtake, overtake_factor)
         held = meets & ~passed
+        # a pass costs the dirty air only (pace advantage and holder's loss 0);
         # the horizon lies within REJOIN_FOLLOW_LAPS after the out-lap
-        held_loss = follow_loss(gap, advantage, field_loss[index], follow, rejoining=lap <= REJOIN_FOLLOW_LAPS)
-        lap_cost = np.where(passed, follow_loss(gap, 0.0, 0.0, follow), np.where(held, held_loss, 0.0))
+        lap_cost = np.where(meets, follow_loss(gap, np.where(passed, 0.0, advantage),
+                                               np.where(passed, 0.0, field_loss[index]), follow,
+                                               rejoining=lap <= REJOIN_FOLLOW_LAPS), 0.0)
         next_line = line + np.where(green[:, None], expected + field_loss, 0.0)
         end = t + np.where(green, new_lap + lap_cost, 0.0)
         holder_end = next_line[rows, index]

@@ -907,3 +907,28 @@ def test_adopted_fresh_tyre_delta_is_on_the_laps_after_the_out_lap():
     assert difference.loc[6] == pytest.approx(-1.0)
     assert difference.loc[7] == pytest.approx(-0.5)
     assert difference.loc[[2, 3, 4, 5, 8]].abs().max() == pytest.approx(0.0)
+
+
+def test_rejoin_terms_are_fed_and_draw_nothing(monkeypatch, monza_setup):
+    # a pit model with the rejoin terms at weight 0 races exactly as the model
+    # without them (the projection draws nothing), and is fed finite values
+    from dataclasses import replace
+
+    from src.pit_decision import REJOIN_TERMS
+
+    model = monza_setup.pit_model
+    without = {**model, "coefficients": {t: w for t, w in model["coefficients"].items() if t not in REJOIN_TERMS}}
+    zero = {**model, "coefficients": {**without["coefficients"], **{t: 0.0 for t in REJOIN_TERMS}}}
+    base = simulate_race(replace(monza_setup, pit_model=without), np.random.default_rng(3))
+    calls = record_features(monkeypatch)
+    with_terms = simulate_race(replace(monza_setup, pit_model=zero), np.random.default_rng(3))
+
+    pd.testing.assert_frame_equal(base.snapshots, with_terms.snapshots)
+    pd.testing.assert_frame_equal(base.pit_log, with_terms.pit_log)
+    fed = 0
+    for lap, (drivers, features) in calls.items():
+        for term in REJOIN_TERMS:
+            values = np.asarray(features[term], dtype=float)
+            assert values.shape == (len(drivers),) and np.isfinite(values).all(), (lap, term)
+        fed += lap > 1 and np.any(features["rejoin_positions_lost"] > 0)
+    assert fed > 0

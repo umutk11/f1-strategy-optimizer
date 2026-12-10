@@ -62,6 +62,13 @@ def synthetic_laps(rows=20_000, seed=1):
         "overcut_value_s": rng.normal(-3, 3, rows),
         "neutralised_gain_s": np.where(sc, rng.uniform(5, 12, rows), rng.uniform(0, 2, rows)),
     })
+    # rejoin projection, from its own stream so the columns above keep their draws
+    extra = np.random.default_rng(seed + 1000)
+    laps["rejoin_positions_lost"] = extra.integers(0, 15, rows).astype(float)
+    laps["rejoin_traffic_cost_s"] = np.maximum(extra.normal(0.5, 1.0, rows), -0.5)
+    laps["rejoin_drs_train"] = extra.random(rows) < 0.04
+    laps["rejoin_clear_air"] = extra.random(rows) < 0.7
+    laps["undercut_projected_ahead"] = extra.random(rows) < 0.13
     logit = -6 + 0.2 * tyre_life + 3 * (sc_lap == 1)
     laps["pitted_this_lap"] = rng.random(rows) < 1 / (1 + np.exp(-logit))
     laps["next_compound"] = np.where(laps["pitted_this_lap"], rng.choice(["MEDIUM", "HARD"], rows), None)
@@ -83,6 +90,8 @@ def state(**overrides):
         "dry_compounds_used": 2, "stops_so_far": 1, "pace_drop_s": 0.0,
         "undercut_margin_ahead_s": -2.0, "undercut_threat_behind_s": -2.0, "threat_behind_lag1_s": -2.0,
         "overcut_value_s": -3.0, "neutralised_gain_s": 1.0,
+        "rejoin_positions_lost": 4.0, "rejoin_traffic_cost_s": 0.0, "rejoin_drs_train": False,
+        "rejoin_clear_air": True, "undercut_projected_ahead": False,
     }
     car.update(overrides)
     return car
@@ -118,7 +127,8 @@ def test_sc_call_lap_has_its_own_term(model):
 
 
 STOP_GAIN_KEYS = ("undercut_margin_ahead_s", "undercut_threat_behind_s", "threat_behind_lag1_s", "overcut_value_s",
-                  "neutralised_gain_s")
+                  "neutralised_gain_s", "rejoin_positions_lost", "rejoin_traffic_cost_s", "rejoin_drs_train",
+                  "rejoin_clear_air", "undercut_projected_ahead")
 
 
 def without_stop_gain(car):
@@ -128,7 +138,9 @@ def without_stop_gain(car):
 def test_stop_gain_group_is_in_the_model(model):
     # only the SC / VSC call-lap gain passes the acceptance rule on its own
     assert FEATURE_GROUPS["stop gain"] == ["sc_gain"]
-    assert FEATURES == PHASE_7C_FEATURES + FEATURE_GROUPS["stop gain"]
+    # the rejoin terms that pass on their own (docs/rejoin_model.md)
+    assert FEATURE_GROUPS["rejoin"] == ["rejoin_positions_lost", "rejoin_traffic_cost_s", "rejoin_clear_air"]
+    assert FEATURES == PHASE_7C_FEATURES + FEATURE_GROUPS["stop gain"] + FEATURE_GROUPS["rejoin"]
 
 
 def test_a_model_with_a_stop_gain_term_needs_its_input(model):

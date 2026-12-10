@@ -49,6 +49,7 @@ from src.pit_decision import (
     load_model,
     sample_race_life_factor,
     target_laps,
+    uses_rejoin,
     with_max_stint_limits,
 )
 from src.pit_model import sample_pit_loss, split_pit_loss
@@ -62,8 +63,11 @@ from src.safety_car import (
     sample_neutralisations,
     sample_restart_gaps,
 )
+from src.rejoin import project_rejoin
+from src.rejoin_data import (HORIZON_MIDDLE, REJOIN_COLUMNS, ahead_known, expected_neutral_laps, projected_ahead,
+                             set_lap_delta)
 from src.stop_gain import stop_gain
-from src.stop_gain_data import STOP_GAIN_COLUMNS, THREAT_LAG_COLUMN, rejoin_gaps, stop_gain_features, stop_gain_state
+from src.stop_gain_data import STOP_GAIN_COLUMNS, THREAT_LAG_COLUMN, rejoin_gaps, stop_gain_state
 from src.strategy import MIN_FIRST_STOP_LAP, as_stints, pit_laps, strategy_from_pit_log, validate_strategy
 from src.strategy_generator import sc_stop_min_laps, setup_bounds
 
@@ -598,6 +602,62 @@ def stop_gain_inputs(setup, race, cars, starts, used, laps_remaining, loss_facto
     return own
 
 
+def rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context):
+    # The rejoin-projection terms (rejoin_data) of the deciding cars, built
+    # from the start-of-lap field as the pit dataset builds them: expected
+    # laps at the horizon's middle, the lead lap, the cars on their out-lap,
+    # the field's rejoin laps, the expected neutral laps and the stop's loss.
+    # Deterministic: no random draw.
+    lap = race.current_lap
+    n = len(cars)
+    out = {"rejoin_positions_lost": np.zeros(n), "rejoin_traffic_cost_s": np.zeros(n),
+           "rejoin_drs_train": np.zeros(n, dtype=bool), "rejoin_clear_air": np.zeros(n, dtype=bool)}
+    if lap > 1 and n:
+        by_driver = {car.driver: car for car in race.cars}
+        order = sorted(starts, key=lambda driver: starts[driver]["start_s"])
+        field = [by_driver[driver] for driver in order]
+        pace = setup.pace_model
+        start = np.array([starts[driver]["start_s"] for driver in order], dtype=float)
+
+        def clean_lap(driver, compound, tyre_life):
+            # predict_lap_time without the fuel term, which is the same for
+            # every car on the lap and cancels in the projection
+            return (pace.driver_base_pace[driver] + pace.compound_offset[compound]
+                    + pace.degradation_rate[compound] * tyre_life)
+
+        expected = np.array([clean_lap(car.driver, car.compound, car.tyre_age + HORIZON_MIDDLE) for car in field])
+        since = [laps_since_out_lap(car, lap) for car in field]
+        new = [c if c in pace.compound_offset else car.compound for car, c in zip(cars, state["new_compound"])]
+        delta = {c: set_lap_delta(setup.fresh_tyre, c) for c in set(new)}
+        new_lap = np.array([clean_lap(car.driver, c, HORIZON_MIDDLE) + delta[c] for car, c in zip(cars, new)])
+        status = race.track_status.lower()
+        if status in ("sc", "vsc"):
+            durations = (setup.safety_car or load_safety_car_model())["duration"]
+            neutral = np.full(n, expected_neutral_laps(np.array([status], dtype=object),
+                                                       np.array([race.neutral_lap_count]), durations)[0])
+        else:
+            neutral = np.zeros(n, dtype=int)
+        index = {driver: i for i, driver in enumerate(order)}
+        result = project_rejoin(
+            order_start_s=start - start.min(), expected_lap_s=expected,
+            on_lead_lap=np.array([car.laps_down == 0 for car in field]),
+            in_pit=np.array([driver in pitted.get(lap - 1, set()) for driver in order]),
+            stopping=np.array([index[car.driver] for car in cars]), pit_loss_s=own["stop_pit_loss_s"],
+            new_lap_s=new_lap, neutral_laps=neutral, follow=context["follow"], drs_enabled=True,
+            overtake=setup.overtake_model, overtake_factor=setup.circuit.get("overtake_factor", 1.0),
+            rejoining=np.array([s is not None and 1 <= s + HORIZON_MIDDLE <= REJOIN_FOLLOW_LAPS for s in since]))
+        out = {"rejoin_positions_lost": result["positions_lost"].astype(float),
+               "rejoin_traffic_cost_s": result["traffic_cost_s"], "rejoin_drs_train": result["drs_train_ahead"],
+               "rejoin_clear_air": result["clear_air"]}
+    out["undercut_projected_ahead"] = np.zeros(n, dtype=bool)
+    if "undercut_projected_ahead" in setup.pit_model["coefficients"]:
+        known = ahead_known(own["compound"], own["ahead_compound"], own["gap_ahead"], own["ahead_same_lap"],
+                            own["laps_remaining"], context["pace"])
+        out["undercut_projected_ahead"] = projected_ahead(gain["undercut_margin_ahead_s"], gain["rejoin_cost_s"],
+                                                          out["rejoin_traffic_cost_s"], known)
+    return out
+
+
 def pit_features(setup, race, cars, history, pitted, used, stint_times, life_factor=1.0, loss_factor=1.0,
                  threats=None, context=None, next_compounds=None):
     # life_factor: this race's tyre life (pit_decision.sample_race_life_factor);
@@ -649,16 +709,18 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
     if setup.use_stop_gain:
         own = stop_gain_inputs(setup, race, cars, starts, used, features["laps_remaining"], loss_factor)
         context = context or stop_gain_context(setup)
+        # stop_gain_features, with the plan's next compounds where known
+        state = stop_gain_state(own, setup.pit_model)
         if next_compounds:
-            state = stop_gain_state(own, setup.pit_model)
             state["new_compound"] = np.array([next_compounds.get(car.driver, compound)
                                               for car, compound in zip(cars, state["new_compound"])], dtype=object)
-            gain = stop_gain(state, context["pace"], setup.fresh_tyre, context["follow"])
-        else:
-            gain = stop_gain_features(own, setup.pit_model, context, setup.fresh_tyre)
+        gain = stop_gain(state, context["pace"], setup.fresh_tyre, context["follow"])
         features.update({key: value for key, value in own.items() if key not in features})
+        if uses_rejoin(setup.pit_model):
+            features.update(rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context))
     else:
         gain = {column: np.zeros(len(cars)) for column in STOP_GAIN_COLUMNS}
+        features.update({column: np.zeros(len(cars)) for column in REJOIN_COLUMNS})
     features.update(gain)
     lag = (threats or {}).get(lap - 1, {})
     features[THREAT_LAG_COLUMN] = np.array([lag.get(car.driver, 0.0) for car in cars], dtype=float)
