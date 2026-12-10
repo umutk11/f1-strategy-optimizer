@@ -29,7 +29,8 @@ pace advantage = holder's expected lap - new_lap_s.
   pace advantage). That is the pace advantage above the model's hold-up
   threshold. A pass costs the dirty air of the lap, follow_loss(g, 0, 0), as
   in resolve_traffic, and that car holds it up no more.
-- No pass: follow_loss(g, pace advantage, holder's loss). The holder's loss
+- No pass: follow_loss(g, pace advantage, holder's loss, rejoining=True): the
+  horizon lies within REJOIN_FOLLOW_LAPS after the out-lap. The holder's loss
   per lap is its own follow loss behind its holder at the start-of-lap gaps,
   front to back (a DRS train passes its leader's delay back), with the same
   pass rule. The car may not cross the line closer behind than the smallest
@@ -47,8 +48,8 @@ from functools import lru_cache
 import numpy as np
 
 from src.overtake_data import DRS_GAP_S
-from src.overtake_model import (FOLLOW_GAP_QUANTILES_S, GAP_LEVELS, MAX_ATTACK_GAP_S, follow_loss, follow_weight,
-                                load_overtake_model, overtake_probability)
+from src.overtake_model import (FOLLOW_GAP_QUANTILES_S, GAP_LEVELS, MAX_ATTACK_GAP_S, REJOIN_FOLLOW_LAPS, follow_loss,
+                                follow_weight, load_overtake_model, overtake_probability)
 
 HORIZON_LAPS = 3
 # a projected pass is the pass draw's median outcome
@@ -95,10 +96,12 @@ def nearest_ahead(candidates, times, reference):
     return index, ahead.any(axis=1)
 
 
-def field_losses(start, expected, holder, group, follow, drs_enabled, overtake, overtake_factor):
+def field_losses(start, expected, holder, group, follow, drs_enabled, overtake, overtake_factor, rejoining=None):
     # per car: its holder ahead, whether it is within DRS range of it (it is
-    # in a DRS train for the car behind) and its loss per lap behind it
+    # in a DRS train for the car behind) and its loss per lap behind it.
+    # rejoining (bool per car, None = none): follow_loss's rejoin term
     n = len(start)
+    rejoining = np.zeros(n, dtype=bool) if rejoining is None else np.asarray(rejoining, dtype=bool)
     same = holder[None, :] & (group[None, :] == group[:, None]) & ~np.eye(n, dtype=bool)
     ahead, has = nearest_ahead(same, np.broadcast_to(start, (n, n)), start)
     has &= holder
@@ -108,7 +111,7 @@ def field_losses(start, expected, holder, group, follow, drs_enabled, overtake, 
     passed = has & passes(gap, advantage, in_train[ahead], drs_enabled, overtake, overtake_factor)
     reachable = np.where(has, gap, 0.0)
     base = np.where(passed, follow_loss(reachable, 0.0, 0.0, follow),
-                    follow_loss(reachable, advantage, 0.0, follow))
+                    follow_loss(reachable, advantage, 0.0, follow, rejoining))
     weight = np.where(passed, 0.0, follow_weight(reachable, follow))
     base, weight = np.where(has, base, 0.0), np.where(has, weight, 0.0)
     loss = np.zeros(n)
@@ -120,7 +123,8 @@ def field_losses(start, expected, holder, group, follow, drs_enabled, overtake, 
 
 
 def project_rejoin(order_start_s, expected_lap_s, on_lead_lap, in_pit, stopping, pit_loss_s, new_lap_s,
-                   neutral_laps, follow, drs_enabled, horizon=HORIZON_LAPS, overtake=None, overtake_factor=1.0):
+                   neutral_laps, follow, drs_enabled, horizon=HORIZON_LAPS, overtake=None, overtake_factor=1.0,
+                   rejoining=None):
     """Projected rejoin of each stopping car (see the module docstring).
 
     order_start_s, expected_lap_s, on_lead_lap, in_pit: one entry per running
@@ -128,7 +132,12 @@ def project_rejoin(order_start_s, expected_lap_s, on_lead_lap, in_pit, stopping,
     the SC/VSC factor), new_lap_s, neutral_laps (0..horizon): one per
     stopping car. follow: overtake_model.circuit_follow_params. overtake:
     the pass model (config/overtake_model.json when None); overtake_factor:
-    the circuit's odds factor (1 = average circuit).
+    the circuit's odds factor (1 = average circuit; callers pass
+    overtake_model.circuit_overtake_factor for the real circuit). rejoining:
+    bool per running car (None = all False), the field's cars within
+    REJOIN_FOLLOW_LAPS after their out-lap, for their own follow losses. The
+    stopping car is always rejoining: every horizon lap is within
+    REJOIN_FOLLOW_LAPS after its out-lap.
     """
     start = np.asarray(order_start_s, dtype=float)
     expected = np.asarray(expected_lap_s, dtype=float)
@@ -156,7 +165,8 @@ def project_rejoin(order_start_s, expected_lap_s, on_lead_lap, in_pit, stopping,
     position = 1 + (~pit[None, :] & (np.arange(n)[None, :] < cars[:, None])).sum(axis=1)
 
     holder = ~pit
-    field_loss, in_train = field_losses(start, expected, holder, lead, follow, drs_enabled, overtake, overtake_factor)
+    field_loss, in_train = field_losses(start, expected, holder, lead, follow, drs_enabled, overtake, overtake_factor,
+                                         rejoining)
     holders = rival & (lead[None, :] == my_lead)
     first, has_first = nearest_ahead(holders, times, rejoin)
     drs_train_ahead = has_first & (rejoin - start[first] <= MAX_ATTACK_GAP_S) & in_train[first]
@@ -173,8 +183,9 @@ def project_rejoin(order_start_s, expected_lap_s, on_lead_lap, in_pit, stopping,
         meets = has & green
         passed = meets & passes(gap, advantage, in_train[index], drs_enabled, overtake, overtake_factor)
         held = meets & ~passed
-        lap_cost = np.where(passed, follow_loss(gap, 0.0, 0.0, follow),
-                            np.where(held, follow_loss(gap, advantage, field_loss[index], follow), 0.0))
+        # the horizon lies within REJOIN_FOLLOW_LAPS after the out-lap
+        held_loss = follow_loss(gap, advantage, field_loss[index], follow, rejoining=lap <= REJOIN_FOLLOW_LAPS)
+        lap_cost = np.where(passed, follow_loss(gap, 0.0, 0.0, follow), np.where(held, held_loss, 0.0))
         next_line = line + np.where(green[:, None], expected + field_loss, 0.0)
         end = t + np.where(green, new_lap + lap_cost, 0.0)
         holder_end = next_line[rows, index]

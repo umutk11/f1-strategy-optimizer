@@ -160,3 +160,28 @@ def test_no_random_draws(monkeypatch):
     second = project(start, [0, 3, 5], [9.5, 6.2, 16.0], [81.0, 81.5, 80.0], expected, lead, pit)
     for key in KEYS:
         np.testing.assert_array_equal(first[key], second[key])
+
+
+def test_rejoin_pace_share_applies_to_the_stopping_car_and_rejoining_field_cars():
+    # the stopping car (1 s/lap faster) is held up behind a lone car: with a
+    # negative rejoin_pace_share it takes on less of its pace advantage
+    share = {**FOLLOW_PARAMS, "rejoin_pace_share": -0.2}
+    start = [0.0, 10.0, 30.0]
+    plain = project(start, 0, 10.6, LAP_S - 1)
+    rejoin = project(start, 0, 10.6, LAP_S - 1, follow=share)
+    assert 0 < rejoin["traffic_cost_s"][0] < plain["traffic_cost_s"][0]
+
+    # a field car just out of its own stop and stuck behind a slower car
+    # loses less per lap when flagged rejoining; the stopping car behind it
+    # takes on that loss
+    start = [0.0, 10.0, 10.5]
+    expected = [LAP_S - 1.0, LAP_S, LAP_S - 0.4]
+    common = dict(order_start_s=np.array(start), expected_lap_s=np.array(expected),
+                  on_lead_lap=np.ones(3, dtype=bool), in_pit=np.zeros(3, dtype=bool), stopping=np.array([0]),
+                  pit_loss_s=np.array([11.0]), new_lap_s=np.array([LAP_S - 1.2]), neutral_laps=np.array([0]),
+                  follow=share, drs_enabled=True)
+    default = project_rejoin(**common)
+    none = project_rejoin(**common, rejoining=np.zeros(3, dtype=bool))
+    flagged = project_rejoin(**common, rejoining=np.array([False, False, True]))
+    assert default["traffic_cost_s"][0] == none["traffic_cost_s"][0]
+    assert flagged["traffic_cost_s"][0] < none["traffic_cost_s"][0]
