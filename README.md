@@ -4,7 +4,7 @@ An ML-informed race strategy simulator for Formula 1.
 
 It simulates a full F1 grid lap by lap (pace, tyre degradation, pit stops, traffic and overtaking, Safety Cars) and searches every sensible pit-stop plan for one target driver in a Monte Carlo run, then recommends the plan with the best expected result. All models are fitted on public timing data, and their checks are in this README.
 
-> **Project status:** V1 complete, and the V2 reactions work is done: a stop gain (undercut, overcut, cover, SC/VSC) for every car, one new data-fitted SC/VSC term in the pit model, and reactive pit policies for the target car (see [Reactions (V2)](#reactions-v2) and [Future improvements (V2)](#future-improvements-v2)). The simulator, the strategy optimiser, the Monte Carlo run, the Streamlit dashboard and a backtest on two past races are finished and tested. The project is calibrated for one circuit (Monza, with the 2024 Italian Grand Prix as the main case). See [Assumptions and V1 limits](#assumptions-and-v1-limits) and [Future improvements (V2)](#future-improvements-v2).
+> **Project status:** V1 complete, and the V2 reactions work is done: a stop gain (undercut, overcut, cover, SC/VSC) for every car, one new data-fitted SC/VSC term in the pit model, and reactive pit policies for the target car (see [Reactions (V2)](#reactions-v2) and [Future improvements (V2)](#future-improvements-v2)). V3 adds track position: traffic calibration, a rejoin projection in the pit model and projection rules for the target ([Track Position (V3)](#track-position-v3)). The simulator, the strategy optimiser, the Monte Carlo run, the Streamlit dashboard and a backtest on two past races are finished and tested. The project is calibrated for one circuit (Monza, with the 2024 Italian Grand Prix as the main case). See [Assumptions and V1 limits](#assumptions-and-v1-limits) and [Future improvements (V2)](#future-improvements-v2).
 
 ![Dashboard: recommended plan and top 5 plans for LEC at Monza 2024 (10 simulated races)](docs/images/dashboard.png)
 
@@ -349,6 +349,7 @@ Grounded in the limitations above. Status after the V2 reactions work (spec `doc
 
 - **Done in V2: undercut, overcut, cover and SC/VSC logic.** A deterministic stop gain for every car and lap (`src/stop_gain.py`); stop-gain terms tested in the pit model, with only the SC/VSC call-lap gain adopted (`sc_gain`); the simulator feeds it to every car; the target runs a reactive policy searched by the optimiser; reaction statistics in the data and the simulator ([Reactions (V2)](#reactions-v2)). The backtest's late first stop is not fixed by it (see Known limitations).
 - **Done in V2 (measured, not adopted): the fresh-tyre advantage.** A new set's first laps were measured against the pace model; both held-out checks got worse with the delta, so the linear degradation stays ([`docs/fresh_tyre_analysis.md`](docs/fresh_tyre_analysis.md)).
+- **Done in V3: track position** (traffic calibration, rejoin projection in the pit model, projection rules for the target; the strategist layer for the rivals is fitted but ships off). See [Track Position (V3)](#track-position-v3).
 - **Open: in-race re-optimisation** (a new search after an SC, a rival's stop or a pace change), rivals that optimise their own plans, and undercut / cover terms for the rivals that pass the acceptance rule (opportunity, threat, cover and overcut failed it; the opportunity term is confounded with tyre age, `docs/stop_gain_model.md`).
 - **Open: calibrate the SC call-lap gain** (a capped or non-linear `sc_gain`, through the same acceptance rule) and the pit-loss mismatch (25.0 s against 24.6 s).
 - **More circuits and a pre-race forecast:** `circuits.json` entries with a measured pit loss and stint bounds for other tracks; a pace model fitted on practice or earlier races, drawing each driver's race mean and the error of the estimated pace.
@@ -1337,6 +1338,18 @@ The 1000-scenario run confirms the Phase 8 result: one stop, with the best 2-sto
 - **Undercut success** falls with the gap in both, but the simulations are too low at 0–1 s (0.60–0.67 against 0.84) and too high at 3–5 s (0.23–0.24 against 0.06). **Overcut** is close to the data overall (0.16 against 0.19).
 - The base rates match (0.058–0.066 against 0.057), so the simulated stop timing is right on average; the gap is in how stops react to each other.
 - The data mixes 46 circuits with other pit losses and tyre wear; the simulations are one circuit. The comparison is a check, not a fit: nothing was tuned to it.
+
+## Track Position (V3)
+
+Spec `docs/superpowers/specs/2026-12-10-track-position-design.md`, plan `docs/superpowers/plans/2026-12-10-track-position.md`. Every number below is measured; details are in the linked docs.
+
+- **Traffic** ([`docs/traffic_calibration.md`](docs/traffic_calibration.md)): a rejoin term in `follow_loss` (−0.239 × the pace advantage, in the 5 laps after an out-lap), fitted on the 45-race battle dataset. Over 200 paired races traffic per car falls from 8.91 to 8.61 s, a significant drop; Spearman, position MAE, top-6 bias and early passes stay within noise. It is still above the real Monza value (about 3.6 s).
+- **Rejoin projection** (`src/rejoin.py`): where a car would rejoin if it stopped now, and what the traffic, DRS trains and tow would cost it there. Deterministic and vectorised.
+- **Pit model** ([`docs/rejoin_model.md`](docs/rejoin_model.md)): three projection terms pass the per-feature rule and are adopted: `rejoin_traffic_cost_s` (2.2 / 2.8 / 1.8 SE), `rejoin_positions_lost` (weak pass) and `rejoin_clear_air`.
+- **Strategist layer** ([`docs/strategist_calibration.md`](docs/strategist_calibration.md)): fitted, but it **ships switched off** (`strength` 0 in `config/strategist.json`). It does not generalise: in 4 of 5 held-out folds it moved the statistics away from the data.
+- **Target policy rules**: `Reaction` gains `undercut_attempt` (stop when the projection puts the target ahead of the car ahead after its stop) and `avoid_traffic` (wait for clear air within the window). `POLICY_GRID` adds two policies with them. In a quick run (`--mode quick`, 100 scenarios, 12 workers) they rank 3rd and 4th, +0.08–0.09 s behind the best (SE 0.14–0.15), which is not distinguishable from it. The best plan is unchanged: `M-H_p25~w2c0u0sn0`, whose reactions save 2.75 s (SE 0.90) against its base plan on 100 fresh scenarios.
+- **Runtime:** that quick run took 575 s (0.088 s per race with 12 workers). At that rate a 1000-scenario `final` run is estimated at about 27 min, above the 10-minute target. With the strategist off, the code costs the same per race as before V3 (paired serial benchmark 1.01×), so the slow absolute times come from the machine, not the code.
+- **Not rerun for V3:** the 1000-scenario `final` run, the backtest and `reaction_stats`. The Backtest section and the late first stop (Known limitations) are still the V2 numbers.
 
 ## Dashboard (Phase 10)
 

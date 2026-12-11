@@ -119,6 +119,6 @@ Term inputs: `undercut_attempt` ← `undercut_margin_ahead_s` & `undercut_projec
 
 **Files:** README, `docs/backtest.md`, regenerated outputs, plan Outcome.
 
-- [ ] Regenerate (12 workers): race_simulator, optimizer, monte_carlo final, backtest, reaction_stats; measure wall times.
-- [ ] README: Traffic, Rejoin projection, Strategist, Reactions (V3 vs data), Backtest first-stop error, Known limitations, metrics — measured numbers only.
-- [ ] Full suite; commit; reviewer; push.
+- [x] Regenerate: reduced on request to the quick Monte Carlo run (100 scenarios, 12 workers, 575 s); final run, backtest and reaction_stats not rerun.
+- [x] README (Track Position (V3) section): Traffic, Rejoin projection, Strategist, Reactions (V3 vs data), Backtest first-stop error, Known limitations, metrics — measured numbers only.
+- [x] Full suite (558 passed on the Task 5 code; docs-only change after it); commit; push. Reviewer skipped on request.
