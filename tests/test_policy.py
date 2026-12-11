@@ -417,3 +417,151 @@ def test_dashboard_replays_a_reactive_policy_as_searched(monza, monkeypatch):
     # the base plan run fixed stops on its planned lap: the reaction made the difference
     assert stop_laps(dashboard.replay_race(setup, DRIVER, dashboard.strategy_stints(setup, DRIVER, policy_id), 61)) \
         == [26]
+
+
+# ---------------------------------------------------------------- projection rules (V3 track position, Task 5)
+
+def spy_projection(monkeypatch):
+    # every rejoin_inputs call: (drivers, project, later, margin) and the
+    # number of cars each later_clear_air call projects
+    calls, later = [], []
+    real_inputs = race_simulator.rejoin_inputs
+    real_later = race_simulator.later_clear_air
+
+    def inputs(setup, race, cars, *args, **kwargs):
+        calls.append(([c.driver for c in cars], kwargs.get("later", False), kwargs.get("margin", False)))
+        return real_inputs(setup, race, cars, *args, **kwargs)
+
+    def clear(order_start_s, expected_lap_s, stopping, *args, **kwargs):
+        later.append(len(np.atleast_1d(stopping)))
+        return real_later(order_start_s, expected_lap_s, stopping, *args, **kwargs)
+
+    monkeypatch.setattr(race_simulator, "rejoin_inputs", inputs)
+    monkeypatch.setattr(race_simulator, "later_clear_air", clear)
+    return calls, later
+
+
+def test_projection_only_for_the_target_and_only_when_a_rule_needs_it(monza, monkeypatch):
+    setup, _ = monza
+    assert setup.strategist is None
+    base = plan(setup, ("MEDIUM", "HARD"), (25,))
+
+    def target_calls(reaction):
+        calls, later = spy_projection(monkeypatch)
+        run(setup, policy(base, reaction), 0)
+        return [c for c in calls if c[0] == [DRIVER]], [c for c in calls if c[0] != [DRIVER]], later
+
+    # V2 rules: the target is not projected; the rivals are, as before, without the extra terms
+    own, rivals, later = target_calls(Reaction(window=2, cover=0.0, undercut=0.5, stay_out=True, neutralised=0.0))
+    assert not own and rivals and not later
+    assert not any(c[1] or c[2] for c in rivals)
+    # undercut attempt: the margin, no later clear air
+    own, rivals, later = target_calls(Reaction(window=2, undercut_attempt=0.0))
+    assert own and all(c[2] and not c[1] for c in own)
+    assert not later and not any(c[1] or c[2] for c in rivals)
+    # traffic avoidance: the later clear air of the target alone
+    own, rivals, later = target_calls(Reaction(window=2, avoid_traffic=0.0))
+    assert own and all(c[1] and not c[2] for c in own)
+    assert later and all(n == 1 for n in later)
+    assert not any(c[1] or c[2] for c in rivals)
+
+
+@pytest.mark.parametrize("seed", [0, 61])
+def test_rules_that_never_fire_replay_the_v2_policy_byte_identically(monza, seed):
+    # the projection the new rules read draws nothing and moves nothing
+    setup, _ = monza
+    base = plan(setup, ("MEDIUM", "HARD"), (25,))
+    v2 = Reaction(window=2, cover=0.0, undercut=0.5, neutralised=0.0)
+    off = v2._replace(undercut_attempt=1e9, avoid_traffic=1e9)
+
+    first, second = run(setup, policy(base, v2), seed), run(setup, policy(base, off), seed)
+
+    pd.testing.assert_frame_equal(first.snapshots, second.snapshots)
+    pd.testing.assert_frame_equal(first.pit_log, second.pit_log)
+    pd.testing.assert_frame_equal(first.overtake_log, second.overtake_log)
+    assert first.strategies == second.strategies
+
+
+def test_undercut_attempt_fires_when_projected_ahead(monza, target_features):
+    # seed 10 (green), LEC plans lap 25 (window 4): on lap 21 the projection
+    # puts it 1.4 s ahead of the car ahead after that car's stop
+    setup, _ = monza
+    base = plan(setup, ("MEDIUM", "HARD"), (25,))
+    assert stop_laps(run(setup, base, 10, neutralisations=[])) == [25]
+
+    attempted = run(setup, policy(base, Reaction(window=4, undercut_attempt=0.0)), 10, neutralisations=[])
+    margin = value(target_features[21], "undercut_projected_margin_s")
+    assert margin > 0
+    assert all(value(target_features[lap], "undercut_projected_margin_s") <= 0 for lap in (19, 20))
+    assert stop_laps(attempted) == [21]
+
+    target_features.clear()
+    threshold = margin + 0.01
+    not_enough = run(setup, policy(base, Reaction(window=4, undercut_attempt=threshold)), 10, neutralisations=[])
+    (lap,) = stop_laps(not_enough)
+    assert value(target_features[21], "undercut_projected_margin_s") == margin
+    # not on lap 21; a later attempt only where the margin clears the threshold
+    assert 21 < lap <= 25
+    assert lap == 25 or value(target_features[lap], "undercut_projected_margin_s") > threshold
+
+
+def test_avoid_traffic_waits_for_clear_air(monza, target_features):
+    # seed 4 (green), LEC plans lap 21: a stop on lap 21 rejoins in traffic
+    # (projected cost 0.84 s, no clear air), one a lap later in clear air
+    setup, _ = monza
+    base = plan(setup, ("MEDIUM", "HARD"), (21,))
+    assert stop_laps(run(setup, base, 4, neutralisations=[])) == [21]
+
+    waited = run(setup, policy(base, Reaction(window=4, avoid_traffic=0.5)), 4, neutralisations=[])
+    planned = target_features[21]
+    cost = value(planned, "rejoin_traffic_cost_s")
+    assert cost > 0.5
+    assert not bool(np.asarray(planned["rejoin_clear_air"]).ravel()[0])
+    assert np.asarray(planned["clear_air_later_laps"]).ravel()[0]
+    assert bool(np.asarray(target_features[22]["rejoin_clear_air"]).ravel()[0])
+    assert stop_laps(waited) == [22]
+
+    target_features.clear()
+    cheap = run(setup, policy(base, Reaction(window=4, avoid_traffic=cost + 0.01)), 4, neutralisations=[])
+    assert stop_laps(cheap) == [21]
+
+
+def test_projection_rules_are_respected_over_20_seeds(monza, target_features):
+    # every move of the stop is one the rules allow, from the features of that lap
+    setup, bounds = monza
+    total = setup.circuit["total_laps"]
+    max_age = setup.pit_model["constraints"]["max_stint_laps"]
+    reaction = Reaction(window=2, undercut_attempt=0.0, avoid_traffic=0.5)
+    base = plan(setup, ("MEDIUM", "HARD"), (21,))
+    earlier = later = 0
+    for seed in range(20):
+        target_features.clear()
+        result = run(setup, policy(base, reaction), seed)
+        strategy = result.strategies[DRIVER]
+        assert not validate_strategy(strategy, total, max_age), seed
+        assert tuple(s.compound for s in strategy) == base.compounds
+        (lap,) = pit_laps(strategy)
+        assert abs(lap - 21) <= reaction.window, seed
+        if lap < 21:
+            earlier += 1
+            assert value(target_features[lap], "undercut_projected_margin_s") > 0, seed
+        for waited in range(21, lap):
+            later += 1
+            features = target_features[waited]
+            assert value(features, "rejoin_traffic_cost_s") > 0.5, seed
+            assert not bool(np.asarray(features["rejoin_clear_air"]).ravel()[0]), seed
+            assert np.asarray(features["clear_air_later_laps"]).ravel()[:21 + reaction.window - waited].any(), seed
+        low, high = bounds["MEDIUM"]
+        assert low <= lap <= high
+    assert earlier > 0 and later > 0
+
+
+def test_projection_rules_without_the_stop_gain_keep_the_plan(monza):
+    # no stop gain, no projection: the rules have nothing to fire on
+    from dataclasses import replace
+
+    setup, _ = monza
+    base = plan(setup, ("MEDIUM", "HARD"), (21,))
+    off = replace(setup, use_stop_gain=False)
+    result = run(off, policy(base, Reaction(window=4, undercut_attempt=-1e9, avoid_traffic=-1e9)), 4)
+    assert stop_laps(result) == [21]

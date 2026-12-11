@@ -69,7 +69,8 @@ from src.rejoin_data import (HORIZON_MIDDLE, REJOIN_COLUMNS, ahead_known, expect
                              set_lap_delta)
 from src.stop_gain import stop_gain
 from src.stop_gain_data import STOP_GAIN_COLUMNS, THREAT_LAG_COLUMN, rejoin_gaps, stop_gain_state
-from src.strategist import in_pit_window, is_on, later_clear_air, load_strategist, min_stint_of, strategist_shift
+from src.strategist import (STAY_OUT_LAPS, in_pit_window, is_on, later_clear_air, load_strategist, min_stint_of,
+                            strategist_shift)
 from src.strategy import MIN_FIRST_STOP_LAP, as_stints, pit_laps, strategy_from_pit_log, validate_strategy
 from src.strategy_generator import sc_stop_min_laps, setup_bounds
 
@@ -609,7 +610,8 @@ def stop_gain_inputs(setup, race, cars, starts, used, laps_remaining, loss_facto
     return own
 
 
-def rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context, project=None, strategist=False):
+def rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context, project=None, strategist=False,
+                  later=False, margin=False):
     # The rejoin-projection terms (rejoin_data) of the deciding cars, built
     # from the start-of-lap field as the pit dataset builds them: expected
     # laps at the horizon's middle, the lead lap, the cars on their out-lap,
@@ -618,13 +620,17 @@ def rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context, 
     # project (None = all); the others (a forced or blocked stop, whose
     # decision the terms cannot change) get 0 / False. strategist: also the
     # strategist's inputs (clear_air_later from the same projection inputs,
-    # undercut_projected_ahead).
+    # undercut_projected_ahead). later / margin: the reactive target's
+    # avoid_traffic / undercut_attempt inputs (clear_air_later_laps,
+    # undercut_projected_margin_s; strategy_generator.Reaction).
     lap = race.current_lap
     n = len(cars)
     out = {"rejoin_positions_lost": np.zeros(n), "rejoin_traffic_cost_s": np.zeros(n),
            "rejoin_drs_train": np.zeros(n, dtype=bool), "rejoin_clear_air": np.zeros(n, dtype=bool)}
     if strategist:
         out["clear_air_later"] = np.zeros(n, dtype=bool)
+    if later:
+        out["clear_air_later_laps"] = np.zeros((n, STAY_OUT_LAPS), dtype=bool)
     chosen = np.arange(n) if project is None else np.flatnonzero(project)
     if lap > 1 and len(chosen):
         by_driver = {car.driver: car for car in race.cars}
@@ -672,20 +678,29 @@ def rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context, 
                                   ("rejoin_drs_train", "drs_train_ahead", bool),
                                   ("rejoin_clear_air", "clear_air", bool)):
             out[key][chosen] = result[column].astype(cast)
-        if strategist:
+        if strategist or later:
             # stay out k laps: the same inputs moved k expected laps on (no second projection)
-            out["clear_air_later"][chosen] = later_clear_air(start - start.min(), expected, stopping, loss).any(axis=1)
+            clear = later_clear_air(start - start.min(), expected, stopping, loss, STAY_OUT_LAPS)
+            if strategist:
+                out["clear_air_later"][chosen] = clear.any(axis=1)
+            if later:
+                out["clear_air_later_laps"][chosen] = clear
     out["undercut_projected_ahead"] = np.zeros(n, dtype=bool)
-    if strategist or "undercut_projected_ahead" in setup.pit_model["coefficients"]:
+    if strategist or margin or "undercut_projected_ahead" in setup.pit_model["coefficients"]:
         known = ahead_known(own["compound"], own["ahead_compound"], own["gap_ahead"], own["ahead_same_lap"],
                             own["laps_remaining"], context["pace"])
         out["undercut_projected_ahead"] = projected_ahead(gain["undercut_margin_ahead_s"], gain["rejoin_cost_s"],
                                                           out["rejoin_traffic_cost_s"], known)
+        if margin:
+            # projected_ahead's margin (> 0: ahead); -inf where it is unknown
+            ahead_by = (np.asarray(gain["undercut_margin_ahead_s"], dtype=float)
+                        + np.asarray(gain["rejoin_cost_s"], dtype=float) - out["rejoin_traffic_cost_s"])
+            out["undercut_projected_margin_s"] = np.where(known, ahead_by, -np.inf)
     return out
 
 
 def pit_features(setup, race, cars, history, pitted, used, stint_times, life_factor=1.0, loss_factor=1.0,
-                 threats=None, context=None, next_compounds=None, open_only=False):
+                 threats=None, context=None, next_compounds=None, open_only=False, rules=None):
     # life_factor: this race's tyre life (pit_decision.sample_race_life_factor);
     # loss_factor: the factor on a stop at the end of this lap (stop_loss_factor);
     # threats: {lap: {driver: undercut_threat_behind_s}} of earlier laps;
@@ -694,7 +709,11 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
     # (a reactive target's plan) in place of expected_next_compound;
     # open_only: project the rejoin only for the cars whose stop is neither
     # forced nor blocked (pit_decision.forced_and_blocked), as the pit
-    # decision cannot use it for the others
+    # decision cannot use it for the others;
+    # rules: the strategy_generator.Reaction of a reactive target (cars is
+    # that one car). Its features feed only policy_stop, so the rejoin is
+    # projected only when a projection rule (undercut_attempt,
+    # avoid_traffic) is on, with that rule's extra inputs.
     lap = race.current_lap
     starts = history[lap]
     last, before_last = pitted.get(lap - 1, set()), pitted.get(lap - 2, set())
@@ -745,18 +764,28 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
                                               for car, compound in zip(cars, state["new_compound"])], dtype=object)
         gain = stop_gain(state, context["pace"], setup.fresh_tyre, context["follow"])
         features.update({key: value for key, value in own.items() if key not in features})
-        strategist = setup.strategist is not None
-        if uses_rejoin(setup.pit_model) or strategist:
+        if rules is None:
+            strategist = setup.strategist is not None
+            later = margin = False
+            needed = uses_rejoin(setup.pit_model) or strategist
+        else:
+            strategist = False
+            later, margin = rules.avoid_traffic is not None, rules.undercut_attempt is not None
+            needed = later or margin
+        if needed:
             project = None
             if open_only:
                 forced, blocked = forced_and_blocked(features, setup.pit_model)
                 project = ~np.broadcast_to(forced, (len(cars),)) & ~np.broadcast_to(blocked, (len(cars),))
             features.update(rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context, project,
-                                          strategist))
+                                          strategist, later=later, margin=margin))
     else:
         gain = {column: np.zeros(len(cars)) for column in STOP_GAIN_COLUMNS}
         features.update({column: np.zeros(len(cars)) for column in REJOIN_COLUMNS})
         features["clear_air_later"] = np.zeros(len(cars), dtype=bool)
+        # no projection: the target's projection rules never fire
+        features["clear_air_later_laps"] = np.zeros((len(cars), STAY_OUT_LAPS), dtype=bool)
+        features["undercut_projected_margin_s"] = np.full(len(cars), -np.inf)
     features.update(gain)
     lag = (threats or {}).get(lap - 1, {})
     features[THREAT_LAG_COLUMN] = np.array([lag.get(car.driver, 0.0) for car in cars], dtype=float)
@@ -850,8 +879,15 @@ def policy_stop(target, car, lap, features):
     #     (policy_sc_gain) is above the threshold, at least
     #     min_laps_since_stop laps after the last stop, at any lap the rest
     #     of the plan can still be completed from;
+    #   undercut_attempt: stop now, within the window, when the projection
+    #     puts the target ahead of the car ahead after its stop by more than
+    #     the threshold (undercut_projected_margin_s);
     #   stay out: on or after the planned lap, wait while the overcut pays,
     #     up to the window;
+    #   avoid_traffic: on or after the planned lap, wait while the projected
+    #     traffic cost of a stop now is above the threshold, a stop now does
+    #     not rejoin in clear air and a stop 1..STAY_OUT_LAPS laps later,
+    #     inside the window, does;
     #   otherwise the stop is made on its planned lap.
     index = car.pit_stops
     if index >= len(target.laps):
@@ -865,7 +901,9 @@ def policy_stop(target, car, lap, features):
     react = near and (
         (reaction.cover is not None and bool(np.asarray(features["behind_pitted_lag1"]).ravel()[0])
          and value(THREAT_LAG_COLUMN) > reaction.cover)
-        or (reaction.undercut is not None and value("undercut_margin_ahead_s") > reaction.undercut))
+        or (reaction.undercut is not None and value("undercut_margin_ahead_s") > reaction.undercut)
+        or (reaction.undercut_attempt is not None
+            and value("undercut_projected_margin_s") > reaction.undercut_attempt))
     start = car.pit_laps[-1] if car.pit_laps else 0
     neutral = (reaction.neutralised is not None and features["neutral_lap_count"] == 1
                and lap - start >= target.min_laps_since_stop
@@ -874,10 +912,17 @@ def policy_stop(target, car, lap, features):
         return True
     if lap < planned:
         return False
-    # on or after the planned lap: the stop is due (a delay was only taken
-    # when a stop a lap later was possible)
-    wait = (reaction.stay_out and value("overcut_value_s") > 0 and lap + 1 <= planned + reaction.window
-            and policy_can_stop(target, car, lap + 1))
+    # on or after the planned lap: the stop is due, unless a waiting rule
+    # holds and a stop a lap later is possible inside the window
+    if (not reaction.stay_out and reaction.avoid_traffic is None) or lap + 1 > planned + reaction.window \
+            or not policy_can_stop(target, car, lap + 1):
+        return True
+    wait = reaction.stay_out and value("overcut_value_s") > 0
+    if (not wait and reaction.avoid_traffic is not None and value("rejoin_traffic_cost_s") > reaction.avoid_traffic
+            and not bool(np.asarray(features["rejoin_clear_air"]).ravel()[0])):
+        # clearer air: none now, clear at a stop k laps later, for the k the window still allows
+        clear = np.asarray(features["clear_air_later_laps"]).reshape(-1)
+        wait = bool(clear[:planned + reaction.window - lap].any())
     return not wait
 
 
@@ -932,7 +977,8 @@ def choose_stops(setup, race, history, pitted, used, stint_times, forced, stream
             continue
         upcoming = target.stints[min(car.pit_stops + 1, len(target.stints) - 1)]
         features = pit_features(setup, race, [car], history, pitted, used, stint_times, life_factor, loss_factor,
-                                threats, context, next_compounds={car.driver: upcoming.compound})
+                                threats, context, next_compounds={car.driver: upcoming.compound},
+                                rules=target.reaction)
         if threats is not None:
             threats.setdefault(lap, {})[car.driver] = float(features["undercut_threat_behind_s"][0])
         if policy_stop(target, car, lap, features):

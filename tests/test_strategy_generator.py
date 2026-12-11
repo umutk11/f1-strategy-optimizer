@@ -204,3 +204,67 @@ def test_every_step_gives_grid_laps_only(step):
 
     assert candidates and all(lap % step == 0 for c in candidates for lap in c.pit_laps)
     assert {c.id for c in candidates} == brute_force_ids(TOTAL_LAPS, BOUNDS, step=step, stop_counts=(1, 2))
+
+
+# ---------------------------------------------------------------- policy ids (V3 projection rules)
+
+# every V2 reaction id form: they parse to the same rules, with the V3 rules off
+V2_IDS = {
+    "w4": dict(window=4),
+    "w2c0": dict(window=2, cover=0.0),
+    "w4u0.5": dict(window=4, undercut=0.5),
+    "w2s": dict(window=2, stay_out=True),
+    "w0n2": dict(window=0, neutralised=2.0),
+    "w2c0u0.5n0": dict(window=2, cover=0.0, undercut=0.5, neutralised=0.0),
+    "w4c0u0sn0": dict(window=4, cover=0.0, undercut=0.0, stay_out=True, neutralised=0.0),
+    "w4c-1e-05u0.5": dict(window=4, cover=-1e-05, undercut=0.5),
+}
+
+
+@pytest.mark.parametrize("rules, fields", V2_IDS.items())
+def test_v2_policy_ids_parse_and_round_trip_unchanged(rules, fields):
+    from src.strategy_generator import Reaction, reaction_id, split_policy_id
+
+    base, reaction = split_policy_id(f"M-H_p25~{rules}")
+    assert base == "M-H_p25"
+    assert reaction == Reaction(**fields)
+    assert reaction.undercut_attempt is None and reaction.avoid_traffic is None
+    assert reaction_id(reaction) == rules
+
+
+@pytest.mark.parametrize("fields, rules", [
+    (dict(window=2, undercut_attempt=0.5), "w2a0.5"),
+    (dict(window=4, avoid_traffic=1.0), "w4t1"),
+    (dict(window=2, cover=0.0, undercut=0.5, neutralised=0.0, undercut_attempt=0.0, avoid_traffic=1.5),
+     "w2c0u0.5n0a0t1.5"),
+    (dict(window=4, stay_out=True, undercut_attempt=-0.5, avoid_traffic=-1.0), "w4sa-0.5t-1"),
+    (dict(window=2, undercut=0.5, avoid_traffic=2.0), "w2u0.5t2"),
+])
+def test_projection_rule_ids_round_trip(fields, rules):
+    from src.strategy_generator import Reaction, reaction_id, split_policy_id
+
+    reaction = Reaction(**fields)
+    assert reaction_id(reaction) == rules
+    assert split_policy_id(f"M-H_p25~{rules}") == ("M-H_p25", reaction)
+
+
+def test_projection_rules_in_plain_words():
+    from src.strategy_generator import Reaction, reaction_text
+
+    text = reaction_text(Reaction(window=2, undercut_attempt=0.5, avoid_traffic=1.0))
+    assert text == ("within 2 laps of the plan: undercut the car ahead if projected ahead of it after its stop "
+                    "by > 0.5 s, delay while the rejoin traffic costs > 1 s and a stop up to 3 laps later "
+                    "rejoins in clear air")
+
+
+def test_policy_grid_adds_the_projection_rules_to_the_v2_grid():
+    from src.strategy_generator import POLICY_GRID, reaction_id
+
+    v2 = [r for r in POLICY_GRID if r.undercut_attempt is None and r.avoid_traffic is None]
+    new = [r for r in POLICY_GRID if r not in v2]
+    # the V2 grid is kept whole and in order
+    assert [reaction_id(r) for r in v2] == ["w2c0", "w2u0", "w2u0.5", "w2s", "w4c0", "w4u0", "w4u0.5", "w4s",
+                                            "w0n0", "w0n2", "w2c0u0.5n0", "w4c0u0.5n0", "w2c0u0sn0", "w4c0u0sn0"]
+    assert any(r.undercut_attempt is not None for r in new) and any(r.avoid_traffic is not None for r in new)
+    # runtime: at most two new policies (the policy stage about 1.1x the V2 one)
+    assert len(new) <= 2

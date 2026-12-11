@@ -13,6 +13,7 @@ from src.pit_decision import (
     completed_stints,
     fit_max_stint_laps,
 )
+from src.strategist import STAY_OUT_LAPS
 from src.strategy import Stint, is_valid_strategy, pit_laps
 
 
@@ -51,6 +52,19 @@ class Reaction(NamedTuple):
     #   stints); its max set age, the later stints' min and max and the
     #   two-compound rule still hold (race_simulator.policy_can_stop).
     neutralised: float | None = None
+    # V3 rules from the target's rejoin projection (src.rejoin), both within
+    # the window:
+    # undercut_attempt: stop now if the projection puts the target ahead of
+    #   the car directly ahead after that car's expected stop next lap by
+    #   more than this (undercut_projected_margin_s: stop_gain's undercut
+    #   margin with its one-car rejoin cost replaced by the projected traffic
+    #   cost, rejoin_data.projected_ahead's margin).
+    undercut_attempt: float | None = None
+    # avoid_traffic: on and after the planned lap, wait while the projected
+    #   traffic cost of a stop now (rejoin_traffic_cost_s) is above this, a
+    #   stop now does not rejoin in clear air and a stop 1..STAY_OUT_LAPS (3)
+    #   laps later, inside the window, does (strategist.later_clear_air).
+    avoid_traffic: float | None = None
 
 
 class Candidate(NamedTuple):
@@ -78,10 +92,14 @@ def strategy_id(compounds, laps):
 
 
 # A policy id is its base plan's id, "~" and the reaction:
-#   w<window>, then c<cover>, u<undercut>, s (stay out), n<neutralised> for
-#   the rules that are on, thresholds in seconds ("M-H_p21~w4c0u0.5sn0").
+#   w<window>, then c<cover>, u<undercut>, s (stay out), n<neutralised>,
+#   a<undercut_attempt>, t<avoid_traffic> for the rules that are on,
+#   thresholds in seconds ("M-H_p21~w4c0u0.5sn0", "M-H_p21~w2c0u0.5n0a0t1").
+#   a (projected undercut attempt) and t (traffic avoidance) are the V3
+#   rules; an id without them is a V2 id and parses to the same rules.
 POLICY_ID = re.compile(r"^w(?P<window>\d+)(?:c(?P<cover>[-+.\de]+?))?(?:u(?P<undercut>[-+.\de]+?))?"
-                       r"(?P<stay_out>s)?(?:n(?P<neutralised>[-+.\de]+))?$")
+                       r"(?P<stay_out>s)?(?:n(?P<neutralised>[-+.\de]+?))?"
+                       r"(?:a(?P<undercut_attempt>[-+.\de]+?))?(?:t(?P<avoid_traffic>[-+.\de]+))?$")
 
 
 def reaction_id(reaction):
@@ -91,8 +109,10 @@ def reaction_id(reaction):
             parts.append(f"{key}{threshold:g}")
     if reaction.stay_out:
         parts.append("s")
-    if reaction.neutralised is not None:
-        parts.append(f"n{reaction.neutralised:g}")
+    for key, threshold in (("n", reaction.neutralised), ("a", reaction.undercut_attempt),
+                           ("t", reaction.avoid_traffic)):
+        if threshold is not None:
+            parts.append(f"{key}{threshold:g}")
     return "".join(parts)
 
 
@@ -109,7 +129,7 @@ def split_policy_id(candidate_id):
         return None if match[key] is None else float(match[key])
 
     return base, Reaction(int(match["window"]), number("cover"), number("undercut"), match["stay_out"] is not None,
-                          number("neutralised"))
+                          number("neutralised"), number("undercut_attempt"), number("avoid_traffic"))
 
 
 def reaction_text(reaction):
@@ -123,6 +143,12 @@ def reaction_text(reaction):
         rules.append(f"undercut the car ahead if the margin > {reaction.undercut:g} s")
     if reaction.stay_out:
         rules.append("stay out while the overcut pays")
+    if reaction.undercut_attempt is not None:
+        rules.append(f"undercut the car ahead if projected ahead of it after its stop by > "
+                     f"{reaction.undercut_attempt:g} s")
+    if reaction.avoid_traffic is not None:
+        rules.append(f"delay while the rejoin traffic costs > {reaction.avoid_traffic:g} s and a stop up to "
+                     f"{STAY_OUT_LAPS} laps later rejoins in clear air")
     text = f"within {reaction.window} laps of the plan: " + ", ".join(rules) if rules else ""
     if reaction.neutralised is not None:
         text += ("; " if text else "") + (f"stop on an SC/VSC call lap if the gain on the plan > "
@@ -215,9 +241,14 @@ def neighbours(candidate, total_laps, bounds, max_shift=1):
 # full product of the axes (window {2, 4}, cover {off, 0}, undercut {off, 0,
 # 0.5}, stay out, neutralised {off, 0}: 48 per plan): each window rule alone
 # at both windows, the SC/VSC rule alone (it needs no window), and two
-# combinations at both windows. With the base plan itself (no reaction),
-# that is 15 policies per base plan. The SC/VSC rule alone runs at two
-# thresholds of its plan-aware gain (race_simulator.policy_sc_gain).
+# combinations at both windows. The SC/VSC rule alone runs at two
+# thresholds of its plan-aware gain (race_simulator.policy_sc_gain). V3 adds
+# two policies with the projection rules (window 2, on top of cover and
+# SC/VSC, the V2 rank 1 with the projected undercut attempt in place of the
+# stop-gain undercut): undercut_attempt 0 s, and the same with avoid_traffic
+# 1 s. Kept to two because the policy stage must cost at most about 1.1x the
+# V2 one (the 1000-scenario run < 10 min with 12 workers). With the base plan
+# itself (no reaction), that is 17 policies per base plan.
 WINDOWS = (2, 4)
 POLICY_GRID = (
     *(reaction for window in WINDOWS for reaction in (
@@ -230,6 +261,8 @@ POLICY_GRID = (
     Reaction(0, neutralised=2.0),
     *(Reaction(window, cover=0.0, undercut=0.5, neutralised=0.0) for window in WINDOWS),
     *(Reaction(window, cover=0.0, undercut=0.0, stay_out=True, neutralised=0.0) for window in WINDOWS),
+    Reaction(2, cover=0.0, neutralised=0.0, undercut_attempt=0.0),
+    Reaction(2, cover=0.0, neutralised=0.0, undercut_attempt=0.0, avoid_traffic=1.0),
 )
 
 
