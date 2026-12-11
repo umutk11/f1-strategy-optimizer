@@ -238,7 +238,7 @@ streamlit run app/streamlit_app.py
 
 The screenshot at the top is the dashboard after **Run simulation** with LEC, Monza 2024, any starting tyre, Safety Car likelihood 1x, 10 simulated races and 8 parallel processes (1,360 races in 66 s): the recommended plan M21 → H32 (one stop, average finish P2.2, P(win) 20%, P(podium) 80%) and the top 5 plans, which are all one-stops within a few seconds of each other. Below that the app replays a typical race with the plan: the final classification in timing-screen format, gap and interval charts, every car's position and the tyre stints. The same run from the command line (`python -m src.monte_carlo --mode debug --workers 8`) gives the same table.
 
-With 10 races this is a smoke run, and the screenshot is from V1 (fixed plans). The V2 result is the 1000-scenario run in [Monte Carlo Run (Phase 9)](#monte-carlo-run-phase-9): rank 1 `M-H_p25~w2c0u0.5n0` (M25 → H28 with cover, undercut and SC/VSC rules), with the top 5 policies of `M-H_p25` a statistical tie, and the best 2-stop 18.6 s slower (V1: `M-H_p23`, 16.0 s).
+With 10 races this is a smoke run, and the screenshot is from V1 (fixed plans). The V2 result is the 1000-scenario run in [Monte Carlo Run (Phase 9)](#monte-carlo-run-phase-9): rank 1 `M-H_p25~w2c0u0.5n0` (M25 → H28 with cover, undercut and SC/VSC rules), with the top 5 policies of `M-H_p25` a statistical tie, and the best 2-stop 18.6 s slower (V1: `M-H_p23`, 16.0 s). In V3 rank 1 is `M-H_p25~w2c0n0a0t1` (the same M25 → H28 with the projection rules), again tied with the other top policies, and the best 2-stop is 18.3 s slower ([Track Position (V3)](#track-position-v3)).
 
 ## Data Sources and Usage Notes
 
@@ -276,29 +276,29 @@ The key validated numbers, each from the section linked in the last column. All 
 | Overtaking (45 races, 14,460 battles) | pass model CV log-loss / Brier; with car ratings | 0.1408 / 0.0411 (constant 0.2656 / 0.0690); 0.1383 | [Overtaking Model](#overtaking-model), [Driver Profiles](#driver-profiles) |
 | Following model | CV RMSE of time lost on held-up laps | 0.456 s (unconditional penalty 0.565 s) | [Overtaking Model](#overtaking-model) |
 | Safety Car model (41 dry races) | P(≥ 1 SC) / P(≥ 1 VSC) per race, model vs observed | 0.51 / 0.29 vs 0.49 / 0.32 (Monza 0.49 / 0.28) | [Safety Car Model](#safety-car-model) |
-| Race simulator (Monza 2024, 200 races, V2) | green races: Spearman / position error vs official; 1 / 2 / 3+ stops (all races) vs real; SC stops on the call lap; stops under SC | 0.87 / 2.1 places; 51 / 43 / 5% vs 47 / 47 / 5%; 73.6% (real 73.7%); 15.0% (V1 13.6%, real 10.4%) | [Race Simulator](#race-simulator) |
-| Optimiser (LEC, 1000 scenarios, V2) | recommended plan; gain of its reactions on fresh seeds; gap of the best 2-stop / 3-stop | `M-H_p25~w2c0u0.5n0` (one-stop M25 → H28 with cover, undercut and SC/VSC rules; top 5 a statistical tie); 2.55 s (SE 0.59) over the fixed `M-H_p25`; +18.6 s / +41.9 s (V1: `M-H_p23`, +16.0 / +39.1 s) | [Monte Carlo Run (Phase 9)](#monte-carlo-run-phase-9) |
-| Monte Carlo runtime (V2) | 1000 scenarios (14,890 races) | 462–532 s with 12 workers, two runs with identical output (V1: 243 s for 13,900 races) | [Monte Carlo Run (Phase 9)](#monte-carlo-run-phase-9) |
-| Backtest (Monza 2024, 2023, V2) | Spearman / position error with real strategies forced; with the pit model; recommended first stop vs the teams' | 0.96 / 1.1 places; 0.85–0.88 / 2.1 places; 5–10 laps later (LEC +10, VER +5, SAI +6) | [Backtest](#backtest) |
+| Race simulator (Monza 2024, 200 races, V3) | green races: Spearman / position error vs official; 1 / 2 / 3+ stops (all races) vs real; SC stops on the call lap; stops under SC; traffic per car | 0.88 / 2.0 places; 51 / 44 / 5% vs 47 / 47 / 5%; 75.2% (real 73.7%); 14.2% (V2 15.0%, real 10.4%); 8.2 s, 6.5 s in green races (real ≈ 3.6 s) | [Race Simulator](#race-simulator) |
+| Optimiser (LEC, 1000 scenarios, V3) | recommended plan; gain of its reactions on fresh seeds; gap of the best 2-stop / 3-stop | `M-H_p25~w2c0n0a0t1` (one-stop M25 → H28 with cover, projected undercut, traffic avoidance and SC/VSC rules; top 4 a statistical tie); 2.88 s (SE 0.62) over the fixed `M-H_p25`; +18.3 s / +46.6 s (V2: `M-H_p25~w2c0u0.5n0`, +18.6 / +41.9 s) | [Monte Carlo Run (Phase 9)](#monte-carlo-run-phase-9) |
+| Monte Carlo runtime (V3) | 1000 scenarios (18,400 races) | 1,897 s with 12 workers on a loaded machine (V2: 462–532 s for 14,890 races; V1: 243 s for 13,900) | [Monte Carlo Run (Phase 9)](#monte-carlo-run-phase-9) |
+| Backtest (Monza 2024, 2023, V3) | Spearman / position error with real strategies forced; with the pit model; recommended first stop vs the teams' | 0.96 / 1.1 places; 0.86–0.89 / 2.0–2.1 places; 4–10 laps later (LEC +10, VER +4, SAI +6) | [Backtest](#backtest) |
 
 ## Backtest
 
-Backtest (`python -m src.backtest`, details in [`docs/backtest.md`](docs/backtest.md)): the simulator and the optimiser were run on Monza 2024 (target LEC) and Monza 2023 (VER, SAI; OpenF1 data, same circuit models), both dry with no SC. The numbers below are V2 (stop gain for every car, reactive policies for the target). With every car forced onto its real strategy, the simulated finishing order matches the official one closely: Spearman 0.96 and about 1.1 places mean error in both races, and LEC wins 71% of the 2024 races. When the pit model chooses every car's strategy, the error grows to Spearman 0.85–0.88 and 2.1 places, and the 2024 favourite becomes PIA (40%, LEC 21%), because the model gives the two-stopping McLarens a one-stop. Race times: the lead-lap bias is +0.5 s (MAE 4.8 s) in 2024 but +10–11 s in 2023, where the front-runners come out 10–20 s too slow (traffic cost; the config pit loss is 25.0 s against 23.2 s measured). The optimiser gets the stop count right for all three targets (one stop), and every recommendation is a reactive policy of a lap-25 one-stop. **It still recommends stopping 5–10 laps later than the teams did** (LEC +10, VER +5, SAI +6 laps; see Known limitations). On the same 100 seeds the real plans, run as fixed plans, lose 3.8–8.8 s (5–10 paired SE; 1.5–6.8 s in the green scenarios alone) and rank 9th–10th of 10–11 finalists, below every one-stop finalist. The pit model is in-sample for Monza (both races are in its 41 training races), but no parameter was chosen by a backtest outcome. Each race's pace is fitted on its own laps, so this backtest tests the strategy, start, traffic and pit models given the real pace; it is not a pre-race forecast.
+Backtest (`python -m src.backtest`, details in [`docs/backtest.md`](docs/backtest.md)): the simulator and the optimiser were run on Monza 2024 (target LEC) and Monza 2023 (VER, SAI; OpenF1 data, same circuit models), both dry with no SC. The numbers below are V3 (track position: traffic calibration, rejoin terms in the pit model, projection rules in the target's policies). With every car forced onto its real strategy, the simulated finishing order matches the official one closely: Spearman 0.96 and about 1.1 places mean error in both races, and LEC wins 71% of the 2024 races. When the pit model chooses every car's strategy, the error grows to Spearman 0.86–0.89 and 2.0–2.1 places, and the 2024 favourite becomes PIA (43%, LEC 22%), because the model gives the two-stopping McLarens a one-stop. Race times: the lead-lap bias is −0.6 s (MAE 4.2 s) in 2024 but +9–11 s in 2023, where the front-runners come out 10–19 s too slow (traffic cost; the config pit loss is 25.0 s against 23.2 s measured). The optimiser gets the stop count right for all three targets (one stop), and every recommendation is a reactive policy of a lap-24 or lap-25 one-stop. **It still recommends stopping 4–10 laps later than the teams did** (LEC +10, VER +4, SAI +6 laps; see Known limitations). On the same 100 seeds the real plans, run as fixed plans, lose 3.8–7.9 s (5–9 paired SE; 1.8–5.4 s in the green scenarios alone) and rank 9th–15th of 10–16 finalists. The projection rules did not move the first stop. The pit model is in-sample for Monza (both races are in its 41 training races), but no parameter was chosen by a backtest outcome. Each race's pace is fitted on its own laps, so this backtest tests the strategy, start, traffic and pit models given the real pace; it is not a pre-race forecast.
 
 | Race | Mode | Spearman | Mean abs. position error | Sim winner (share) | Lead-lap time bias / MAE |
 |---|---|---|---|---|---|
-| Monza 2024 | pit model (free) | 0.88 | 2.07 | PIA 40% (LEC 21%) | +0.5 / 4.8 s |
-| Monza 2024 | real strategies forced | 0.96 | 1.08 | LEC 71% | +5.1 / 6.4 s |
-| Monza 2023 | pit model (free) | 0.85 | 2.14 | VER 44% | +10.3 / 11.4 s |
-| Monza 2023 | real strategies forced | 0.96 | 1.13 | VER 61% | +11.4 / 11.4 s |
+| Monza 2024 | pit model (free) | 0.89 | 2.00 | PIA 43% (LEC 22%) | −0.6 / 4.2 s |
+| Monza 2024 | real strategies forced | 0.96 | 1.09 | LEC 70% | +4.9 / 6.1 s |
+| Monza 2023 | pit model (free) | 0.86 | 2.08 | VER 53% | +9.3 / 10.6 s |
+| Monza 2023 | real strategies forced | 0.96 | 1.14 | VER 62% | +11.1 / 11.1 s |
 
-| Target | Real plan (finish) | Recommended (V2) | Real plan's rank | Race-time gap of the real plan (paired SE) | V1 recommended, gap |
-|---|---|---|---|---|---|
-| Monza 2024, LEC | M15 → H38 (P1) | `M-H_p25~w4c0u0.5n0` (M25 → H28, cover, undercut, SC/VSC) | 9 of 10 | +8.8 s (0.8) | H27 → M26, +6.6 s (1.1) |
-| Monza 2023, VER | M20 → H31 (P1) | `M-H_p25~w0n0` (M25 → H26, SC/VSC rule) | 10 of 11 | +3.8 s (0.7) | M25 → H26, +2.0 s (0.8) |
-| Monza 2023, SAI | M19 → H32 (P3) | `M-H_p25~w0n0` (M25 → H26, SC/VSC rule) | 9 of 10 | +4.9 s (0.7) | H26 → M25, +2.5 s (0.8) |
+| Target | Real plan (finish) | Recommended (V3) | Real plan's rank | Race-time gap of the real plan (paired SE) | V2 recommended, gap | V1 recommended, gap |
+|---|---|---|---|---|---|---|
+| Monza 2024, LEC | M15 → H38 (P1) | `M-H_p25~w2c0u0sn0` (M25 → H28, cover, undercut, stay out, SC/VSC) | 12 of 13 | +7.9 s (0.9) | `M-H_p25~w4c0u0.5n0`, +8.8 s (0.8) | H27 → M26, +6.6 s (1.1) |
+| Monza 2023, VER | M20 → H31 (P1) | `M-H_p24~w2c0u0.5n0` (M24 → H27, cover, undercut, SC/VSC) | 15 of 16 | +3.8 s (0.8) | `M-H_p25~w0n0`, +3.8 s (0.7) | M25 → H26, +2.0 s (0.8) |
+| Monza 2023, SAI | M19 → H32 (P3) | `M-H_p25~w0n0` (M25 → H26, SC/VSC rule) | 9 of 10 | +4.4 s (0.7) | `M-H_p25~w0n0`, +4.9 s (0.7) | H26 → M25, +2.5 s (0.8) |
 
-The real plan runs as a fixed plan and the recommendation reacts, so part of the larger V2 gap is the SC/VSC rule in the sampled SC scenarios. The tables are from `outputs/backtest_summary.csv` and `outputs/backtest_strategies.csv`.
+The real plan runs as a fixed plan and the recommendation reacts, so part of the larger V2/V3 gap is the SC/VSC rule in the sampled SC scenarios. The tables are from `outputs/backtest_summary.csv` and `outputs/backtest_strategies.csv`.
 
 ## Assumptions and V1 limits
 
@@ -323,11 +323,11 @@ This is a portfolio and learning project, not a professional F1 strategy system.
 
 **Known limitations, measured:**
 
-- Traffic costs about 7.7 s per car against ≈ 3.6 s in the real race, and the front-runners are about 6 s too slow ([Race Simulator, Limitations (Phase 6)](#race-simulator)).
-- The simulated first stops come later than in the real race (median lap 19 in the V2 validation against 15; Phase 5b in [Race Simulator](#race-simulator)).
-- **The recommended first stop is still 5–10 laps later than the teams' in V2** (LEC +10, VER +5, SAI +6 laps; [Backtest](#backtest)). Diagnosis: the Monza 2024 pace fit has low, linear degradation (Medium 0.045, Hard 0.052 s/lap, Medium only +0.29 s slower than Hard per lap), which puts the best lap for a one-stop M → H at about lap 25; and the undercut pressure from rivals is near zero in the simulator (in-sample, rank 1 gains about 0.1 s from its cover and undercut rules over the SC/VSC rule alone). This is a model limitation, not a bug.
-- **Too many stops under SC in V2:** 15.0% of all stops in the 200-race validation, against 13.6% before V2 and 10.4% real. The extra stops all come on the call lap: the `sc_gain` term is linear and too steep at a high gain (Monza ≈ 9.5 s); on the call laps in its top quartile, 41% of the cars stopped against 57% predicted ([`docs/stop_gain_model.md`](docs/stop_gain_model.md)).
-- **Cover is weaker in the simulator than in the data, and its slope against the gap is inverted;** undercut success at 0–1 s is too low in the simulator and at 3–5 s too high ([Reactions (V2)](#reactions-v2)).
+- Traffic costs about 8.2 s per car in V3 (6.5 s in the green races; V2 7.7 s) against ≈ 3.6 s in the real race; the V3 rejoin term lowered it by 0.3 s ([Track Position (V3)](#track-position-v3), [Race Simulator, Limitations (Phase 6)](#race-simulator)).
+- The simulated first stops come later than in the real race (median lap 19 in the V2 and V3 validations against 15; Phase 5b in [Race Simulator](#race-simulator)).
+- **The recommended first stop is still 4–10 laps later than the teams' in V3** (LEC +10, VER +4, SAI +6 laps; V2 +10 / +5 / +6; [Backtest](#backtest)). The V3 rejoin projection and projection rules did not move it. Diagnosis: the Monza 2024 pace fit has low, linear degradation (Medium 0.045, Hard 0.052 s/lap, Medium only +0.29 s slower than Hard per lap), which puts the best lap for a one-stop M → H at about lap 25; and the undercut pressure from rivals is near zero in the simulator (in-sample, rank 1 gains about 0.1 s from its cover and undercut rules over the SC/VSC rule alone). This is a model limitation, not a bug.
+- **Too many stops under SC:** 14.2% of all stops in the V3 200-race validation (V2 15.0%, before V2 13.6%), against 10.4% real. The extra stops all come on the call lap: the `sc_gain` term is linear and too steep at a high gain (Monza ≈ 9.5 s); on the call laps in its top quartile, 41% of the cars stopped against 57% predicted ([`docs/stop_gain_model.md`](docs/stop_gain_model.md)).
+- **Cover's slope against the gap is inverted in the simulator** (V3 Monza 2024: 0.28 / 0.22 / 0.19 at 0–1 / 1–2 / 2–3 s, data 0.18 / 0.26 / 0.30); undercut success at 0–1 s is too low in the simulator and at 3–5 s too high ([Reactions (V2)](#reactions-v2), [Track Position (V3)](#track-position-v3)).
 - **Pit-loss mismatch:** the simulator uses `circuits.json` `pit_loss_s` 25.0 s at Monza, the pit dataset (and so the fitted stop-gain terms) `circuit_pit_lane_s` 24.6 s. A small inconsistency.
 - **A fresh clone runs the simulator, the optimiser, the Monte Carlo run, the dashboard, the backtest and the tests without a download;** only rebuilding `data/processed/monza_2024_laps.csv` (needs `data/raw`) and refitting the Safety Car model and the circuit covariates (need the full OpenF1 cache) need the download steps in [Installation](#installation).
 
@@ -1278,6 +1278,7 @@ Run: `python -m src.driver_profiles` (CV, fit, diagnostics; writes `config/drive
 | 1000 (`final`), estimate | 13,900 | 1 | ≈ 20 min | 0.084 s |
 | **V2:** 200 (`python -m src.optimizer`) | 6,890 | 1 | 874 s; 912 s in a second run with identical output | 0.127–0.132 s |
 | **V2:** 1000 (`final`) | 14,890 | 12 | 462 s; 532 s (search 531 s) in a second run with identical output | 0.031–0.036 s |
+| **V3:** 1000 (`final`) | 18,400 | 12 | 1,897 s (loaded machine, see [Track Position (V3)](#track-position-v3)) | 0.103 s |
 
 The rows above the V2 rows are V1 (fixed plans, no stop gain). A run of N > 90 scenarios needed 3,890 staged races plus 11 finalists × (N − 90) in V1 (`estimate_races`; the CLI prints the 1000-scenario estimate at the measured rate, `estimate_runtime(seconds_per_race, races)`). In V2 the 42 policies add 1,260 races on the stage 2 seeds and the fresh-seed check 400 races: the 1000-scenario run is 5,390 staged races plus 10 finalists × 910 and the 400 fresh-seed races. Starting the pool costs about 10–15 s, so small runs gain less. **Target:** the 1000-scenario `final` run in under 10 minutes with the pool; it took 4 minutes with 12 workers in V1 and **7.7–8.9 minutes** in V2. A V2 race costs 1.5–1.6× a V1 race in one process (0.127–0.132 against 0.084 s) and 1.8–2.1× with 12 workers (0.031–0.036 against 0.017 s); the stop gain of every car each lap and the reactive target are the extra work.
 
@@ -1347,9 +1348,25 @@ Spec `docs/superpowers/specs/2026-12-10-track-position-design.md`, plan `docs/su
 - **Rejoin projection** (`src/rejoin.py`): where a car would rejoin if it stopped now, and what the traffic, DRS trains and tow would cost it there. Deterministic and vectorised.
 - **Pit model** ([`docs/rejoin_model.md`](docs/rejoin_model.md)): three projection terms pass the per-feature rule and are adopted: `rejoin_traffic_cost_s` (2.2 / 2.8 / 1.8 SE), `rejoin_positions_lost` (weak pass) and `rejoin_clear_air`.
 - **Strategist layer** ([`docs/strategist_calibration.md`](docs/strategist_calibration.md)): fitted, but it **ships switched off** (`strength` 0 in `config/strategist.json`). It does not generalise: in 4 of 5 held-out folds it moved the statistics away from the data.
-- **Target policy rules**: `Reaction` gains `undercut_attempt` (stop when the projection puts the target ahead of the car ahead after its stop) and `avoid_traffic` (wait for clear air within the window). `POLICY_GRID` adds two policies with them. In a quick run (`--mode quick`, 100 scenarios, 12 workers) they rank 3rd and 4th, +0.08–0.09 s behind the best (SE 0.14–0.15), which is not distinguishable from it. The best plan is unchanged: `M-H_p25~w2c0u0sn0`, whose reactions save 2.75 s (SE 0.90) against its base plan on 100 fresh scenarios.
-- **Runtime:** that quick run took 575 s (0.088 s per race with 12 workers). At that rate a 1000-scenario `final` run is estimated at about 27 min, above the 10-minute target. With the strategist off, the code costs the same per race as before V3 (paired serial benchmark 1.01×), so the slow absolute times come from the machine, not the code.
-- **Not rerun for V3:** the 1000-scenario `final` run, the backtest and `reaction_stats`. The Backtest section and the late first stop (Known limitations) are still the V2 numbers.
+- **Target policy rules**: `Reaction` gains `undercut_attempt` (stop when the projection puts the target ahead of the car ahead after its stop) and `avoid_traffic` (wait for clear air within the window). `POLICY_GRID` adds two policies with them.
+
+**Monza 2024, LEC, `final` run, V3** (`python -m src.monte_carlo --driver LEC --mode final --workers 12`; 1000 scenarios, seeds 0–999, time score, risk weight 0.5): 136 → 47 → 17 (+15 refined, 20 kept) → + 48 policies of the top 3 plans, 33 kept → 13 finalists. Files: `outputs/mc_table_LEC_1000.csv`, `mc_scenarios_LEC_1000.csv`, `mc_distributions_LEC_1000.png`.
+
+| Rank | Strategy | Gap to rank 1 (paired SE) | Mean position | P(win) / P(podium) | Traffic |
+|---|---|---|---|---|---|
+| 1 | `M-H_p25~w2c0n0a0t1` (M25 → H28; cover, projected undercut 0 s, avoid traffic 1 s, SC/VSC, window 2) | 0 | 2.07 | 37.2 / 91.2% | 8.5 s |
+| 2 | `M-H_p25~w2c0u0sn0` (V2 rules: cover, undercut 0 s, stay out, SC/VSC) | +0.00 s (0.04) | 2.06 | 37.6 / 91.5% | 8.5 s |
+| 3 | `M-H_p25~w2c0u0.5n0` (V2 rank 1) | +0.00 s (0.04) | 2.07 | 37.4 / 91.3% | 8.6 s |
+| 4 | `M-H_p25~w2c0n0a0` (projected undercut, no traffic rule) | +0.00 s (0.03) | 2.07 | 37.3 / 91.3% | 8.6 s |
+| 5 | `M-H_p25~w0n0` (SC/VSC rule only) | +0.14 s (0.05) | 2.09 | 36.3 / 91.2% | 8.7 s |
+| best 2-stop | `H-H-M_p18-39` (fixed) | +18.3 s (0.4) | 4.76 | 6.3 / 36.5% | 14.6 s |
+| best 3-stop | `M-M-H-H_p12-24-39` (fixed) | +46.6 s (0.6) | 8.40 | 0.0 / 1.1% | 26.2 s |
+
+- **The projection rules tie with the V2 rules.** A V3 policy is rank 1, but ranks 1–4 are within 0.005 s (SE 0.03–0.04): the projection adds no measurable gain over the stop-gain rules. The plan itself is unchanged (one stop, M25 → H28). Rank 1's reactions save **2.88 s (SE 0.62)** over the fixed `M-H_p25` on the 200 fresh seeds 10000–10199 (V2: 2.55 s, SE 0.59).
+- **Simulator validation** (`python -m src.race_simulator`, 200 races, 59 s): green races Spearman 0.88, position error 2.0 places; 1 / 2 / 3+ stops 51 / 44 / 5% (real 47 / 47 / 5%); first stop median lap 19 (real 15); stops under SC 14.2% (V2 15.0%, real 10.4%), 75.2% of them on the call lap; traffic 8.2 s per car (6.5 s in green races).
+- **Reactions** (`python -m src.reaction_stats`, 100 races each): cover 0.233 / 0.227 at Monza 2024 / 2023 (data 0.245; V2 0.180 / 0.230), but its gap slope is still inverted (Monza 2024: 0.28 / 0.22 / 0.19 at 0–1 / 1–2 / 2–3 s, data 0.18 / 0.26 / 0.30). Undercut success 0.48 / 0.54 (data 0.32; V2 0.42 / 0.53), still too low at 0–1 s (0.70 / 0.75 against 0.84) and too high at 3–5 s (0.26 / 0.21 against 0.06). Overcut 0.18 / 0.13 (data 0.19).
+- **Backtest**: see [Backtest](#backtest); the recommended first stop is still 4–10 laps after the teams'.
+- **Runtime:** the `final` run took 1,897 s for 18,400 races (0.103 s per race, 12 workers), above the 10-minute target; the backtest took 2,071 s. The machine was loaded: with the strategist off, the code costs the same per race as before V3 (paired serial benchmark 1.01×, [`docs/strategist_calibration.md`](docs/strategist_calibration.md)). The extra races (18,400 against 14,890) come from the larger policy grid and more finalists.
 
 ## Dashboard (Phase 10)
 
