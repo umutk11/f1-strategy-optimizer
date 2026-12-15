@@ -59,8 +59,10 @@ def target_features(monkeypatch):
     decide = race_simulator.policy_stop
 
     def spy(target, car, lap, features):
-        # a copy, with the plan-aware SC/VSC gain of a stop now
-        seen[lap] = {**features, "plan_sc_gain": race_simulator.policy_sc_gain(target, car, lap, features)}
+        # a copy of every feature (the lazy rejoin projection included), with
+        # the plan-aware SC/VSC gain of a stop now
+        complete = features.complete() if isinstance(features, race_simulator.LazyFeatures) else features
+        seen[lap] = {**complete, "plan_sc_gain": race_simulator.policy_sc_gain(target, car, lap, features)}
         return decide(target, car, lap, features)
 
     monkeypatch.setattr(race_simulator, "policy_stop", spy)

@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from src.circuit_features import load_circuit_features
 from src.overtake_data import BATTLES_PATH
 from src.overtake_model import (
     DIRTY_AIR_GAP_S,
@@ -114,6 +115,34 @@ def test_vectorised_probability(model):
     probabilities = overtake_probability(battle(gap_s=gaps, drs_available=gaps < 1), model)
     assert probabilities.shape == (3,) and probabilities[2] == 0.0
     assert np.isclose(probabilities[0], overtake_probability(battle(gap_s=0.3), model))
+
+
+def test_one_battle_fast_path_equals_the_array_path_exactly():
+    # the scalar path (one battle of plain numbers) must give the bits of
+    # the array path on a one-battle array: same design row, same logit
+    saved = load_overtake_model()
+    rng = np.random.default_rng(3)
+    for _ in range(300):
+        scalars = {
+            "gap_s": float(rng.uniform(0, 3)), "pace_advantage_s": float(rng.normal(0, 2)),
+            "tyre_age_diff": float(rng.integers(-40, 40)), "drs_available": bool(rng.random() < 0.5),
+            "defender_drs_available": bool(rng.random() < 0.5),
+            "circuit_overtake_factor": float(rng.uniform(0.3, 2)),
+            "attacker_rating": float(rng.normal(0, 0.3)), "defender_rating": float(rng.normal(0, 0.3)),
+        }
+        arrays = {key: np.array([value]) for key, value in scalars.items()}
+        assert overtake_probability(scalars, saved) == overtake_probability(arrays, saved)[0]
+
+
+def test_follow_loss_scalar_path_equals_the_array_path_exactly():
+    params = circuit_follow_params(load_overtake_model()["follow"], "Monza", 2024, load_circuit_features())
+    rng = np.random.default_rng(4)
+    gaps, paces, losses = rng.uniform(0, 5, 300), rng.normal(0, 1.5, 300), rng.normal(0, 0.5, 300)
+    for rejoining_now in (False, True):
+        vector = follow_loss(gaps, paces, losses, params, np.full(300, rejoining_now))
+        for i in range(300):
+            assert follow_loss(float(gaps[i]), float(paces[i]), float(losses[i]), params, rejoining_now) == vector[i]
+    assert [follow_weight(float(g), params) for g in gaps] == list(follow_weight(gaps, params))
 
 
 def test_model_json_round_trip(model, tmp_path):

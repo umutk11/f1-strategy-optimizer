@@ -1,5 +1,7 @@
 import math
 import time
+from collections import Counter
+from functools import lru_cache
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -23,17 +25,16 @@ from src.models import (
     format_gap,
     record_rejoins,
     replay_race,
-    timing_snapshot,
+    timing_rows,
     update_timing,
 )
-from src.overtake_data import BATTLES_PATH
+from src.overtake_data import BATTLES_PATH, DRS_GAP_S, drs_enabled
 from src.overtake_model import (
     FOLLOW_GAP_QUANTILES_S,
     MAX_ATTACK_GAP_S,
     PASS_GAP_QUANTILES_S,
     REJOIN_FOLLOW_LAPS,
     circuit_follow_params,
-    drs_available,
     follow_loss,
     follow_weight,
     load_overtake_model,
@@ -280,11 +281,19 @@ def green_pace(setup, car, lap_number):
     return predict_lap_time(setup.pace_model, car.driver, *lap_tyre(car), lap_number)
 
 
-def raw_lap_time(setup, car, lap_number, deviation, grid_slot, rng, on_set=None):
-    # clean-air lap; traffic is added by resolve_traffic. on_set: laps_on_set
-    compound, tyre_life = lap_tyre(car)
-    pace = predict_lap_time(setup.pace_model, car.driver, compound, tyre_life, lap_number,
+def clean_pace(setup, car, lap_number, on_set=None):
+    # the car's noise-free clean-air lap on the tyre it is driving, with the
+    # fresh-tyre delta (on_set: laps_on_set)
+    return predict_lap_time(setup.pace_model, car.driver, *lap_tyre(car), lap_number,
                             fresh_tyre=setup.fresh_tyre, laps_on_set=on_set)
+
+
+def raw_lap_time(setup, car, lap_number, deviation, grid_slot, rng, on_set=None, pace=None):
+    # clean-air lap; traffic is added by resolve_traffic. on_set: laps_on_set;
+    # pace: clean_pace when the caller has it
+    compound, tyre_life = lap_tyre(car)
+    if pace is None:
+        pace = clean_pace(setup, car, lap_number, on_set)
     if lap_number == 1:
         start = setup.start_model
         return pace + start.loss_s + start.grid_slot_s * grid_slot + rng.normal(0.0, start.noise_std)
@@ -313,14 +322,21 @@ def racing_lap_index(race):
     return race.current_lap - race.racing_start_lap + 1
 
 
+@lru_cache(maxsize=None)
+def drs_open(season, racing_lap_index):
+    # overtake_data.drs_enabled of one lap, as a bool (called for every battle)
+    return bool(drs_enabled(season, racing_lap_index))
+
+
 def battle_probability(setup, attacker, defender, gap, pace_advantage, lap_number, defender_gap=None):
     # lap_number: the racing_lap_index, which sets DRS; defender_gap: the
     # defender's own gap to the car ahead of it (None if it leads its lap);
     # within DRS range the two cars are a DRS train
     attacker_rating, defender_rating = battle_ratings(setup.driver_profiles, attacker.driver, defender.driver)
-    season = setup.circuit.get("season", 2024)
-    drs = bool(drs_available(gap, lap_number, season))
-    defender_drs = defender_gap is not None and bool(drs_available(defender_gap, lap_number, season))
+    # drs_available for both cars with one drs_enabled
+    enabled = drs_open(setup.circuit.get("season", 2024), lap_number)
+    drs = enabled and gap < DRS_GAP_S
+    defender_drs = enabled and defender_gap is not None and defender_gap < DRS_GAP_S
     probability = overtake_probability({
         "gap_s": gap,
         "pace_advantage_s": pace_advantage,
@@ -377,9 +393,11 @@ def rejoining(car, lap):
     return since is not None and 1 <= since <= REJOIN_FOLLOW_LAPS
 
 
-def resolve_traffic(setup, race, lap_times, rng, on_set=None):
+def resolve_traffic(setup, race, lap_times, rng, on_set=None, pace=None):
     # rng: a Generator or the cars' own traffic streams (car_rng); on_set:
-    # {driver: laps_on_set} for the fresh-tyre delta (None = none).
+    # {driver: laps_on_set} for the fresh-tyre delta (None = none); pace:
+    # {driver: clean_pace} when the caller has it (for a car not on its
+    # out-lap it is expected_lap_time).
     # Turns clean-air lap times into final ones. Cars on the same lap are
     # taken front to back in road order at the start of the lap; each one
     # fights the car directly ahead (the defender).
@@ -418,7 +436,8 @@ def resolve_traffic(setup, race, lap_times, rng, on_set=None):
     for cars in by_lap.values():
         cars.sort(key=lambda car: car.total_time)
         end = {car.driver: car.total_time + lap_times[car.driver] for car in cars}
-        expected = {car.driver: expected_lap_time(setup, car, lap, (on_set or {}).get(car.driver))
+        expected = {car.driver: (expected_lap_time(setup, car, lap, (on_set or {}).get(car.driver)) if pace is None
+                                 else pace[car.driver])
                     for car in cars}
         lap_noise = {car.driver: lap_times[car.driver] - expected[car.driver] for car in cars}
         # latest line crossing among the cars ahead of the defender
@@ -537,12 +556,15 @@ def stop_loss_factor(params, periods, lap):
     return pit_loss_factor(params, period.kind)
 
 
+PACE_WINDOW = np.ones(PACE_WINDOW_LAPS) / PACE_WINDOW_LAPS
+
+
 def pace_drop(stint_times):
     # as pit_data.add_pace_drop: rolling mean of the last clean laps minus its
     # best value so far in the stint, using laps before the current one
     if len(stint_times) < PACE_WINDOW_LAPS:
         return np.nan
-    recent = np.convolve(stint_times, np.ones(PACE_WINDOW_LAPS) / PACE_WINDOW_LAPS, mode="valid")
+    recent = np.convolve(stint_times, PACE_WINDOW, mode="valid")
     return recent[-1] - recent.min()
 
 
@@ -559,7 +581,9 @@ def stop_gain_context(setup):
     pace = setup.pace_model
     follow = circuit_follow_params(setup.overtake_model["follow"], circuit["pit_model_circuit"],
                                    circuit.get("season", 2024), setup.circuit_features)
-    return {"pace": {"compound": pace.compound_offset, "degradation": pace.degradation_rate}, "follow": follow}
+    return {"pace": {"compound": pace.compound_offset, "degradation": pace.degradation_rate}, "follow": follow,
+            # rejoin_data.set_lap_delta per new compound, filled as needed (rejoin_inputs)
+            "set_lap_delta": {}}
 
 
 def neighbour(starts, car, side, by_driver):
@@ -650,7 +674,8 @@ def rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context, 
         projected = [cars[i] for i in chosen]
         new = [c if c in pace.compound_offset else car.compound
                for car, c in zip(projected, np.asarray(state["new_compound"], dtype=object)[chosen])]
-        delta = {c: set_lap_delta(setup.fresh_tyre, c) for c in set(new)}
+        delta = context.setdefault("set_lap_delta", {})
+        delta.update({c: set_lap_delta(setup.fresh_tyre, c) for c in set(new) - set(delta)})
         new_lap = np.array([clean_lap(car.driver, c, HORIZON_MIDDLE) + delta[c] for car, c in zip(projected, new)])
         status = race.track_status.lower()
         if status in ("sc", "vsc"):
@@ -716,10 +741,14 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
     # avoid_traffic) is on, with that rule's extra inputs.
     lap = race.current_lap
     starts = history[lap]
+    # a reactive target's rejoin projection, computed on first use (LazyFeatures)
+    pending = None
     last, before_last = pitted.get(lap - 1, set()), pitted.get(lap - 2, set())
     previous, earlier = history.get(lap - 1, {}), history.get(lap - 2, {})
     circuit = setup.circuit
     total_laps = np.array([flag_lap(race, car) for car in cars])
+
+    pitted_by_team = Counter(other.team for other in race.cars if other.driver in last)
 
     def rival_pitted(order, side, stops):
         return np.array([order.get(car.driver, {}).get(side) in stops for car in cars])
@@ -740,9 +769,9 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
         "ahead_pitted_lag1": rival_pitted(previous, "ahead", last),
         "behind_pitted_lag2": rival_pitted(earlier, "behind", before_last),
         "ahead_pitted_lag2": rival_pitted(earlier, "ahead", before_last),
+        # a team-mate (another car of the team) pitted at the end of last lap
         "teammate_pitted_last_lap": np.array([
-            any(other.team == car.team and other.driver in last for other in race.cars if other is not car)
-            for car in cars
+            pitted_by_team.get(car.team, 0) - (car.driver in last) > 0 for car in cars
         ]),
         "gap_behind": np.array([starts[car.driver]["gap_behind"] for car in cars], dtype=float),
         "pit_loss_s": circuit["pit_loss_s"],
@@ -776,9 +805,18 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
             project = None
             if open_only:
                 forced, blocked = forced_and_blocked(features, setup.pit_model)
-                project = ~np.broadcast_to(forced, (len(cars),)) & ~np.broadcast_to(blocked, (len(cars),))
-            features.update(rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context, project,
-                                          strategist, later=later, margin=margin))
+                project = ~(forced | blocked)
+                if project.shape != (len(cars),):
+                    project = np.broadcast_to(project, (len(cars),))
+
+            def projection():
+                return rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context, project,
+                                     strategist, later=later, margin=margin)
+            if rules is None:
+                features.update(projection())
+            else:
+                # the target's policy reads it only near its planned stop
+                pending = projection
     else:
         gain = {column: np.zeros(len(cars)) for column in STOP_GAIN_COLUMNS}
         features.update({column: np.zeros(len(cars)) for column in REJOIN_COLUMNS})
@@ -789,7 +827,62 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
     features.update(gain)
     lag = (threats or {}).get(lap - 1, {})
     features[THREAT_LAG_COLUMN] = np.array([lag.get(car.driver, 0.0) for car in cars], dtype=float)
-    return features
+    return features if pending is None else LazyFeatures(features, pending)
+
+
+class LazyFeatures(dict):
+    # Pit features with terms that are computed on the first read of a key
+    # that is not there yet (pending: a function returning those terms). The
+    # reactive target's policy reads its rejoin projection only near the
+    # planned stop; the projection draws nothing and reads only this lap's
+    # state, so computing it later in the same lap gives the same values.
+    # Every read (item, get, in, iteration, keys / values / items, len, copy,
+    # dict(...) / {**...}) sees the pending terms.
+    def __init__(self, features, pending):
+        super().__init__(features)
+        self.pending = pending
+
+    def complete(self):
+        # every term, the pending ones included; returns self. The pending
+        # terms are new keys; a key written since is kept.
+        if self.pending is not None:
+            pending, self.pending = self.pending, None
+            for key, value in pending().items():
+                dict.setdefault(self, key, value)
+        return self
+
+    def __missing__(self, key):
+        if self.pending is None:
+            raise KeyError(key)
+        return self.complete()[key]
+
+    def get(self, key, default=None):
+        if self.pending is not None and not dict.__contains__(self, key):
+            self.complete()
+        return dict.get(self, key, default)
+
+    def __contains__(self, key):
+        if self.pending is not None and not dict.__contains__(self, key):
+            self.complete()
+        return dict.__contains__(self, key)
+
+    def __iter__(self):
+        return dict.__iter__(self.complete())
+
+    def __len__(self):
+        return dict.__len__(self.complete())
+
+    def keys(self):
+        return dict.keys(self.complete())
+
+    def values(self):
+        return dict.values(self.complete())
+
+    def items(self):
+        return dict.items(self.complete())
+
+    def copy(self):
+        return dict(self.complete())
 
 
 # ---------------------------------------------------------------- reactive target
@@ -1113,22 +1206,27 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
         history[lap_number] = start_of_lap_order(race)
         running = [car for car in race.cars if car.status == RUNNING]
         on_set = {car.driver: laps_on_set(car, car.driver in new_set) for car in running}
+        pace = {car.driver: clean_pace(setup, car, lap_number, on_set[car.driver]) for car in running}
         clean_air = {
             car.driver: raw_lap_time(setup, car, lap_number, deviation[car.driver], grid_slot[car.driver], rng,
-                                     on_set[car.driver])
+                                     on_set[car.driver], pace[car.driver])
             for car in running
         }
         # The period's factor is on the car's own green pace; the lap noise
         # (and on lap 1 the start) stays on top. On a restart lap it is added
         # after the traffic, so the following model sees green-pace laps.
+        # A factor of 1 adds nothing (t + 0.0 is t).
         factor = lap_time_factor(sc_params, period.kind, role) if period else 1.0
-        extra = {car.driver: (factor - 1) * green_pace(setup, car, lap_number) for car in running}
+        extra = ({car.driver: (factor - 1) * green_pace(setup, car, lap_number) for car in running}
+                 if factor != 1.0 else None)
         if neutral and lap_number > 1:
-            lap_times = neutralised_laps(race, {d: t + extra[d] for d, t in clean_air.items()}, traffic_rngs)
+            lap_times = neutralised_laps(race, {d: t + extra[d] for d, t in clean_air.items()} if extra else clean_air,
+                                         traffic_rngs)
         else:
             # lap 1 has no battles either way: the start model orders the field
-            lap_times = resolve_traffic(setup, race, clean_air, traffic_rngs, on_set)
-            lap_times = {d: t + extra[d] for d, t in lap_times.items()}
+            lap_times = resolve_traffic(setup, race, clean_air, traffic_rngs, on_set, pace)
+            if extra:
+                lap_times = {d: t + extra[d] for d, t in lap_times.items()}
 
         # the race ends when the leader takes the flag; a lapped car whose
         # last crossing came after that has already finished, a lap down
@@ -1192,7 +1290,7 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
         pitted[lap_number] = set(stops)
 
         update_timing(race)
-        snapshots.extend(timing_snapshot(race, scenario_id))
+        snapshots.extend(timing_rows(race, scenario_id))
 
     max_stint = setup.pit_model["constraints"]["max_stint_laps"]
     strategies, invalid = {}, {}

@@ -106,9 +106,10 @@ TERMS = {
     "drs_train": ("drs_available and defender_drs_available",
                   lambda s: value(s, "drs_available") * optional_value(s, "defender_drs_available")),
     "pace": (f"pace_advantage_s clipped to +-{CLIP_PACE_S}",
-             lambda s: np.clip(value(s, "pace_advantage_s"), -CLIP_PACE_S, CLIP_PACE_S)),
+             lambda s: np.minimum(np.maximum(value(s, "pace_advantage_s"), -CLIP_PACE_S), CLIP_PACE_S)),
     "tyre_age_diff": (f"tyre_age_diff / 10, clipped to +-{CLIP_TYRE_AGE_LAPS} laps",
-                      lambda s: np.clip(value(s, "tyre_age_diff"), -CLIP_TYRE_AGE_LAPS, CLIP_TYRE_AGE_LAPS) / 10),
+                      lambda s: np.minimum(np.maximum(value(s, "tyre_age_diff"), -CLIP_TYRE_AGE_LAPS),
+                                           CLIP_TYRE_AGE_LAPS) / 10),
     "compound_step": ("compound_step (+ = attacker on the softer compound)", lambda s: value(s, "compound_step")),
 }
 
@@ -124,7 +125,14 @@ FEATURES = [term for terms in FEATURE_GROUPS.values() for term in terms]
 
 def design_matrix(state, terms=FEATURES):
     columns = [np.asarray(TERMS[term][1](state), dtype=float) for term in terms]
-    return np.column_stack(np.broadcast_arrays(*columns))
+    if any(column.ndim > 1 for column in columns):
+        return np.column_stack(np.broadcast_arrays(*columns))
+    # one row per battle (a scalar battle is one row), filled column by
+    # column (the assignment broadcasts the scalar terms)
+    matrix = np.empty((max((len(column) for column in columns if column.ndim == 1), default=1), len(columns)))
+    for j, column in enumerate(columns):
+        matrix[:, j] = column
+    return matrix
 
 
 def logit_offset(state):
@@ -183,11 +191,32 @@ def standard_errors(battles, model):
 
 # ---------------------------------------------------------------- prediction
 
+# TERMS on one battle of plain scalars, with the same float operations (the
+# simulator's per-battle call; numpy's per-call overhead was ~1/6 of a race)
+SCALAR_TERMS = {
+    "gap": lambda s: float(s["gap_s"]),
+    "gap_over_1": lambda s: max(float(s["gap_s"]) - 1, 0.0),
+    "drs_lockout": lambda s: float(float(s["gap_s"]) < DRS_GAP_S and float(s["drs_available"]) == 0),
+    "drs_train": lambda s: float(s["drs_available"]) * float(s.get("defender_drs_available", 0.0)),
+    "pace": lambda s: min(max(float(s["pace_advantage_s"]), -CLIP_PACE_S), CLIP_PACE_S),
+    "tyre_age_diff": lambda s: min(max(float(s["tyre_age_diff"]), -CLIP_TYRE_AGE_LAPS), CLIP_TYRE_AGE_LAPS) / 10,
+    "compound_step": lambda s: float(s["compound_step"]),
+}
+SCALAR_TYPES = (int, float, np.bool_)
+
+
 def overtake_probability(features, model):
     # Chance the attacker is ahead at the line at the end of the lap; zero
     # beyond MAX_ATTACK_GAP_S. Takes one battle (scalars) or many (arrays).
     terms = list(model["coefficients"])
     weights = np.array([model["coefficients"][t] for t in terms])
+    if all(isinstance(v, SCALAR_TYPES) for v in features.values()) and SCALAR_TERMS.keys() >= set(terms):
+        # one battle: the design row and the logit as below, without the array plumbing
+        row = np.array([[SCALAR_TERMS[t](features) for t in terms]])
+        offset = (np.log(float(features.get("circuit_overtake_factor", 1.0)))
+                  + float(features.get("attacker_rating", 0.0)) - float(features.get("defender_rating", 0.0)))
+        probability = 1 / (1 + np.exp(-(model["intercept"] + row @ weights + offset)))
+        return float(probability[0]) if float(features["gap_s"]) <= MAX_ATTACK_GAP_S else 0.0
     logit = model["intercept"] + design_matrix(features, terms) @ weights + logit_offset(features)
     probability = np.where(value(features, "gap_s") <= MAX_ATTACK_GAP_S, 1 / (1 + np.exp(-logit)), 0.0)
     return float(probability.ravel()[0]) if np.ndim(features["gap_s"]) == 0 else probability
@@ -219,7 +248,9 @@ def load_overtake_model(path=MODEL_PATH):
 
 def ramp(gap_s, width_s):
     # 1 nose to tail, falling linearly to 0 at width_s
-    return np.clip(1 - np.asarray(gap_s, dtype=float) / width_s, 0, 1)
+    if isinstance(gap_s, (int, float)):
+        return min(max(1 - float(gap_s) / width_s, 0.0), 1.0)
+    return np.minimum(np.maximum(1 - np.asarray(gap_s, dtype=float) / width_s, 0.0), 1.0)
 
 
 def traffic_penalty(gap_s, pace_advantage_s, params=TRAFFIC_PARAMS):
@@ -247,6 +278,14 @@ def follow_loss(gap_s, pace_advantage_s, defender_loss_s, params=FOLLOW_PARAMS, 
     # is in the REJOIN_FOLLOW_LAPS laps after its out-lap, where it takes on
     # rejoin_pace_share less of its pace advantage (0 in older models).
     reach = ramp(gap_s, params["follow_gap_s"])
+    if all(isinstance(v, (int, float)) for v in (gap_s, pace_advantage_s, defender_loss_s, rejoining)):
+        # one battle: the same float operations on plain scalars
+        pace = float(pace_advantage_s)
+        return (params["dirty_air_s"] * ramp(gap_s, DIRTY_AIR_GAP_S)
+                + params["follow_share"] * reach * (float(defender_loss_s) + max(pace, 0.0))
+                + params["tow_share"] * reach * min(pace, 0.0)
+                + params.get("slipstream_s", 0.0) * ramp(gap_s, params.get("slipstream_gap_s", SLIPSTREAM_GAP_S))
+                + params.get("rejoin_pace_share", 0.0) * float(rejoining) * reach * max(pace, 0.0))
     pace = np.asarray(pace_advantage_s, dtype=float)
     loss = (params["dirty_air_s"] * ramp(gap_s, DIRTY_AIR_GAP_S)
             + params["follow_share"] * reach * (np.asarray(defender_loss_s, dtype=float) + np.maximum(pace, 0))

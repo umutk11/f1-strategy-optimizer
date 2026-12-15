@@ -81,12 +81,17 @@ def passes(gap_s, pace_advantage_s, defender_in_train, drs_enabled, overtake, ov
     if not in_range.any():
         return out
     gap = gap_s[in_range]
+
+    def in_range_of(values, dtype):
+        values = np.asarray(values, dtype=dtype)
+        return (values if values.shape == gap_s.shape else np.broadcast_to(values, gap_s.shape))[in_range]
+
     probability = overtake_probability({
         "gap_s": gap,
-        "pace_advantage_s": np.broadcast_to(np.asarray(pace_advantage_s, dtype=float), gap_s.shape)[in_range],
+        "pace_advantage_s": in_range_of(pace_advantage_s, float),
         "tyre_age_diff": 0.0,
         "drs_available": (gap < DRS_GAP_S) & drs_enabled,
-        "defender_drs_available": np.broadcast_to(np.asarray(defender_in_train), gap_s.shape)[in_range] & drs_enabled,
+        "defender_drs_available": in_range_of(defender_in_train, None) & drs_enabled,
         "circuit_overtake_factor": overtake_factor,
     }, overtake)
     out[in_range] = np.asarray(probability) >= PASS_ODDS
@@ -119,12 +124,14 @@ def field_losses(start, expected, holder, group, follow, drs_enabled, overtake, 
     base = follow_loss(reachable, np.where(passed, 0.0, advantage), 0.0, follow, rejoining)
     weight = np.where(passed, 0.0, follow_weight(reachable, follow))
     base, weight = np.where(has, base, 0.0), np.where(has, weight, 0.0)
-    loss = np.zeros(n)
     # front to back, so a holder's loss is known before the car behind it
-    for i in np.argsort(start, kind="stable"):
-        if has[i]:
-            loss[i] = base[i] + weight[i] * loss[ahead[i]]
-    return loss, in_train
+    # (on Python floats: the same arithmetic as numpy's, without its per-item cost)
+    loss = [0.0] * n
+    base, weight, ahead_of, holds = base.tolist(), weight.tolist(), ahead.tolist(), has.tolist()
+    for i in np.argsort(start, kind="stable").tolist():
+        if holds[i]:
+            loss[i] = base[i] + weight[i] * loss[ahead_of[i]]
+    return np.array(loss), in_train
 
 
 def project_rejoin(order_start_s, expected_lap_s, on_lead_lap, in_pit, stopping, pit_loss_s, new_lap_s,
@@ -167,7 +174,9 @@ def project_rejoin(order_start_s, expected_lap_s, on_lead_lap, in_pit, stopping,
     my_lead = lead[cars][:, None]
     rivals_ahead = rival & ((lead[None, :] & ~my_lead) | ((lead[None, :] == my_lead) & ahead_road))
     rejoin_position = 1 + rivals_ahead.sum(axis=1)
-    position = 1 + (~pit[None, :] & (np.arange(n)[None, :] < cars[:, None])).sum(axis=1)
+    # 1 + the cars before it in the order that are not in the pit lane
+    racing = ~pit
+    position = 1 + (np.cumsum(racing) - racing)[cars]
 
     holder = ~pit
     field_loss, in_train = field_losses(start, expected, holder, lead, follow, drs_enabled, overtake, overtake_factor,
@@ -180,15 +189,18 @@ def project_rejoin(order_start_s, expected_lap_s, on_lead_lap, in_pit, stopping,
     t, line = rejoin.copy(), times.copy()
     unpassed = holders.copy()
     cost = np.zeros(m)
+    field_lap = expected + field_loss
     for lap in range(1, horizon + 1):
         green = lap > neutral
+        # every car on a green lap: np.where(green, x, 0.0) is x itself
+        all_green = bool(green.all())
         index, has = nearest_ahead(unpassed, line, t)
         if not has.any():
             # nobody left to meet: the rest of the horizon costs nothing
             break
         gap = np.where(has, t - line[rows, index], 0.0)
         advantage = expected[index] - new_lap
-        meets = has & green
+        meets = has if all_green else has & green
         passed = meets.copy()
         if meets.any():
             passed &= passes(gap, advantage, in_train[index], drs_enabled, overtake, overtake_factor)
@@ -198,12 +210,12 @@ def project_rejoin(order_start_s, expected_lap_s, on_lead_lap, in_pit, stopping,
         lap_cost = np.where(meets, follow_loss(gap, np.where(passed, 0.0, advantage),
                                                np.where(passed, 0.0, field_loss[index]), follow,
                                                rejoining=lap <= REJOIN_FOLLOW_LAPS), 0.0)
-        next_line = line + np.where(green[:, None], expected + field_loss, 0.0)
-        end = t + np.where(green, new_lap + lap_cost, 0.0)
+        next_line = line + (field_lap if all_green else np.where(green[:, None], field_lap, 0.0))
+        end = t + (new_lap + lap_cost if all_green else np.where(green, new_lap + lap_cost, 0.0))
         holder_end = next_line[rows, index]
         floored = held & (end < holder_end + FOLLOW_GAP_QUANTILES_S[0])
         end = np.where(floored, holder_end + HELD_UP_GAP_S, end)
-        cost += np.where(green, end - t - new_lap, 0.0)
+        cost += end - t - new_lap if all_green else np.where(green, end - t - new_lap, 0.0)
         unpassed[rows[passed], index[passed]] = False
         t, line = end, next_line
 

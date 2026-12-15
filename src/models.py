@@ -255,30 +255,20 @@ def format_gap(gap, laps_down, status=RUNNING):
     return f"+{gap:.3f}"
 
 
-def timing_snapshot(race, scenario_id):
+def timing_rows(race, scenario_id):
+    # one tuple per car in SNAPSHOT_COLUMNS order (cheaper than dicts for a
+    # DataFrame with those columns)
     return [
-        {
-            "scenario_id": scenario_id,
-            "lap": race.current_lap,
-            "sector": car.sector,
-            "driver": car.driver,
-            "position": car.position,
-            "total_time": round(car.total_time, 3),
-            "gap_to_leader": round(car.gap_to_leader, 3),
-            "interval_to_ahead": round(car.interval_to_ahead, 3),
-            "laps_down": car.laps_down,
-            "compound": car.compound,
-            "tyre_age": car.tyre_age,
-            "status": car.status,
-            "safety_car": race.safety_car,
-            "pit_in": car.pit_in,
-            "pit_out": car.pit_out,
-            "traffic_penalty": round(car.traffic_penalty, 3),
-            "track_status": race.track_status,
-            "neutral_lap_count": race.neutral_lap_count,
-        }
+        (scenario_id, race.current_lap, car.sector, car.driver, car.position, round(car.total_time, 3),
+         round(car.gap_to_leader, 3), round(car.interval_to_ahead, 3), car.laps_down, car.compound, car.tyre_age,
+         car.status, race.safety_car, car.pit_in, car.pit_out, round(car.traffic_penalty, 3), race.track_status,
+         race.neutral_lap_count)
         for car in race.cars
     ]
+
+
+def timing_snapshot(race, scenario_id):
+    return [dict(zip(SNAPSHOT_COLUMNS, row)) for row in timing_rows(race, scenario_id)]
 
 
 def replay_race(laps, results, circuit_name, total_laps, scenario_id="replay"):

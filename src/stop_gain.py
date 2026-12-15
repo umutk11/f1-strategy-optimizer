@@ -58,29 +58,38 @@ def fresh_delta_table(fresh, compounds):
     return table
 
 
+def per_car(values, n, dtype):
+    # values as an array of n entries (np.broadcast_to only when needed: it
+    # costs more than the arithmetic on a race's ~20 cars)
+    values = np.asarray(values, dtype=dtype)
+    return values if values.shape == (n,) else np.broadcast_to(values, (n,))
+
+
 def compound_index(values, compounds, n):
     # position of each car's compound in `compounds`, -1 when unknown/missing
-    values = np.broadcast_to(np.asarray(values, dtype=object), (n,))
-    index = np.full(n, -1)
-    for i, compound in enumerate(compounds):
-        index[values == compound] = i
-    return index
+    values = per_car(values, n, object)
+    position = {compound: i for i, compound in enumerate(compounds)}
+    return np.array([position.get(value, -1) if isinstance(value, str) else -1 for value in values], dtype=int)
 
 
 def horizon_time(base, index, new_index, life, stop_lap, horizon, pit_loss, offset, degradation, delta):
     # a car's time over laps L+1 .. L+horizon when it stops at the end of lap
     # L+stop_lap (0 = now, 1 = next lap, only with the full horizon left) and
-    # fits a set of new_index; `base` is its base pace against the deciding car
-    stops = horizon >= (1 if stop_lap == 0 else HORIZON_LAPS)
+    # fits a set of new_index; `base` is its base pace against the deciding
+    # car. stop_lap may be an array that broadcasts against the others (one
+    # call for several scenarios: the same operations per element).
+    stop_lap = np.asarray(stop_lap)
+    stops = horizon >= np.where(stop_lap == 0, 1, HORIZON_LAPS)
     old, new = np.maximum(index, 0), np.maximum(new_index, 0)
+    old_offset, old_degradation = offset[old], degradation[old]
+    new_offset, new_degradation = offset[new], degradation[new]
     total = np.where(stops, pit_loss, 0.0)
     for k in range(1, HORIZON_LAPS + 1):
         on_set = k - stop_lap
-        old_lap = offset[old] + degradation[old] * (life + k)
-        if on_set >= 1:
-            new_lap = offset[new] + degradation[new] * on_set + delta[new, on_set]
-            old_lap = np.where(stops, new_lap, old_lap)
-        total += np.where(k <= horizon, base + old_lap, 0.0)
+        old_lap = old_offset + old_degradation * (life + k)
+        new_lap = new_offset + new_degradation * on_set + delta[new, np.minimum(np.maximum(on_set, 0), HORIZON_LAPS)]
+        lap = np.where(stops & (on_set >= 1), new_lap, old_lap)
+        total += np.where(k <= horizon, base + lap, 0.0)
     return total
 
 
@@ -98,13 +107,14 @@ def stop_gain(state, pace, fresh=None, follow=None):
     follow: following parameters (overtake_model.circuit_follow_params),
     FOLLOW_PARAMS if None.
     """
-    n = int(np.prod(np.broadcast_shapes(*(np.shape(value) for value in state.values()))))
+    n = int(np.prod(np.broadcast_shapes(*{value.shape if isinstance(value, np.ndarray) else np.shape(value)
+                                          for value in state.values()})))
 
     def numbers(key, default=np.nan):
-        return np.broadcast_to(np.asarray(state.get(key, default), dtype=float), (n,))
+        return per_car(state.get(key, default), n, float)
 
     def same_lap(key):
-        return np.broadcast_to(np.asarray(state[key], dtype=object) == True, (n,))  # noqa: E712
+        return per_car(np.asarray(state[key], dtype=object) == True, n, bool)  # noqa: E712
 
     compounds = sorted(set(pace["compound"]) & set(pace["degradation"]))
     offset = np.array([pace["compound"][c] for c in compounds] or [0.0], dtype=float)
@@ -118,7 +128,7 @@ def stop_gain(state, pace, fresh=None, follow=None):
 
     laps_remaining = numbers("laps_remaining")
     finite_laps = np.isfinite(laps_remaining)
-    horizon = np.clip(np.where(finite_laps, laps_remaining, 0), 0, HORIZON_LAPS)
+    horizon = np.minimum(np.maximum(np.where(finite_laps, laps_remaining, 0), 0), HORIZON_LAPS)
     pit_loss = numbers("pit_loss_s")
     green_pit_loss = numbers("green_pit_loss_s", np.nan)
     green_pit_loss = np.where(np.isfinite(green_pit_loss), green_pit_loss, pit_loss)
@@ -129,30 +139,31 @@ def stop_gain(state, pace, fresh=None, follow=None):
     gap_ahead, gap_behind = numbers("gap_ahead"), numbers("gap_behind")
     pace_ahead, pace_behind = numbers("pace_diff_ahead"), numbers("pace_diff_behind")
 
-    def time(base, index, new_index, tyre_life, stop_lap, loss=pit_loss):
-        return horizon_time(base, index, new_index, tyre_life, stop_lap, horizon, loss,
-                            offset, degradation, delta)
-
     follow = FOLLOW_PARAMS if follow is None else follow
     rejoin_gap = numbers("rejoin_gap_s")
 
-    def rejoin_cost(gap):
-        # following loss over the horizon at `gap`; 0 when clear (NaN) or
-        # when the car would rejoin ahead of that car (gap < 0)
-        behind_it = np.isfinite(gap) & (gap >= 0)
-        per_lap = np.asarray(follow_loss(np.where(behind_it, gap, 0.0), 0.0, 0.0, follow), dtype=float)
-        return np.where(behind_it, per_lap * horizon, 0.0)
+    # the following loss over the horizon at my rejoin gap, at the car
+    # behind's (rejoin_gap + gap_behind) and the car ahead's (- gap_ahead);
+    # 0 when clear (NaN) or when that car would rejoin ahead of it (gap < 0)
+    gaps = np.array([rejoin_gap, rejoin_gap + gap_behind, rejoin_gap - gap_ahead])
+    behind_it = np.isfinite(gaps) & (gaps >= 0)
+    per_lap = np.asarray(follow_loss(np.where(behind_it, gaps, 0.0), 0.0, 0.0, follow), dtype=float)
+    my_cost, behind_cost, ahead_cost = np.where(behind_it, per_lap * horizon, 0.0)
 
-    my_cost = rejoin_cost(rejoin_gap)
+    # the six horizon times in one call (rows: scenario; stop_lap 0 = now, 1 = next lap)
     zero = np.zeros(n)
-    my_now = time(zero, me, me_new, life, 0)
-    my_next = time(zero, me, me_new, life, 1)
-    undercut = time(pace_ahead, ahead, ahead_new, ahead_life, 1) - my_now - gap_ahead - my_cost
-    threat = (my_next - time(pace_behind, behind, behind_new, behind_life, 0) - gap_behind
-              - rejoin_cost(rejoin_gap + gap_behind))
-    overcut = (time(pace_ahead, ahead, ahead_new, ahead_life, 0) - my_next - gap_ahead
-               + rejoin_cost(rejoin_gap - gap_ahead))
-    neutralised = time(zero, me, me_new, life, 1, green_pit_loss) - my_now
+    my_now, my_next, ahead_next, behind_now, ahead_now, my_next_green = horizon_time(
+        np.array([zero, zero, pace_ahead, pace_behind, pace_ahead, zero]),
+        np.array([me, me, ahead, behind, ahead, me]),
+        np.array([me_new, me_new, ahead_new, behind_new, ahead_new, me_new]),
+        np.array([life, life, ahead_life, behind_life, ahead_life, life]),
+        np.array([0, 1, 1, 0, 0, 1])[:, None], horizon,
+        np.array([pit_loss, pit_loss, pit_loss, pit_loss, pit_loss, green_pit_loss]),
+        offset, degradation, delta)
+    undercut = ahead_next - my_now - gap_ahead - my_cost
+    threat = my_next - behind_now - gap_behind - behind_cost
+    overcut = ahead_now - my_next - gap_ahead + ahead_cost
+    neutralised = my_next_green - my_now
 
     known = (me >= 0) & finite_laps
     ahead_ok = known & (ahead >= 0) & np.isfinite(gap_ahead) & same_lap("ahead_same_lap")
