@@ -767,9 +767,12 @@ def test_pit_features_include_stop_gain_without_nan(monkeypatch):
 def test_sc_lap_stop_gain_uses_the_reduced_pit_loss(monkeypatch, monza_setup):
     from src.stop_gain_data import stop_gain_features
 
+    from src.race_simulator import model_pit_lane_s
+
     calls = record_features(monkeypatch)
     simulate_race(monza_setup, np.random.default_rng(1), neutralisations=[Neutralisation("sc", 20, 4)])
-    green_loss = monza_setup.circuit["pit_loss_s"]
+    # the deciding cars' green loss is the pit model's pit-lane time (V4 Task 3)
+    green_loss = model_pit_lane_s(monza_setup.circuit)
     sc_loss = pit_loss_factor(monza_setup.safety_car, "sc") * green_loss
 
     _, call_lap = calls[20]
@@ -971,3 +974,65 @@ def test_rejoin_terms_are_fed_and_draw_nothing(monkeypatch, monza_setup):
             assert values.shape == (len(drivers),) and np.isfinite(values).all(), (lap, term)
         fed += lap > 1 and np.any(features["rejoin_positions_lost"] > 0)
     assert fed > 0
+
+
+# ---------------------------------------------------------------- pit-loss consistency (V4 Task 3)
+
+def with_pit_lanes(setup, model_s=None, physical_s=25.0):
+    # the setup with the circuit's physical pit loss and the pit model's
+    # pit-lane time (model_s None: no pit_model_pit_lane_s, the fallback)
+    from dataclasses import replace
+
+    circuit = {key: value for key, value in setup.circuit.items() if key != "pit_model_pit_lane_s"}
+    circuit["pit_loss_s"] = physical_s
+    if model_s is not None:
+        circuit["pit_model_pit_lane_s"] = model_s
+    return replace(setup, circuit=circuit)
+
+
+def test_model_pit_lane_time_falls_back_to_the_pit_loss():
+    from src.race_simulator import model_pit_lane_s
+
+    assert model_pit_lane_s({"pit_loss_s": 25.0, "pit_model_pit_lane_s": 24.6}) == 24.6
+    assert model_pit_lane_s({"pit_loss_s": 25.0}) == 25.0
+
+
+@pytest.mark.parametrize("model_s, expected", [(20.0, 20.0), (None, 25.0)])
+def test_pit_model_inputs_use_the_model_pit_lane_time(monkeypatch, monza_setup, model_s, expected):
+    # the deciding cars' features, the stop-gain losses and the rejoin
+    # projection's loss read the pit-lane time the pit model was fitted on
+    import src.race_simulator as simulator
+
+    setup = with_pit_lanes(monza_setup, model_s)
+    calls = record_features(monkeypatch)
+    projected = []
+    real_project = simulator.project_rejoin
+
+    def spy(**kwargs):
+        projected.append(np.asarray(kwargs["pit_loss_s"], dtype=float))
+        return real_project(**kwargs)
+
+    monkeypatch.setattr(simulator, "project_rejoin", spy)
+    simulate_race(setup, np.random.default_rng(1), neutralisations=[Neutralisation("sc", 20, 4)])
+    sc_loss = pit_loss_factor(setup.safety_car, "sc") * expected
+
+    _, green_lap = calls[19]
+    assert np.all(np.asarray(green_lap["pit_loss_s"]) == expected)
+    assert np.allclose(green_lap["green_pit_loss_s"], expected)
+    assert np.allclose(green_lap["stop_pit_loss_s"], expected)
+    _, call_lap = calls[20]
+    assert np.allclose(call_lap["green_pit_loss_s"], expected)
+    assert np.allclose(call_lap["stop_pit_loss_s"], sc_loss)
+    losses = np.concatenate(projected)
+    assert len(losses) and np.all(np.isclose(losses, expected) | np.isclose(losses, sc_loss))
+
+
+def test_model_pit_lane_time_leaves_the_race_time_cost_of_a_stop_unchanged():
+    # every car runs a fixed plan, so no decision reads the pit model's
+    # inputs: a stop still costs pit_loss_s plus the stationary draw
+    base = run(with_pit_lanes(synthetic_setup()), seed=3)
+    other = run(with_pit_lanes(synthetic_setup(), model_s=10.0), seed=3)
+
+    pd.testing.assert_frame_equal(base.pit_log, other.pit_log)
+    pd.testing.assert_frame_equal(base.snapshots, other.snapshots)
+    assert car(base, "AAA").total_time == car(other, "AAA").total_time

@@ -465,18 +465,20 @@ def test_stop_rng_is_the_same_whatever_stops_came_before():
 
 def test_forcing_one_car_leaves_the_safety_car_and_most_rivals_unchanged(monza):
     # Per-car streams: moving LEC's stop by 3 laps changes the race only
-    # through the track. Measured 18/18 rivals unchanged on seeds 0-1 and
-    # 15-18/18 on seeds 0-5; with one shared rng for every car (scratch
-    # experiment) it was 2-7/18, so the threshold has margin both ways.
+    # through the track. The unchanged share is judged over seeds 0-5, not
+    # one seed: it varies by seed (V4: 13-18 of 18, mean 0.87); with one
+    # shared rng for every car (scratch experiment) it was 0.11-0.39, so
+    # 0.75 has margin both ways.
     setup, _ = monza
     early, late = (make_candidate(("MEDIUM", "HARD"), (lap,), setup.circuit["total_laps"]) for lap in (21, 24))
 
-    first, second = (simulate_race(setup, np.random.default_rng(0), forced_strategies={"LEC": list(c.stints)})
-                     for c in (early, late))
-
-    assert first.neutralisations == second.neutralisations
-    assert first.strategies["LEC"] != second.strategies["LEC"]
-    rivals = [d for d in first.strategies if d != "LEC"]
-    unchanged = sum(first.strategies[d] == second.strategies[d] for d in rivals)
-    assert len(rivals) >= 15
-    assert unchanged >= len(rivals) - 4
+    shares = []
+    for seed in range(6):
+        first, second = (simulate_race(setup, np.random.default_rng(seed), forced_strategies={"LEC": list(c.stints)})
+                         for c in (early, late))
+        assert first.neutralisations == second.neutralisations
+        assert first.strategies["LEC"] != second.strategies["LEC"]
+        rivals = [d for d in first.strategies if d != "LEC"]
+        assert len(rivals) >= 15
+        shares.append(sum(first.strategies[d] == second.strategies[d] for d in rivals) / len(rivals))
+    assert np.mean(shares) >= 0.75

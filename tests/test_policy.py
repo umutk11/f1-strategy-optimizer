@@ -9,7 +9,7 @@ import pytest
 
 import src.race_simulator as race_simulator
 from src.race_simulator import build_setup, simulate_race
-from src.safety_car import Neutralisation
+from src.safety_car import Neutralisation, pit_loss_factor
 from src.stop_gain_data import STOP_GAIN_COLUMNS, THREAT_LAG_COLUMN
 from src.strategy import MIN_FIRST_STOP_LAP, pit_laps, validate_strategy
 from src.strategy_generator import (
@@ -567,3 +567,37 @@ def test_projection_rules_without_the_stop_gain_keep_the_plan(monza):
     off = replace(setup, use_stop_gain=False)
     result = run(off, policy(base, Reaction(window=4, undercut_attempt=-1e9, avoid_traffic=-1e9)), 4)
     assert stop_laps(result) == [21]
+
+
+def test_target_policy_keeps_the_physical_pit_loss(monza, monkeypatch, target_features):
+    # V4 Task 3: the rivals' pit model reads the pit-lane time it was fitted
+    # on (pit_model_pit_lane_s); the reactive target's rules read the
+    # circuit's physical pit loss (the optimiser's knowledge of the cost)
+    from dataclasses import replace
+
+    setup, _ = monza
+    setup = replace(setup, circuit={**setup.circuit, "pit_loss_s": 25.0, "pit_model_pit_lane_s": 20.0})
+    rivals = {}
+    features_of = race_simulator.pit_features
+
+    def spy(setup, race, cars, *args, **kwargs):
+        features = features_of(setup, race, cars, *args, **kwargs)
+        if kwargs.get("rules") is None:
+            rivals[race.current_lap] = features
+        return features
+
+    monkeypatch.setattr(race_simulator, "pit_features", spy)
+    base = plan(setup, ("MEDIUM", "HARD"), (20,))
+    run(setup, policy(base, Reaction(window=0, neutralised=0.0)), 1, neutralisations=[Neutralisation("sc", 20, 3)])
+
+    target = target_features[20]
+    assert value(target, "pit_loss_s") == 25.0
+    assert value(target, "green_pit_loss_s") == 25.0
+    factor = pit_loss_factor(setup.safety_car, "sc")
+    assert value(target, "stop_pit_loss_s") == pytest.approx(25.0 * factor)
+    assert np.allclose(rivals[20]["stop_pit_loss_s"], 20.0 * factor)
+    assert np.all(np.asarray(rivals[20]["green_pit_loss_s"]) == 20.0)
+    assert np.all(np.asarray(rivals[20]["pit_loss_s"]) == 20.0)
+    # the SC rule's saving is the physical one
+    assert target["plan_sc_gain"] == pytest.approx(value(target, "green_pit_loss_s")
+                                                   - value(target, "stop_pit_loss_s"))

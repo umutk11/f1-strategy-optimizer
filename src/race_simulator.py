@@ -604,8 +604,17 @@ def neighbour(starts, car, side, by_driver):
     return (by_driver[other], gap) if gap < front["last_lap_s"] else (None, np.nan)
 
 
-def stop_gain_inputs(setup, race, cars, starts, used, laps_remaining, loss_factor):
-    # start-of-lap state of the deciding cars for stop_gain_data.stop_gain_features
+def model_pit_lane_s(circuit):
+    # The pit-lane time the pit decision model was fitted on: the dataset's
+    # circuit_pit_lane_s (pit_decision.model_laps, stop_gain_data.add_pit_loss),
+    # not the circuit's physical pit_loss_s, which the race time of a stop
+    # and the reactive target keep. A circuit without it uses pit_loss_s.
+    return float(circuit.get("pit_model_pit_lane_s", circuit["pit_loss_s"]))
+
+
+def stop_gain_inputs(setup, race, cars, starts, used, laps_remaining, loss_factor, green):
+    # start-of-lap state of the deciding cars for stop_gain_data.stop_gain_features;
+    # green: the green pit loss (pit_features)
     by_driver = {car.driver: car for car in race.cars}
     pace = setup.pace_model.driver_base_pace
     own = {"compound": np.array([car.compound for car in cars], dtype=object),
@@ -622,7 +631,6 @@ def stop_gain_inputs(setup, race, cars, starts, used, laps_remaining, loss_facto
             [len(used[other.driver]) if other else np.nan for other, _ in pairs], dtype=float)
         own[f"pace_diff_{side}"] = np.array(
             [pace[other.driver] - pace[car.driver] if other else 0.0 for car, (other, _) in zip(cars, pairs)])
-    green = float(setup.circuit["pit_loss_s"])
     own["green_pit_loss_s"] = np.full(len(cars), green)
     own["stop_pit_loss_s"] = np.full(len(cars), green * loss_factor)
     # a stop rejoins behind the last car that started the lap less than its
@@ -739,6 +747,9 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
     # that one car). Its features feed only policy_stop, so the rejoin is
     # projected only when a projection rule (undercut_attempt,
     # avoid_traffic) is on, with that rule's extra inputs.
+    # The pit loss in the features: the pit model's pit-lane time for the
+    # model-driven cars (and the strategist layer, fitted on the same
+    # dataset replay), the physical pit_loss_s for the reactive target.
     lap = race.current_lap
     starts = history[lap]
     # a reactive target's rejoin projection, computed on first use (LazyFeatures)
@@ -746,6 +757,7 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
     last, before_last = pitted.get(lap - 1, set()), pitted.get(lap - 2, set())
     previous, earlier = history.get(lap - 1, {}), history.get(lap - 2, {})
     circuit = setup.circuit
+    pit_loss_s = model_pit_lane_s(circuit) if rules is None else float(circuit["pit_loss_s"])
     total_laps = np.array([flag_lap(race, car) for car in cars])
 
     pitted_by_team = Counter(other.team for other in race.cars if other.driver in last)
@@ -774,7 +786,7 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
             pitted_by_team.get(car.team, 0) - (car.driver in last) > 0 for car in cars
         ]),
         "gap_behind": np.array([starts[car.driver]["gap_behind"] for car in cars], dtype=float),
-        "pit_loss_s": circuit["pit_loss_s"],
+        "pit_loss_s": pit_loss_s,
         "position": np.array([starts[car.driver]["position"] for car in cars]),
         "dry_compounds_used": np.array([len(used[car.driver]) for car in cars]),
         "stops_so_far": np.array([car.pit_stops for car in cars]),
@@ -784,7 +796,7 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
     # draw. Its inputs are added under their own names; the model's own
     # features above (gap_behind, pit_loss_s, ...) keep their definitions.
     if setup.use_stop_gain:
-        own = stop_gain_inputs(setup, race, cars, starts, used, features["laps_remaining"], loss_factor)
+        own = stop_gain_inputs(setup, race, cars, starts, used, features["laps_remaining"], loss_factor, pit_loss_s)
         context = context or stop_gain_context(setup)
         # stop_gain_features, with the plan's next compounds where known
         state = stop_gain_state(own, setup.pit_model)
