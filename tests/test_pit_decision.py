@@ -402,3 +402,85 @@ def test_only_terms_that_pass_on_their_own_are_adopted():
 
     assert adopted_stop_gain_terms(table, candidates) == ["sc_gain"]
     assert adopted_stop_gain_terms(table.assign(accepted=[False, False, False, True]), candidates) == []
+
+
+SC_GAIN_SHAPES = ["sc_gain", "sc_gain_log", "sc_gain_cap4", "sc_gain_cap6", "sc_gain_sq"]
+
+
+def sc_gain_values(gain, status="sc", lap=1):
+    car = {"neutralised_gain_s": gain, "track_status": status, "neutral_lap_count": lap}
+    return dict(zip(SC_GAIN_SHAPES, design_matrix(car, SC_GAIN_SHAPES)[0]))
+
+
+@pytest.mark.parametrize("gain, expected", [
+    # linear, log1p, capped at 4 s, capped at 6 s, squared / 10
+    (9.0, [9.0, np.log1p(9.0), 4.0, 6.0, 8.1]),
+    (5.0, [5.0, np.log1p(5.0), 4.0, 5.0, 2.5]),
+    (2.0, [2.0, np.log1p(2.0), 2.0, 2.0, 0.4]),
+    (-3.0, [0.0, 0.0, 0.0, 0.0, 0.0]),
+])
+def test_sc_gain_shapes_on_a_call_lap(gain, expected):
+    assert list(sc_gain_values(gain).values()) == pytest.approx(expected)
+    assert list(sc_gain_values(gain, status="vsc").values()) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("status, lap", [("sc", 2), ("vsc", 3), ("green", 0), ("green", 1)])
+def test_sc_gain_shapes_are_zero_off_a_call_lap(status, lap):
+    assert list(sc_gain_values(9.0, status, lap).values()) == [0.0] * len(SC_GAIN_SHAPES)
+
+
+@pytest.mark.parametrize("term", SC_GAIN_SHAPES[1:])
+def test_sc_gain_shapes_need_the_neutralised_gain(term):
+    from src.pit_decision import STOP_GAIN_TERMS
+
+    assert term in STOP_GAIN_TERMS
+    with pytest.raises(KeyError, match=f"model uses {term}; pass neutralised_gain_s"):
+        design_matrix({"track_status": "sc", "neutral_lap_count": 1}, [term])
+
+
+def test_sc_gain_candidates_change_only_the_call_lap_gain():
+    from src.pit_decision import SC_GAIN_CANDIDATES, V2_FEATURES, V3_FEATURES
+
+    assert V3_FEATURES == V2_FEATURES + ["rejoin_positions_lost", "rejoin_traffic_cost_s", "rejoin_clear_air"]
+    names = list(SC_GAIN_CANDIDATES)
+    assert SC_GAIN_CANDIDATES[names[0]] == V3_FEATURES
+    for name, term in zip(names[1:4], ["sc_gain_log", "sc_gain_cap4", "sc_gain_cap6"]):
+        assert SC_GAIN_CANDIDATES[name] == [term if t == "sc_gain" else t for t in V3_FEATURES]
+    assert SC_GAIN_CANDIDATES[names[4]] == V3_FEATURES + ["sc_gain_sq"]
+
+
+def sc_gain_table(accepted, gains, ses):
+    names = ["V3", "log", "cap4", "cap6", "sq"]
+    return pd.DataFrame({"accepted": accepted, "gain_5-fold": gains, "gain_5-fold_se": ses}, index=names)
+
+
+SC_GAIN_TEST_CANDIDATES = {name: [] for name in ["V3", "log", "cap4", "cap6", "sq"]}
+
+
+@pytest.mark.parametrize("accepted, gains, ses, chosen", [
+    # nothing accepted: keep sc_gain
+    ([False] * 5, [0, 9, 9, 9, 9], [1] * 5, None),
+    # the reference is never chosen
+    ([True, False, False, False, False], [0, 9, 9, 9, 9], [1] * 5, None),
+    # one accepted
+    ([False, False, False, True, False], [0, 1, 9, 2, 3], [1] * 5, "cap6"),
+    # several accepted, no tie: the largest 5-fold gain
+    ([False, True, True, False, True], [0, 2.0, 3.0, 9, 6.0], [1] * 5, "sq"),
+    # a tie within one SE of the best goes to the simpler set
+    ([False, True, True, False, True], [0, 5.5, 3.0, 9, 6.0], [1] * 5, "log"),
+    ([False, False, True, True, True], [0, 9, 5.2, 6.0, 5.5], [1] * 5, "cap4"),
+    # outside one SE: the best stays
+    ([False, True, False, False, True], [0, 4.9, 0, 0, 6.0], [1] * 5, "sq"),
+])
+def test_chosen_sc_gain_candidate(accepted, gains, ses, chosen):
+    from src.pit_decision import chosen_sc_gain_candidate
+
+    table = sc_gain_table(accepted, gains, ses)
+    assert chosen_sc_gain_candidate(table, SC_GAIN_TEST_CANDIDATES) == chosen
+
+
+def test_chosen_sc_gain_candidate_without_replay_is_none():
+    from src.pit_decision import chosen_sc_gain_candidate
+
+    table = sc_gain_table([False] * 5, [0] * 5, [1] * 5).drop(columns="accepted")
+    assert chosen_sc_gain_candidate(table, SC_GAIN_TEST_CANDIDATES) is None

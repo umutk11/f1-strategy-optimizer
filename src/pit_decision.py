@@ -1,3 +1,4 @@
+import argparse
 import json
 
 import numpy as np
@@ -39,6 +40,10 @@ MAX_STINT_PRIOR_STINTS = 10
 # Gauss-Hermite nodes over the race tyre life of a held-out race
 RACE_LIFE_NODES = 15
 SEED = 0
+# caps of the SC / VSC call-lap gain (V4 spec section 3.2), fixed a priori
+# around the mean VSC (4.4 s) and SC (7.7 s) call-lap gains (gain clipped at 0;
+# the spec's "median" is these means), not searched
+SC_GAIN_CAPS = (4.0, 6.0)
 
 
 # ---------------------------------------------------------------- features
@@ -70,6 +75,11 @@ def neutral_call_lap(s):
     # first lap of an SC or a VSC
     status = np.asarray(s["track_status"])
     return ((status == "sc") | (status == "vsc")) & (np.asarray(s["neutral_lap_count"]) == 1)
+
+
+def call_lap_gain(s):
+    # max(neutralised_gain_s, 0) on an SC / VSC call lap, else 0
+    return positive("neutralised_gain_s")(s) * neutral_call_lap(s)
 
 
 def free_stop(s):
@@ -131,8 +141,16 @@ TERMS = {
     "undercut_open": ("undercut_margin_ahead_s > 0", lambda s: stop_gain_input(s, "undercut_margin_ahead_s") > 0),
     "threat_open": ("undercut_threat_behind_s > 0", lambda s: stop_gain_input(s, "undercut_threat_behind_s") > 0),
     "overcut": ("max(overcut_value_s, 0)", positive("overcut_value_s")),
-    "sc_gain": ("max(neutralised_gain_s, 0) on an SC / VSC call lap",
-                lambda s: positive("neutralised_gain_s")(s) * neutral_call_lap(s)),
+    "sc_gain": ("max(neutralised_gain_s, 0) on an SC / VSC call lap", call_lap_gain),
+    # less steep call-lap gain shapes (V4 spec section 3.2)
+    "sc_gain_log": ("log1p(max(neutralised_gain_s, 0)) on an SC / VSC call lap",
+                    lambda s: np.log1p(call_lap_gain(s))),
+    "sc_gain_cap4": (f"min(max(neutralised_gain_s, 0), {SC_GAIN_CAPS[0]:g}) on an SC / VSC call lap",
+                     lambda s: np.minimum(call_lap_gain(s), SC_GAIN_CAPS[0])),
+    "sc_gain_cap6": (f"min(max(neutralised_gain_s, 0), {SC_GAIN_CAPS[1]:g}) on an SC / VSC call lap",
+                     lambda s: np.minimum(call_lap_gain(s), SC_GAIN_CAPS[1])),
+    "sc_gain_sq": ("max(neutralised_gain_s, 0)^2 / 10 on an SC / VSC call lap",
+                   lambda s: call_lap_gain(s) ** 2 / 10),
     # rejoin projection (src.rejoin, src.rejoin_data): a stop now
     "rejoin_positions_lost": ("projected positions lost at the rejoin",
                               lambda s: stop_gain_input(s, "rejoin_positions_lost")),
@@ -151,9 +169,12 @@ STOP_GAIN_INPUTS = {
     "undercut_opportunity_x_life": "undercut_margin_ahead_s", "undercut_threat_x_life": "undercut_threat_behind_s",
     "undercut_open": "undercut_margin_ahead_s", "threat_open": "undercut_threat_behind_s",
     "cover_threat": "threat_behind_lag1_s", "overcut": "overcut_value_s", "sc_gain": "neutralised_gain_s",
+    "sc_gain_log": "neutralised_gain_s", "sc_gain_cap4": "neutralised_gain_s", "sc_gain_cap6": "neutralised_gain_s",
+    "sc_gain_sq": "neutralised_gain_s",
 }
 STOP_GAIN_TERMS = ["undercut_opportunity", "undercut_threat", "undercut_opportunity_x_life",
-                   "undercut_threat_x_life", "undercut_open", "threat_open", "cover_threat", "overcut", "sc_gain"]
+                   "undercut_threat_x_life", "undercut_open", "threat_open", "cover_threat", "overcut", "sc_gain",
+                   "sc_gain_log", "sc_gain_cap4", "sc_gain_cap6", "sc_gain_sq"]
 # rejoin-projection terms (rejoin_data.REJOIN_COLUMNS): each reads the state key of its own name
 REJOIN_TERMS = ["rejoin_positions_lost", "rejoin_traffic_cost_s", "rejoin_drs_train", "rejoin_clear_air",
                 "undercut_projected_ahead"]
@@ -223,6 +244,26 @@ REJOIN_CANDIDATES = {
     # the terms that pass on their own (docs/rejoin_model.md), together
     "+ adopted (positions lost, traffic cost, clear air)": V2_FEATURES + [
         "rejoin_positions_lost", "rejoin_traffic_cost_s", "rejoin_clear_air"],
+}
+
+# the V3 model (V2 + the adopted rejoin terms), the reference of the SC
+# call-lap gain comparison; written out so it stays V3 whatever FEATURES is
+V3_FEATURES = V2_FEATURES + ["rejoin_positions_lost", "rejoin_traffic_cost_s", "rejoin_clear_air"]
+
+
+def replacing_sc_gain(term):
+    return [term if t == "sc_gain" else t for t in V3_FEATURES]
+
+
+# SC / VSC call-lap gain shapes compared out of sample against the V3 model
+# (V4 spec section 3.2). After the reference, in order of simplicity: the
+# decision rule breaks ties toward the earlier set.
+SC_GAIN_CANDIDATES = {
+    "V3 (current)": V3_FEATURES,
+    "log1p gain": replacing_sc_gain("sc_gain_log"),
+    "gain capped at 4 s": replacing_sc_gain("sc_gain_cap4"),
+    "gain capped at 6 s": replacing_sc_gain("sc_gain_cap6"),
+    "+ gain squared / 10": V3_FEATURES + ["sc_gain_sq"],
 }
 
 
@@ -766,6 +807,31 @@ def adopted_rejoin_terms(table, candidates=REJOIN_CANDIDATES):
     return adopted_stop_gain_terms(table, candidates, base=V2_FEATURES)
 
 
+def sc_gain_term_comparison(laps, fold_of, candidates=SC_GAIN_CANDIDATES, all_laps=None, draws=SIM_DRAWS, seed=SEED,
+                            replay=True):
+    # The V3 protocol for the SC / VSC call-lap gain shape (V4 Task 2): each
+    # set against the V3 model, replay judged against the real data
+    return stop_gain_term_comparison(laps, fold_of, candidates, all_laps, draws, seed, replay, real_reference=True)
+
+
+def chosen_sc_gain_candidate(table, candidates=SC_GAIN_CANDIDATES):
+    # V4 spec section 3.2: among the accepted sets (never the reference), the
+    # largest 5-fold gain; every accepted set within one SE of it (the best
+    # set's SE) ties, and a tie goes to the simplest, the earliest in
+    # `candidates`. None when no set is accepted.
+    if "accepted" not in table:
+        return None
+    reference = next(iter(candidates))
+    accepted = [name for name in candidates if name != reference and name in table.index
+                and bool(table.loc[name, "accepted"])]
+    if not accepted:
+        return None
+    gain, se = f"gain_{CV_FOLDS}-fold", f"gain_{CV_FOLDS}-fold_se"
+    best = max(accepted, key=lambda name: float(table.loc[name, gain]))
+    floor = float(table.loc[best, gain]) - float(table.loc[best, se])
+    return next(name for name in accepted if float(table.loc[name, gain]) >= floor)
+
+
 def adopted_stop_gain_terms(table, candidates=STOP_GAIN_CANDIDATES, base=PHASE_7C_FEATURES):
     # Spec section 7 is read per feature: a stop-gain term is kept only if
     # the set that adds it alone to the base model (Phase 7c) passes the
@@ -1065,7 +1131,23 @@ def rejoin_report(table):
     print(f"\nRejoin terms that pass on their own: {adopted or 'none'}")
 
 
-def main():
+def sc_gain_report(table):
+    columns = {f"race_{name}": f"race {name}" for name in (f"{CV_FOLDS}-fold", "2023->2024", "2024->2023")}
+    gains = table.filter(like="gain_")
+    show("SC call-lap gain shapes: held-out race log-likelihood (minus, per lap) and gain over V3 (SE)",
+         table[["terms", "cv_log_loss", *columns]].astype(float).rename(columns=columns).join(gains.astype(float)), 5)
+    replay = table.filter(like="replay_").drop(columns="replay_within_noise", errors="ignore")
+    replay = replay.astype(float).rename(columns=lambda c: c.removeprefix("replay_"))
+    if "real" in table.attrs:
+        replay.loc["Real"] = pd.Series(table.attrs["real"]).reindex(replay.columns)
+    show("SC call-lap gain shapes: replay check (held-out races, 5-fold models)", replay, 3)
+    show("SC call-lap gain shapes: acceptance (V3 spec section 7, real-data reference)",
+         table[["likelihood_improves", "replay_within_noise", "accepted"]], 3)
+    print(f"\nChosen SC call-lap gain shape: {chosen_sc_gain_candidate(table) or 'none (keep sc_gain)'}")
+
+
+def comparison_laps():
+    # the pit dataset with the stop-gain and rejoin state (as main() builds it)
     from src.rejoin_data import add_rejoin_state
     from src.stop_gain_data import add_stop_gain_state, race_contexts, refresh_stop_gain
 
@@ -1073,7 +1155,22 @@ def main():
     contexts = race_contexts(all_laps)
     state = add_rejoin_state(add_stop_gain_state(all_laps, contexts), contexts)
     all_laps = refresh_stop_gain(state, None, contexts)
-    laps = model_laps(all_laps)
+    return all_laps, model_laps(all_laps)
+
+
+def sc_gain_main():
+    # only the SC call-lap gain comparison (V4 Task 2); fits nothing to disk
+    all_laps, laps = comparison_laps()
+    _, fold_of = cross_validated_predictions(laps, V3_FEATURES)
+    print(f"Model rows: {len(laps)} laps, {int(laps['pitted_this_lap'].sum())} stops, "
+          f"{laps['race_id'].nunique()} races")
+    table = sc_gain_term_comparison(laps, fold_of, all_laps=all_laps)
+    sc_gain_report(table)
+    return table
+
+
+def main():
+    all_laps, laps = comparison_laps()
     y = laps["pitted_this_lap"].to_numpy()
     print(f"Model rows: {len(laps)} laps, {int(y.sum())} stops, {laps['race_id'].nunique()} races")
 
@@ -1119,4 +1216,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Fit and check the pit decision model.")
+    parser.add_argument("--sc-gain", action="store_true",
+                        help="run only the SC call-lap gain comparison (V4); writes no model file")
+    if parser.parse_args().sc_gain:
+        sc_gain_main()
+    else:
+        main()

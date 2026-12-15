@@ -135,7 +135,7 @@ The V1 column is the code before V2 (489325c), the run quoted in the README's St
 
 - The call-lap share now matches the data.
 - **Known gap: too many stops under SC overall** (15.0% against 13.6% before and 10.4% real). The extra stops all come on the call lap.
-- **Calibration note.** The term is linear in the gain, and it is too steep at a high gain. At Monza the call-lap gain is about 9.5 s, above the 7.7 s average of the SC call laps in the model rows. On the call-lap rows in the top quartile of `sc_gain`, the observed stop share is 41% against 57% predicted. A capped or a log form of the gain was not tried: it would be a new candidate term, and it would have to pass the acceptance rule again (5-fold, both cross-season splits and the replay check). Monza outcomes must not choose it.
+- **Calibration note.** The term is linear in the gain, and it is too steep at a high gain. At Monza the call-lap gain is about 9.5 s, above the 7.7 s average of the SC call laps in the model rows. On the call-lap rows in the top quartile of `sc_gain`, the observed stop share is 41% against 57% predicted. A capped or a log form of the gain was not tried: it would be a new candidate term, and it would have to pass the acceptance rule again (5-fold, both cross-season splits and the replay check). Monza outcomes must not choose it. V4 tried them; none passes (see "V4: SC call-lap gain shape" below).
 
 **Definition differences between the dataset and the simulator.** They are small, and they are left as they are:
 
@@ -147,3 +147,71 @@ The V1 column is the code before V2 (489325c), the run quoted in the README's St
 
 - **Old model files.** A model file without stop-gain terms loads and predicts on a state without the new keys. `test_old_model_file_still_predicts` loads the committed Phase 7c model (`tests/fixtures/pit_decision_model_phase7c.json`, the file at 517dc1c); `test_phase_7c_model_still_predicts` refits the Phase 7c terms.
 - **A model with a stop-gain term needs its input.** `pit_probability` (via `design_matrix`) raises `KeyError("model uses sc_gain; pass neutralised_gain_s")` when the state lacks it (`STOP_GAIN_INPUTS`). A missing input must not read as 0: the call-lap effect would vanish without notice. The race simulator therefore has to feed `neutralised_gain_s` in `pit_features` (V2 Task 4) before it can run the saved model.
+
+## V4: SC call-lap gain shape
+
+Is the linear `sc_gain` too steep at a high gain? In the full race simulator 14.2% of the stops fall under SC against 10.4% real, and at Monza the call-lap gain is about 9.5 s. Four less steep shapes were compared against the saved V3 model (V2 + the three adopted rejoin terms, 24 terms) with the V3 protocol (V4 spec section 3.2). The caps were fixed before the run, around the mean VSC (4.4 s) and SC (7.7 s) call-lap gains (model rows, gain clipped at 0; the medians are 5.1 and 8.5 s, and the spec's "median" refers to these means); they were not searched.
+
+| Term | Definition (0 off an SC / VSC call lap) | Used |
+|---|---|---|
+| `sc_gain_log` | log1p(max(neutralised_gain_s, 0)) | in place of `sc_gain` |
+| `sc_gain_cap4`, `sc_gain_cap6` | min(max(neutralised_gain_s, 0), 4 or 6 s) | in place of `sc_gain` |
+| `sc_gain_sq` | max(neutralised_gain_s, 0)² / 10 | added to `sc_gain` |
+
+Run: `python -m src.pit_decision --sc-gain` (only this comparison, `sc_gain_term_comparison`; it writes no model file; about 4 min). The default `python -m src.pit_decision` is unchanged.
+
+### Comparison
+
+Same columns as above; the gain is against V3, summed over the held-out races, SE in brackets.
+
+| Terms | n | CV log-loss | 5-fold | 2023 → 2024 | 2024 → 2023 | Gain 5-fold | Gain 23 → 24 | Gain 24 → 23 |
+|---|---|---|---|---|---|---|---|---|
+| V3 (current) | 24 | 0.09980 | 0.09155 | 0.09101 | 0.09244 | 0 | 0 | 0 |
+| log1p gain | 24 | 0.09941 | 0.09133 | 0.09099 | 0.09247 | +9.9 (6.5) | +0.5 (3.5) | −0.7 (2.0) |
+| gain capped at 4 s | 24 | 0.09947 | 0.09146 | 0.09073 | 0.09276 | +4.0 (9.3) | +6.4 (5.4) | −6.9 (5.1) |
+| gain capped at 6 s | 24 | 0.09950 | 0.09150 | 0.09073 | 0.09256 | +2.5 (9.2) | +6.5 (5.0) | −2.5 (5.2) |
+| + gain squared / 10 | 25 | 0.09993 | 0.09202 | 0.09085 | 0.09295 | −20.8 (26.4) | +3.8 (2.4) | −10.9 (15.6) |
+
+### Replay check (`simulate_driver`, 37 held-out races, 5-fold models, 100 draws, one seed for every set)
+
+| Terms | 1 / 2 / 3+ stops % | First stop p25 / median / p75 | SC / VSC stops % | SC stops on SC lap 1 / 2 / 3+ % | Within noise (vs real) |
+|---|---|---|---|---|---|
+| V3 (current) | 42.5 / 47.0 / 10.5 | 0.211 / 0.295 / 0.397 | 9.22 / 4.25 | 63.4 / 15.9 / 20.7 | (reference) |
+| log1p gain | 42.5 / 46.8 / 10.6 | 0.211 / 0.294 / 0.397 | 9.51 / 4.24 | 61.4 / 16.1 / 22.4 | yes |
+| gain capped at 4 s | 42.8 / 46.4 / 10.8 | 0.211 / 0.295 / 0.397 | 9.59 / 4.27 | 61.2 / 16.5 / 22.3 | yes |
+| gain capped at 6 s | 43.2 / 46.5 / 10.3 | 0.211 / 0.295 / 0.400 | 9.56 / 4.08 | 60.7 / 17.0 / 22.3 | yes |
+| + gain squared / 10 | 42.6 / 46.8 / 10.6 | 0.211 / 0.294 / 0.397 | 9.50 / 3.88 | **55.0** / 20.3 / 24.7 | **no** (call-lap share < 58%) |
+| Real | 40.6 / 48.8 / 8.8 (+1.8% no stop) | 0.194 / 0.275 / 0.394 | 10.36 / 3.94 | 71.7 / 8.9 / 19.5 | |
+
+### Call-lap calibration (diagnostic, not part of the rule)
+
+Per-lap CV predictions (held-out race at `u` = 0, in-sample compound table) on the 598 SC and VSC call-lap rows, by quartile of the linear gain (edges 4.7 / 6.3 / 8.6 s). Stop share in %:
+
+| Terms | All obs / pred | Q1 | Q2 | Q3 | Q4 (gain > 8.6 s) |
+|---|---|---|---|---|---|
+| V3 (current) | 20.9 / 22.1 | 3.8 / 7.3 | 14.3 / 11.4 | 32.0 / 24.9 | 34.2 / 45.0 |
+| log1p gain | 20.9 / 22.7 | 3.8 / 7.7 | 14.3 / 13.3 | 32.0 / 26.4 | 34.2 / 43.6 |
+| gain capped at 4 s | 20.9 / 22.9 | 3.8 / 8.7 | 14.3 / 14.4 | 32.0 / 26.8 | 34.2 / 42.1 |
+| gain capped at 6 s | 20.9 / 22.7 | 3.8 / 7.8 | 14.3 / 13.4 | 32.0 / 27.5 | 34.2 / 42.3 |
+| + gain squared / 10 | 20.9 / 20.8 | 3.8 / 8.0 | 14.3 / 14.1 | 32.0 / 26.8 | 34.2 / 34.7 |
+
+The top-quartile overprediction is there out of sample too (45 against 34%). The log and cap shapes cut it only a little (42–44%), because the call-lap indicators `sc_lap_1` / `sc_lap_1_x_life` and the VSC terms carry most of the call-lap effect. The squared term fits the top quartile with a negative coefficient that bends the curve down (all 41 races: `sc_gain` +0.556, `sc_gain_sq` −0.302 per s²/10, so the call-lap log-odds from the gain peak near 9 s), but it loses the race log-likelihood and the replay (below). Fitted on all races, the other shapes: `sc_gain_log` +1.201, `sc_gain_cap4` +0.591, `sc_gain_cap6` +0.400 (V3 `sc_gain` +0.274). The 41 / 57% of the calibration note above was measured on a different row set and with another fit; this table is the held-out one and is the one to compare across shapes.
+
+### Decision (`chosen_sc_gain_candidate`)
+
+Rule (V4 spec section 3.2 = V3 spec section 7): the held-out race log-likelihood improves in 5-fold **and** both cross-season splits against V3, **and** the replay stays within real-data noise; among the accepted sets the largest 5-fold gain, ties within one SE to the simpler term (log1p, then cap, then square).
+
+**None is accepted; `sc_gain` stays** (`FEATURE_GROUPS` and `config/pit_decision_model.json` unchanged).
+
+- **log1p** has the best 5-fold gain (+9.9, 1.5 SE) and the best CV log-loss, but loses with 2023 held out (−0.7 (2.0)) and is flat with 2024 held out (+0.5 (3.5)). It is the closest to passing; its failure is a sign change well inside one SE, so the honest reading is "no detectable difference from linear", not "worse".
+- **Caps at 4 s and 6 s** gain in 2023 → 2024 (+6.4, +6.5) and lose in 2024 → 2023 (−6.9, −2.5): the two seasons disagree about the shape; the 5-fold gains are below 0.5 SE.
+- **+ square** loses in 5-fold and 2024 → 2023 and fails the replay: the SC call-lap share falls to 55.0%, below the 58% floor, with more stops moved to SC laps 2 and 3+.
+
+Caveats:
+
+- All gains are small against their SE (at most about 1.6 SE). The three splits use the same 41 races, so they are not independent evidence; a pass or a fail by one split is weak either way.
+- The replay check (real race, real track status) does **not** show the simulator's excess: V3 gives 9.2% of stops under SC against 10.4% real, and the less steep shapes move it a little *up* (9.5–9.6%). The 14.2% in the full race simulator is therefore not a misfit of the call-lap gain to the data. It more likely comes from what the simulator feeds the model (its gain distribution, e.g. ≈ 9.5 s at Monza, its SC frequency and timing, the call-lap pit loss), which this comparison cannot change. That is left to the simulator calibration (V4 Tasks 3–4).
+- Monza was not used to choose anything; the caps were fixed before the run.
+- The comparison ran while another agent edited simulator hot paths under a "results must not change" rule; it reads `src/stop_gain.py` and `src/rejoin.py`, so it relies on that rule. The V3 row reproduces the saved V3 numbers in `docs/rejoin_model.md` (5-fold 0.09155, replay 42.5 / 47.0 / 10.5, 63.4% call-lap share).
+
+The four terms stay in `TERMS` and `STOP_GAIN_TERMS` (a model using one needs `neutralised_gain_s`, like `sc_gain`), so the comparison can be repeated.
