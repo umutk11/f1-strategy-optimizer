@@ -4,7 +4,7 @@ An ML-informed race strategy simulator for Formula 1.
 
 It simulates a full F1 grid lap by lap (pace, tyre degradation, pit stops, traffic and overtaking, Safety Cars) and searches every sensible pit-stop plan for one target driver in a Monte Carlo run, then recommends the plan with the best expected result. All models are fitted on public timing data, and their checks are in this README.
 
-> **Project status:** V1 complete, and the V2 reactions work is done: a stop gain (undercut, overcut, cover, SC/VSC) for every car, one new data-fitted SC/VSC term in the pit model, and reactive pit policies for the target car (see [Reactions (V2)](#reactions-v2) and [Future improvements (V2)](#future-improvements-v2)). V3 adds track position: traffic calibration, a rejoin projection in the pit model and projection rules for the target ([Track Position (V3)](#track-position-v3)). The simulator, the strategy optimiser, the Monte Carlo run, the Streamlit dashboard and a backtest on two past races are finished and tested. The project is calibrated for one circuit (Monza, with the 2024 Italian Grand Prix as the main case). See [Assumptions and V1 limits](#assumptions-and-v1-limits) and [Future improvements (V2)](#future-improvements-v2).
+> **Project status:** V1 complete, and the V2 reactions work is done: a stop gain (undercut, overcut, cover, SC/VSC) for every car, one new data-fitted SC/VSC term in the pit model, and reactive pit policies for the target car (see [Reactions (V2)](#reactions-v2) and [Future improvements (V2)](#future-improvements-v2)). V3 adds track position: traffic calibration, a rejoin projection in the pit model and projection rules for the target ([Track Position (V3)](#track-position-v3)). V4 is calibration work: the pit-decision inputs now use the pit-lane time the model was fitted on, the race simulation is faster with identical results, and the SC call-lap gain shapes and the SC stop excess were measured; the V4 validation reruns are still open. The simulator, the strategy optimiser, the Monte Carlo run, the Streamlit dashboard and a backtest on two past races are finished and tested. The project is calibrated for one circuit (Monza, with the 2024 Italian Grand Prix as the main case). See [Assumptions and V1 limits](#assumptions-and-v1-limits) and [Future improvements (V2)](#future-improvements-v2).
 
 ![Dashboard: recommended plan and top 5 plans for LEC at Monza 2024 (10 simulated races)](docs/images/dashboard.png)
 
@@ -335,13 +335,13 @@ The detailed limitation lists are in [Race Simulator](#race-simulator) (Phase 6 
 
 ## Testing
 
-The suite has **491 tests** in `tests/` (one file per module, plus the Streamlit app through `streamlit.testing`). Run it from the repository root:
+The suite has **590 tests** in `tests/` (one file per module, plus the Streamlit app through `streamlit.testing`). Run it from the repository root:
 
 ```
 python -m pytest -q
 ```
 
-It takes about 2–4 minutes on the development machine (491 passed in 221 s on the last run). It needs no download: in a fresh clone without `data/raw` and `data/cache`, 490 passed and 1 skipped in 220 s; the skipped test rebuilds `data/processed/monza_2024_laps.csv` from `data/raw` (see [Installation](#installation)). Run one module with, for example, `python -m pytest tests/test_race_simulator.py -q`.
+It takes about 4–5 minutes on the development machine (590 passed in 260 s on the last run). It needs no download: in a fresh clone without `data/raw` and `data/cache`, 589 passed and 1 skipped in 280 s; the skipped test rebuilds `data/processed/monza_2024_laps.csv` from `data/raw` (see [Installation](#installation)). Run one module with, for example, `python -m pytest tests/test_race_simulator.py -q`.
 
 ## Future improvements (V2)
 
