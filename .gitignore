@@ -4,3 +4,6 @@ data/raw
 .env
 F1_Pit_Strategy_Optimizer_V1_TODO.txt
 data/cache/
+.playwright-mcp/
+outputs/mc_*_10.*
+outputs/mc_*_100.*
