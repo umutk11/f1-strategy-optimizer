@@ -238,7 +238,7 @@ streamlit run app/streamlit_app.py
 
 The screenshot at the top is the dashboard after **Run simulation** with LEC, Monza 2024, any starting tyre, Safety Car likelihood 1x, 10 simulated races and 8 parallel processes (1,360 races in 66 s): the recommended plan M21 → H32 (one stop, average finish P2.2, P(win) 20%, P(podium) 80%) and the top 5 plans, which are all one-stops within a few seconds of each other. Below that the app replays a typical race with the plan: the final classification in timing-screen format, gap and interval charts, every car's position and the tyre stints. The same run from the command line (`python -m src.monte_carlo --mode debug --workers 8`) gives the same table.
 
-With 10 races this is a smoke run, and the screenshot is from V1 (fixed plans). The V2 result is the 1000-scenario run in [Monte Carlo Run (Phase 9)](#monte-carlo-run-phase-9): rank 1 `M-H_p25~w2c0u0.5n0` (M25 → H28 with cover, undercut and SC/VSC rules), with the top 5 policies of `M-H_p25` a statistical tie, and the best 2-stop 18.6 s slower (V1: `M-H_p23`, 16.0 s). In V3 rank 1 is `M-H_p25~w2c0n0a0t1` (the same M25 → H28 with the projection rules), again tied with the other top policies, and the best 2-stop is 18.3 s slower ([Track Position (V3)](#track-position-v3)).
+With 10 races this is a smoke run, and the screenshot is from V1 (fixed plans). The V2 result is the 1000-scenario run in [Monte Carlo Run (Phase 9)](#monte-carlo-run-phase-9): rank 1 `M-H_p25~w2c0u0.5n0` (M25 → H28 with cover, undercut and SC/VSC rules), with the top 5 policies of `M-H_p25` a statistical tie, and the best 2-stop 18.6 s slower (V1: `M-H_p23`, 16.0 s). In V3 rank 1 is `M-H_p25~w2c0n0a0t1` (the same M25 → H28 with the projection rules), again tied with the other top policies, and the best 2-stop is 18.3 s slower ([Track Position (V3)](#track-position-v3)). In V4 the base plan moves to M23 → H30 (`M-H_p23~w0n0`, the SC/VSC rule only, tied with the other top policies) and the best 2-stop is 18.1 s slower ([Calibration (V4)](#calibration-v4)).
 
 ## Data Sources and Usage Notes
 
@@ -277,7 +277,7 @@ The key validated numbers, each from the section linked in the last column. All 
 | Following model | CV RMSE of time lost on held-up laps | 0.456 s (unconditional penalty 0.565 s) | [Overtaking Model](#overtaking-model) |
 | Safety Car model (41 dry races) | P(≥ 1 SC) / P(≥ 1 VSC) per race, model vs observed | 0.51 / 0.29 vs 0.49 / 0.32 (Monza 0.49 / 0.28) | [Safety Car Model](#safety-car-model) |
 | Race simulator (Monza 2024, 200 races, V4) | green races: Spearman / position error vs official; 1 / 2 / 3+ stops (all races) vs real; SC stops on the call lap; stops under SC; traffic per car | 0.88 / 2.1 places; 51 / 44 / 5% vs 47 / 47 / 5%; 74.5% (real 73.7%); 14.2% (V3 14.2%, V2 15.0%, real 10.4%); 8.2 s, 6.6 s in green races (real ≈ 3.6 s) | [Race Simulator](#race-simulator) |
-| Optimiser (LEC, 1000 scenarios, V3) | recommended plan; gain of its reactions on fresh seeds; gap of the best 2-stop / 3-stop | `M-H_p25~w2c0n0a0t1` (one-stop M25 → H28 with cover, projected undercut, traffic avoidance and SC/VSC rules; top 4 a statistical tie); 2.88 s (SE 0.62) over the fixed `M-H_p25`; +18.3 s / +46.6 s (V2: `M-H_p25~w2c0u0.5n0`, +18.6 / +41.9 s) | [Monte Carlo Run (Phase 9)](#monte-carlo-run-phase-9) |
+| Optimiser (LEC, 1000 scenarios, V4) | recommended plan; gain of its reactions on fresh seeds; gap of the best 2-stop / 3-stop | `M-H_p23~w0n0` (one-stop M23 → H30 with the SC/VSC rule; top 5 a statistical tie); 2.45 s (SE 0.57) over the fixed `M-H_p23`; +18.1 s / +48.6 s (V3: `M-H_p25~w2c0n0a0t1`, +18.3 / +46.6 s; V2: `M-H_p25~w2c0u0.5n0`, +18.6 / +41.9 s) | [Monte Carlo Run (Phase 9)](#monte-carlo-run-phase-9) |
 | Monte Carlo runtime (V3) | 1000 scenarios (18,400 races) | 1,897 s with 12 workers on a loaded machine (V2: 462–532 s for 14,890 races; V1: 243 s for 13,900) | [Monte Carlo Run (Phase 9)](#monte-carlo-run-phase-9) |
 | Backtest (Monza 2024, 2023, V3) | Spearman / position error with real strategies forced; with the pit model; recommended first stop vs the teams' | 0.96 / 1.1 places; 0.86–0.89 / 2.0–2.1 places; 4–10 laps later (LEC +10, VER +4, SAI +6) | [Backtest](#backtest) |
 
@@ -1279,6 +1279,7 @@ Run: `python -m src.driver_profiles` (CV, fit, diagnostics; writes `config/drive
 | **V2:** 200 (`python -m src.optimizer`) | 6,890 | 1 | 874 s; 912 s in a second run with identical output | 0.127–0.132 s |
 | **V2:** 1000 (`final`) | 14,890 | 12 | 462 s; 532 s (search 531 s) in a second run with identical output | 0.031–0.036 s |
 | **V3:** 1000 (`final`) | 18,400 | 12 | 1,897 s (loaded machine, see [Track Position (V3)](#track-position-v3)) | 0.103 s |
+| **V4:** 1000 (`final`) | 21,670 | 12 | 1,219 s (see [Calibration (V4)](#calibration-v4)) | 0.056 s |
 
 The rows above the V2 rows are V1 (fixed plans, no stop gain). A run of N > 90 scenarios needed 3,890 staged races plus 11 finalists × (N − 90) in V1 (`estimate_races`; the CLI prints the 1000-scenario estimate at the measured rate, `estimate_runtime(seconds_per_race, races)`). In V2 the 42 policies add 1,260 races on the stage 2 seeds and the fresh-seed check 400 races: the 1000-scenario run is 5,390 staged races plus 10 finalists × 910 and the 400 fresh-seed races. Starting the pool costs about 10–15 s, so small runs gain less. **Target:** the 1000-scenario `final` run in under 10 minutes with the pool; it took 4 minutes with 12 workers in V1 and **7.7–8.9 minutes** in V2. A V2 race costs 1.5–1.6× a V1 race in one process (0.127–0.132 against 0.084 s) and 1.8–2.1× with 12 workers (0.031–0.036 against 0.017 s); the stop gain of every car each lap and the reactive target are the extra work.
 
@@ -1377,6 +1378,21 @@ Spec `docs/superpowers/specs/2026-12-15-calibration-design.md`, plan `docs/super
 - **Pit-loss consistency:** the pit-decision inputs of every car use `pit_model_pit_lane_s` (24.6 s, the pit-lane time the model was fitted on); the race-time cost and the target policy keep `pit_loss_s` (25.0 s). The SC stop excess comes mainly from SC exposure (0.655 sampled SCs per race against 0.46 in the replay races), not from the pit decision ([`docs/sc_stop_share_diagnosis.md`](docs/sc_stop_share_diagnosis.md)).
 - **Simulator validation** (`python -m src.race_simulator`, 200 races, 35 s; V3 59 s on a loaded machine): green races Spearman 0.88, position error 2.1 places; 1 / 2 / 3+ stops 51 / 44 / 5% (real 47 / 47 / 5%); first stop median lap 19 (real 15); stops under SC 14.2% (V3 14.2%, real 10.4%), 74.5% of them on the call lap (real 73.7%); traffic 8.2 s per car (6.6 s in green races). The pit-loss fix moves these numbers only within noise.
 - **Reactions** (`python -m src.reaction_stats`, 100 races each, 53 s): cover 0.236 / 0.221 at Monza 2024 / 2023 (data 0.245; V3 0.233 / 0.227), gap slope still inverted (Monza 2024: 0.28 / 0.21 / 0.21 at 0–1 / 1–2 / 2–3 s, data 0.18 / 0.26 / 0.30). Undercut success 0.48 / 0.55 (data 0.32), still too low at 0–1 s (0.69 / 0.74 against 0.84) and too high at 3–5 s (0.29 / 0.26 against 0.06). Overcut 0.17 / 0.17 (data 0.19).
+
+**Monza 2024, LEC, `final` run, V4** (`python -m src.monte_carlo --driver LEC --mode final --workers 12`; 1000 scenarios, seeds 0–999, time score, risk weight 0.5): 136 → 47 → 17 (+15 refined, 23 kept) → + 48 policies of the top 3 plans, 42 kept → 16 finalists; 376 green, 486 SC and 138 VSC-only scenarios. Files: `outputs/mc_table_LEC_1000.csv`, `mc_scenarios_LEC_1000.csv`, `mc_distributions_LEC_1000.png`.
+
+| Rank | Strategy | Gap to rank 1 (paired SE) | Mean position | P(win) / P(podium) | Traffic |
+|---|---|---|---|---|---|
+| 1 | `M-H_p23~w0n0` (M23 → H30; SC/VSC rule only) | 0 | 2.05 | 38.4 / 91.5% | 8.6 s |
+| 2 | `M-H_p23~w2c0n0a0t1` (cover, projected undercut 0 s, avoid traffic 1 s, SC/VSC, window 2; V3 rank 1 rules) | +0.02 s (0.07) | 2.06 | 38 / 92% | 8.5 s |
+| 3 | `M-H_p23~w2c0n0a0` (projected undercut, no traffic rule) | +0.06 s (0.06) | 2.05 | 38 / 92% | 8.5 s |
+| 4 | `M-H_p23~w2c0u0.5n0` (V2 rank 1 rules) | +0.10 s (0.06) | 2.06 | 38 / 91% | 8.6 s |
+| 5 | `M-H_p23~w2c0u0sn0` (cover, undercut 0 s, stay out, SC/VSC) | +0.17 s (0.07) | 2.07 | 38 / 91% | 8.6 s |
+| best 2-stop | `H-H-M_p18-39` (fixed) | +18.1 s (0.4) | 4.77 | 7 / 36% | 14.6 s |
+| best 3-stop | `M-M-M-H_p12-24-39` (fixed) | +48.6 s (0.6) | 8.74 | 0 / 1% | 25.3 s |
+
+- **The base plan moves two laps earlier: M23 → H30** (V3: M25 → H28). The only model change between the runs that touches the strategy is the pit-loss input of the rivals' pit decisions (24.6 s instead of 25.0 s), so the rivals' stops shift and the target's best stop follows. The top 5 are again a statistical tie (within 0.17 s, SE 0.06–0.07); the SC/VSC rule alone is rank 1, the V3 projection rules rank 2. Rank 1's reactions save **2.45 s (SE 0.57)** over the fixed `M-H_p23` on the 200 fresh seeds 10000–10199 (V3: 2.88 s, SE 0.62).
+- **Runtime:** 1,219 s for 21,670 races (0.056 s per race, 12 workers; V3 0.103 s per race on a loaded machine). The race is faster, but the run has more races (16 finalists against 13, 42 policies kept against 33), so the `final` run is still about twice the 10-minute target.
 
 ## Dashboard (Phase 10)
 
