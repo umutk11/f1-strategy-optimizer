@@ -123,6 +123,14 @@ def test_estimate_races_from_a_run_past_the_last_stage():
     assert estimate_races(run, 120) == 500
 
 
+def test_estimate_races_from_a_run_past_the_300_stage():
+    # staged = 12,000 - 9 x (1000 - 300): the finalists share seeds 300-999
+    run = finished(1000, 9, 12_000)
+
+    assert estimate_races(run, 1000) == 12_000
+    assert estimate_races(run, 2000) == 12_000 + 9 * 1000
+
+
 def test_estimate_races_falls_back_to_the_reference_for_a_short_run():
     # a debug run never reaches the last stage: its own races say nothing about stages 1-3
     debug = finished(10, 3, 30)

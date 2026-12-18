@@ -31,6 +31,7 @@ CHUNK_RACES = 10
 # larger run from one that stopped before 90 seeds. Its best plan was a
 # policy, so the fresh-seed check (optimizer.fresh_policy_gain) is counted too.
 REFERENCE_STAGED_RACES = 5390
+REFERENCE_STAGE = 90
 REFERENCE_FINALISTS = 10
 # the colour order of the distribution plot (fixed per rank)
 SERIES_COLOURS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
@@ -83,8 +84,9 @@ def estimate_races(result, n_scenarios):
     # Races a run of n_scenarios would need: the staged races (every stage
     # below the full count), each finalist on the remaining seeds and the
     # fresh-seed check when the best plan is a policy. Taken from `result`
-    # when it got past the last stage, else from the reference run.
-    last_stage = max(STAGE_SCENARIOS)
+    # when it got past the reference stage, else from the reference run. Stages
+    # that only the larger run has drop finalists, so this is an upper bound.
+    last_stage = max([REFERENCE_STAGE] + [s for s in STAGE_SCENARIOS if s < result.n_scenarios])
     finalists = len(result.table)
     if result.n_scenarios > last_stage:
         fresh = "fresh_scenarios" in result.table and result.table["fresh_scenarios"].notna().any()

@@ -146,6 +146,7 @@ def test_paired_difference_mean_and_standard_error():
 def test_stage_seeds_are_cumulative_and_end_at_the_full_count():
     assert stage_seeds(200, 0) == [list(range(10)), list(range(30)), list(range(90)), list(range(200))]
     assert stage_seeds(20, 5, stages=(4, 10)) == [list(range(5, 9)), list(range(5, 15)), list(range(5, 25))]
+    assert [len(seeds) for seeds in stage_seeds(1000, 0)] == [10, 30, 90, 300, 1000]
     assert stage_seeds(10, 0) == [list(range(10))]
     assert stage_seeds(3, 0) == [[0, 1, 2]]
 
