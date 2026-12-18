@@ -257,14 +257,16 @@ def call_laps(result):
     return {period.start_lap for period in result.neutralisations}
 
 
-def test_policy_respects_rules(monza):
+# the grid in eight parts, so that the slow check can run in parallel
+@pytest.mark.parametrize("part", range(8))
+def test_policy_respects_rules(monza, part):
     setup, bounds = monza
     total = setup.circuit["total_laps"]
     max_age = setup.pit_model["constraints"]["max_stint_laps"]
     base = plan(setup, ("MEDIUM", "HARD", "HARD"), (15, 33))
     policies = generate_policies([base], POLICY_GRID)
     fired = 0
-    for candidate in policies:
+    for candidate in policies[part::8]:
         for seed in range(20):
             result = run(setup, candidate, seed)
             strategy = result.strategies[DRIVER]
