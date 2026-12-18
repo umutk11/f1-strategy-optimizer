@@ -101,7 +101,8 @@ def fuel_penalty(lap_number, fuel_s_per_kg, start_fuel_kg, total_laps):
     return fuel_s_per_kg * fuel_kg
 
 
-def fit_pace_model(clean_laps, circuit):
+def pace_design(clean_laps, circuit):
+    # design matrix, fuel-corrected target and column names of the pace fit
     drivers = sorted(clean_laps["Driver"].unique())
     compounds = sorted(clean_laps["Compound"].unique())
     offset_compounds = [c for c in compounds if c != REFERENCE_COMPOUND]
@@ -114,35 +115,49 @@ def fit_pace_model(clean_laps, circuit):
         circuit["total_laps"],
     )
 
+    names = [("driver", d) for d in drivers]
     columns = [(clean_laps["Driver"] == d).astype(float) for d in drivers]
+    names += [("offset", c) for c in offset_compounds]
     columns += [(clean_laps["Compound"] == c).astype(float) for c in offset_compounds]
+    names += [("rate", c) for c in compounds]
     columns += [
         (clean_laps["Compound"] == c) * clean_laps["TyreLife"] for c in compounds
     ]
     dirty_air = in_dirty_air(clean_laps)
-    fit_dirty_air = dirty_air.any()
-    if fit_dirty_air:
+    if dirty_air.any():
+        names.append(("dirty_air", None))
         columns.append(dirty_air.astype(float))
-    design = np.column_stack(columns)
-    coefficients, *_ = np.linalg.lstsq(design, target.to_numpy(), rcond=None)
-    coefficients = coefficients.tolist()
-    dirty_air_penalty = coefficients.pop() if fit_dirty_air else 0.0
+    return np.column_stack(columns), target.to_numpy(), names
 
-    driver_values = coefficients[: len(drivers)]
-    offset_values = coefficients[len(drivers): len(drivers) + len(offset_compounds)]
-    rate_values = coefficients[len(drivers) + len(offset_compounds):]
 
-    compound_offset = {c: 0.0 for c in compounds}
-    compound_offset.update(dict(zip(offset_compounds, offset_values)))
+def fit_pace_model(clean_laps, circuit, prior=None):
+    # prior: {(term, compound): (mean, weight)} from src.pace_prior; each entry
+    # adds a penalty weight x (coefficient - mean)^2. None is plain least squares.
+    design, target, names = pace_design(clean_laps, circuit)
+    if prior:
+        rows, values = [], []
+        for i, name in enumerate(names):
+            mean, weight = prior.get(name, (0.0, 0.0))
+            if weight > 0:
+                row = np.zeros(len(names))
+                row[i] = np.sqrt(weight)
+                rows.append(row)
+                values.append(np.sqrt(weight) * mean)
+        if rows:
+            design = np.vstack([design, rows])
+            target = np.concatenate([target, values])
+    coefficients, *_ = np.linalg.lstsq(design, target, rcond=None)
+    fitted = dict(zip(names, coefficients.tolist()))
+    compounds = [c for term, c in names if term == "rate"]
 
     return PaceModel(
-        driver_base_pace=dict(zip(drivers, driver_values)),
-        compound_offset=compound_offset,
-        degradation_rate=dict(zip(compounds, rate_values)),
+        driver_base_pace={d: fitted[term, d] for term, d in names if term == "driver"},
+        compound_offset={c: fitted.get(("offset", c), 0.0) for c in compounds},
+        degradation_rate={c: fitted["rate", c] for c in compounds},
         fuel_s_per_kg=circuit["fuel_s_per_kg"],
         start_fuel_kg=circuit["start_fuel_kg"],
         total_laps=circuit["total_laps"],
-        dirty_air_penalty=dirty_air_penalty,
+        dirty_air_penalty=fitted.get(("dirty_air", None), 0.0),
     )
 
 
