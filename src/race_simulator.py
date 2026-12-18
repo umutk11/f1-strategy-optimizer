@@ -84,6 +84,11 @@ VALIDATION_RACES = 200
 REAL_STOPS_UNDER_SC_PCT = 10.4
 REAL_STOPS_UNDER_VSC_PCT = 3.9
 REAL_SC_STOPS_ON_CALL_LAP_PCT = 73.7
+# The same 37 races had fewer SCs than the simulator samples (0.46 against
+# 0.66 a race), so the raw share is not like for like: share of the races with
+# 0 / 1 / 2+ SCs, and SC stops per SC (111 in 17; docs/sc_stop_share_diagnosis.md)
+REAL_SC_COUNT_MIX = (0.595, 0.351, 0.054)
+REAL_STOPS_PER_SC = 111 / 17
 # passes are also reported for laps before this one (about the first stint)
 EARLY_PASS_LAPS = 20
 # early battles within this gap with an attacker this much faster per lap
@@ -1418,11 +1423,23 @@ def race_kind(periods):
     return "sc" if "sc" in kinds else ("vsc only" if kinds else "green")
 
 
+def matched_sc_share(sc_counts, sc_stops, stops, mix=REAL_SC_COUNT_MIX):
+    # % of stops under SC with the races reweighted to the real mix of races
+    # with 0 / 1 / 2+ SCs; NaN when a group has no race
+    group = np.minimum(np.asarray(sc_counts, dtype=int), len(mix) - 1)
+    races = np.bincount(group, minlength=len(mix))
+    if not races.all():
+        return np.nan
+    weight = (np.asarray(mix) / races)[group]
+    return 100 * float(weight @ np.asarray(sc_stops) / (weight @ np.asarray(stops)))
+
+
 def race_record(result, official, front):
     # everything the validation summary needs from one simulated race
     log, pit_log = result.overtake_log, result.pit_log
     return {
         "kind": race_kind(result.neutralisations),
+        "sc_count": sum(period.kind == "sc" for period in result.neutralisations),
         "row": {
             **race_summary(result.race, official),
             "passes": log["success"].sum(),
@@ -1447,6 +1464,8 @@ def summarise(records):
     status = pd.Series([s for r in records for s in r["stop_status"]], dtype=object)
     neutral_lap = pd.Series([n for r in records for n in r["stop_neutral_lap"]], dtype=float)
     sc_stops = neutral_lap[status.eq("sc").to_numpy()]
+    sc_counts = [r["sc_count"] for r in records]
+    stops_under_sc = [r["stop_status"].count("sc") for r in records]
     summary = {
         "races": len(records),
         "winner": table["winner"].value_counts(normalize=True).mul(100).round(0).head(4).to_dict(),
@@ -1457,6 +1476,10 @@ def summarise(records):
         **stop_stats(stop_counts, [lap for r in records for lap in r["first_stops"]]),
         "invalid strategies %": 100 * sum(r["invalid"] for r in records) / len(stop_counts),
         "stops under SC %": 100 * status.eq("sc").mean(),
+        "stops under SC %, real SC mix": matched_sc_share(
+            sc_counts, stops_under_sc, [len(r["stop_status"]) for r in records]),
+        "SCs per race": float(np.mean(sc_counts)),
+        "stops per SC": sum(stops_under_sc) / sum(sc_counts) if sum(sc_counts) else np.nan,
         "stops under VSC %": 100 * status.eq("vsc").mean(),
         "SC stops on the call lap %": 100 * sc_stops.eq(1).mean() if len(sc_stops) else np.nan,
         "passes per race": table["passes"].mean(),
@@ -1551,6 +1574,8 @@ def main():
     # Monza 2024 had no SC or VSC; the pit model's 37-race check gives the
     # real share of stops under them
     real.update({"races": 1, "stops under SC %": REAL_STOPS_UNDER_SC_PCT, "stops under VSC %": REAL_STOPS_UNDER_VSC_PCT,
+                 "stops under SC %, real SC mix": REAL_STOPS_UNDER_SC_PCT, "SCs per race": 17 / 37,
+                 "stops per SC": REAL_STOPS_PER_SC,
                  "SC stops on the call lap %": REAL_SC_STOPS_ON_CALL_LAP_PCT})
     columns, biases = {}, {}
     for name, (simulated, spread) in subsets.items():

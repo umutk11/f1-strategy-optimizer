@@ -30,6 +30,7 @@ from src.race_simulator import (
     resolve_traffic,
     restrict_compound_choice,
     simulate_race,
+    matched_sc_share,
 )
 from src.safety_car import (
     RESTART_GAP_MAX_S,
@@ -1036,3 +1037,16 @@ def test_model_pit_lane_time_leaves_the_race_time_cost_of_a_stop_unchanged():
     pd.testing.assert_frame_equal(base.pit_log, other.pit_log)
     pd.testing.assert_frame_equal(base.snapshots, other.snapshots)
     assert car(base, "AAA").total_time == car(other, "AAA").total_time
+
+
+def test_matched_sc_share_removes_the_difference_in_sc_frequency():
+    # every race has 20 stops, 8 of them under each SC
+    def share(counts, mix):
+        counts = np.array(counts)
+        return matched_sc_share(counts, 8 * counts, np.full(len(counts), 20), mix)
+
+    mix = (0.5, 0.25, 0.25)
+    assert share([0, 0, 1, 2], mix) == pytest.approx(100 * 24 / 80)
+    # many more SC races, the same stops per SC: the matched share is the same
+    assert share([0, 1, 1, 1, 2, 2], mix) == pytest.approx(100 * 24 / 80)
+    assert np.isnan(share([0, 0], mix))

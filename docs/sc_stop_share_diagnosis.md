@@ -83,3 +83,7 @@ The SC hazard (`config/safety_car_model.json`) is fitted on the 41 dry 2023-2024
 - **Recommendation only, not applied:**
   - Report the simulator's SC stop share against an exposure-matched reference. Candidates are SC stops per SC event (data 6.5) or the share reweighted to the reference races' SC-count mix (10.0 % vs 10.4 %), not the raw 10.4 %. This is cheap and needs no model change.
   - Whether red flags should keep being sampled as SCs is a separate question about the SC model. In the data a red flag gives a free tyre change, which is not counted as a stop. The question belongs to a red-flag model, not to this task.
+
+## Follow-up (V5): the matched share is in the validation
+
+`python -m src.race_simulator` now prints the exposure-matched figures recommended above (`matched_sc_share`). On the 200 seeded races the raw share is 14.2%, the share at the real mix of races with 0 / 1 / 2+ SCs is **10.0%** (real 10.4%), and there are 6.3 stops per SC (real 6.5). No model changed.
