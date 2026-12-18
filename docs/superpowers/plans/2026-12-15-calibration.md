@@ -47,6 +47,6 @@
 
 ### Task 4: Validation and docs (G4)
 
-- [ ] Rerun simulator validation, reaction stats, final MC (12 workers), backtest; regenerate `outputs/`.
-- [ ] README "Calibration (V4)" section, Known limitations, Future improvements, Testing count, runtime; `docs/backtest.md`.
-- [ ] Full suite; commit `measured: V4 validation run, README and backtest updated (V4 calibration)`.
+- [x] Rerun simulator validation, reaction stats, final MC (12 workers), backtest; regenerate `outputs/`.
+- [x] README "Calibration (V4)" section, Known limitations, Future improvements, Testing count, runtime; `docs/backtest.md`.
+- [x] Full suite; commit `measured: V4 validation run, README and backtest updated (V4 calibration)` (done as three pushes: simulator and reactions, final MC, backtest).

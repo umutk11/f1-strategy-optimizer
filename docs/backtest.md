@@ -6,9 +6,36 @@
 python -m src.backtest [--races monza_2024 monza_2023] [--scenarios 100] [--sim-races 100] [--seed 0] [--workers 8]
 ```
 
-V2 run (`--workers 12`, both races, 100 Monte Carlo scenarios per target driver, 100 seeded races per whole-field simulation, 16-CPU development machine): **614 s** in total. Monza 2024: whole-field simulations 20 s, LEC optimiser run 5,690 races in 199 s. Monza 2023: whole-field simulations 17 s, VER 5,120 races in 173 s, SAI 5,010 races in 165 s. The V3 results are in [V3 results](#v3-results-track-position), the V2 results in [V2 results](#v2-results-reactive-policies); the sections after it are the V1 (Phase 11) results.
+V2 run (`--workers 12`, both races, 100 Monte Carlo scenarios per target driver, 100 seeded races per whole-field simulation, 16-CPU development machine): **614 s** in total. Monza 2024: whole-field simulations 20 s, LEC optimiser run 5,690 races in 199 s. Monza 2023: whole-field simulations 17 s, VER 5,120 races in 173 s, SAI 5,010 races in 165 s. The V4 results are in [V4 results](#v4-results-calibration), the V3 results in [V3 results](#v3-results-track-position), the V2 results in [V2 results](#v2-results-reactive-policies); the sections after it are the V1 (Phase 11) results.
 
 V1 run (Phase 11): default run (both races, 100 Monte Carlo scenarios per target driver, 100 seeded races per whole-field simulation, 8 workers, 16-CPU development machine with other jobs running): **574 s** in total. Monza 2024: whole-field simulations 30 s, LEC optimiser run 4,000 races in 191 s. Monza 2023: whole-field simulations 27 s, VER 3,070 races in 140 s, SAI 2,860 races in 134 s. Two runs gave the same Monza 2024 numbers to the last digit.
+
+## V4 results (calibration)
+
+What changed for the backtest in V4 (spec `docs/superpowers/specs/2026-12-15-calibration-design.md`): the pit-decision inputs of every model-driven car use `pit_model_pit_lane_s` (24.6 s, the pit-lane time the pit model was fitted on) instead of `pit_loss_s`; the race-time cost and the target's policies keep `pit_loss_s` (25.0 s; Monza 2023 also stays 25.0 s, see below). The faster simulation gives identical results; the SC call-lap gain shapes were not adopted.
+
+V4 run (`--workers 12`, same settings as V2): **1,078 s** in total. Monza 2024: whole-field simulations 21 s, LEC 7,070 races in 386 s. Monza 2023: whole-field simulations 20 s, VER 5,520 races in 288 s, SAI 5,830 races in 310 s.
+
+### Finishing order and race time (100 green races each), V4
+
+| Race | Mode | Spearman | Mean abs. position error | Sim winner (share) | Lead-lap time bias / MAE | Top-6 bias |
+|---|---|---|---|---|---|---|
+| Monza 2024 | free | 0.88 | 2.01 | PIA 40% (LEC 23%) | −0.6 / 4.2 s | +2.1 s |
+| Monza 2024 | forced_real | 0.96 | 1.09 | LEC 70% | +4.9 / 6.1 s | +5.8 s |
+| Monza 2023 | free | 0.86 | 2.07 | VER 52% | +9.5 / 10.7 s | +15.3 s |
+| Monza 2023 | forced_real | 0.96 | 1.14 | VER 62% | +11.1 / 11.1 s | +12.4 s |
+
+### Real strategy against the recommended one (100 scenarios, seeds 0–99, sampled SC/VSC), V4
+
+| Target | Real plan | Recommended | Real plan's rank | Time gap (SE) | Green-only gap (SE) | Position gap (SE) |
+|---|---|---|---|---|---|---|
+| Monza 2024, LEC | M15 → H38 | `M-H_p23~w0n0` | 15 of 16 | +7.9 s (0.8) | +6.0 s (0.7) | +0.87 (0.11) |
+| Monza 2023, VER | M20 → H31 | `M-H_p25~w4c0u0sn0` | 14 of 15 | +3.7 s (0.8) | +1.6 s (0.8) | +0.52 (0.16) |
+| Monza 2023, SAI | M19 → H32 | `M-H_p25~w0n0` | 11 of 12 | +4.3 s (0.7) | +2.6 s (0.7) | +0.57 (0.19) |
+
+- **Forced mode is unchanged** (the forced cars do not use the pit model); free mode moves only within noise (2024 Spearman 0.89 → 0.88, PIA 43 → 40%).
+- **The first stop is still late:** LEC +8 (V3 +10), VER +5 (V3 +4), SAI +6 laps. LEC's base plan moves from M25 → H28 to M23 → H30, as in the 1000-scenario `final` run; the real plans still lose 3.7–7.9 s.
+- The tables are from `outputs/backtest_summary.csv` and `outputs/backtest_strategies.csv`.
 
 ## V3 results (track position)
 
