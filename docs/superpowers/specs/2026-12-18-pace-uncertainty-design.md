@@ -23,3 +23,7 @@ Date: 2026-12-18. Follows V4 (`2026-12-15-calibration-design.md`). The rules bel
 - No decision uses the backtest's stop lap. A change that moves the stop closer to the teams' but fails the rule is rejected.
 - Tasks 2 and 3 are reporting only. Task 4 may not change any result.
 - No new dependency.
+
+## Added after tasks 1-3, before its measurement
+
+5. **Robust tyre terms** (`src/robust_pace.py`). The largest residuals are slow laps in traffic, which least squares lets pull the rates. Tyre and dirty-air terms are fitted with a Huber loss; driver levels stay means, because the simulator needs the mean lap time. Same four checks and the same rule as the prior (all four improve, 5-fold gain above 2 SE). The tuning constant is the textbook 1.345, not searched.

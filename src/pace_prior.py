@@ -106,7 +106,7 @@ def prior_weights(params, strength):
     return {name: (mean, strength * params["noise"] / spread) for name, (mean, spread) in params["terms"].items()}
 
 
-def rolling_errors(race, prior):
+def rolling_errors(race, prior, fit=fit_pace_model):
     # absolute errors on the laps after each split, from the laps before it
     errors = []
     total = race.circuit["total_laps"]
@@ -120,7 +120,7 @@ def rolling_errors(race, prior):
                          & race.laps["Compound"].isin(train["Compound"])]
         if test.empty:
             continue
-        model = fit_pace_model(train, race.circuit, prior)
+        model = fit(train, race.circuit, prior)
         errors.append(predict_lap_times(model, test)["PredictionError"].abs().to_numpy())
     return np.concatenate(errors) if errors else np.array([])
 

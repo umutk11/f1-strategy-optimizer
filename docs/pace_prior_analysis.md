@@ -44,3 +44,16 @@ The prior would make the Medium look more normal: faster when new and wearing fa
 ## Where it could be used
 
 The gain is in fits from part of a race or from little data, as a pre-race or in-race forecast would need. The current case fits a whole race. The question should be reopened with a forecast mode, with its own rule.
+
+## Second attempt: robust tyre terms (not adopted)
+
+`python -m src.robust_pace` (3 s) fits the tyre and dirty-air terms with a Huber loss (constant 1.345, not searched) and keeps each driver's level as a mean. It learns nothing across races, so the 5-fold row is all 44 races and the season rows are its two halves, not independent checks.
+
+| Check | Least squares (s) | Huber (s) | Gain (SE over races) |
+|---|---:|---:|---:|
+| all 44 races | 0.5315 | 0.5227 | 0.009 (0.005) |
+| 2024, 22 races | 0.5423 | 0.5256 | 0.017 (0.008) |
+| 2023, 22 races | 0.5188 | 0.5194 | −0.001 (0.006) |
+| Monza 2024 rolling-origin | 0.4729 | 0.4775 | −0.005 |
+
+Two checks get worse and the overall gain is 1.8 SE, so the rule rejects it. On the full Monza 2024 race the rates hardly move (Hard 0.052 to 0.051, Medium 0.045 to 0.046 s/lap).
