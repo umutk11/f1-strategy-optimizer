@@ -1,0 +1,289 @@
+{
+  "description": "Each race's tyre life factor, posterior from its green-flag stops (src/race_life.py): log factor ~ Normal(log_mean, sd), prior Normal(0, race_life.sd) of the pit decision model",
+  "prior": {
+    "sd": 0.29,
+    "noise_var": 0.1444
+  },
+  "races": {
+    "2023-01": {
+      "circuit": "Sakhir",
+      "season": 2023,
+      "stops": 43,
+      "log_mean": -0.1165,
+      "sd": 0.0568
+    },
+    "2023-02": {
+      "circuit": "Jeddah",
+      "season": 2023,
+      "stops": 10,
+      "log_mean": -0.2009,
+      "sd": 0.111
+    },
+    "2023-03": {
+      "circuit": "Melbourne",
+      "season": 2023,
+      "stops": 2,
+      "log_mean": 0.5089,
+      "sd": 0.1971
+    },
+    "2023-05": {
+      "circuit": "Miami",
+      "season": 2023,
+      "stops": 19,
+      "log_mean": -0.0084,
+      "sd": 0.0835
+    },
+    "2023-07": {
+      "circuit": "Catalunya",
+      "season": 2023,
+      "stops": 42,
+      "log_mean": -0.0159,
+      "sd": 0.0575
+    },
+    "2023-08": {
+      "circuit": "Montreal",
+      "season": 2023,
+      "stops": 18,
+      "log_mean": 0.0399,
+      "sd": 0.0856
+    },
+    "2023-09": {
+      "circuit": "Spielberg",
+      "season": 2023,
+      "stops": 29,
+      "log_mean": -0.0693,
+      "sd": 0.0686
+    },
+    "2023-10": {
+      "circuit": "Silverstone",
+      "season": 2023,
+      "stops": 12,
+      "log_mean": 0.0787,
+      "sd": 0.1026
+    },
+    "2023-11": {
+      "circuit": "Hungaroring",
+      "season": 2023,
+      "stops": 36,
+      "log_mean": -0.0346,
+      "sd": 0.0619
+    },
+    "2023-12": {
+      "circuit": "Spa-Francorchamps",
+      "season": 2023,
+      "stops": 37,
+      "log_mean": -0.0097,
+      "sd": 0.0611
+    },
+    "2023-14": {
+      "circuit": "Monza",
+      "season": 2023,
+      "stops": 25,
+      "log_mean": 0.0726,
+      "sd": 0.0735
+    },
+    "2023-15": {
+      "circuit": "Singapore",
+      "season": 2023,
+      "stops": 3,
+      "log_mean": 0.2399,
+      "sd": 0.175
+    },
+    "2023-16": {
+      "circuit": "Suzuka",
+      "season": 2023,
+      "stops": 32,
+      "log_mean": -0.0797,
+      "sd": 0.0654
+    },
+    "2023-17": {
+      "circuit": "Lusail",
+      "season": 2023,
+      "stops": 48,
+      "log_mean": -0.0608,
+      "sd": 0.0539
+    },
+    "2023-18": {
+      "circuit": "Austin",
+      "season": 2023,
+      "stops": 36,
+      "log_mean": -0.1011,
+      "sd": 0.0619
+    },
+    "2023-19": {
+      "circuit": "Mexico City",
+      "season": 2023,
+      "stops": 17,
+      "log_mean": -0.0454,
+      "sd": 0.0878
+    },
+    "2023-20": {
+      "circuit": "Interlagos",
+      "season": 2023,
+      "stops": 33,
+      "log_mean": 0.1012,
+      "sd": 0.0645
+    },
+    "2023-21": {
+      "circuit": "Las Vegas",
+      "season": 2023,
+      "stops": 14,
+      "log_mean": 0.0566,
+      "sd": 0.0959
+    },
+    "2023-22": {
+      "circuit": "Yas Marina Circuit",
+      "season": 2023,
+      "stops": 37,
+      "log_mean": -0.0655,
+      "sd": 0.0611
+    },
+    "2024-01": {
+      "circuit": "Sakhir",
+      "season": 2024,
+      "stops": 40,
+      "log_mean": -0.0277,
+      "sd": 0.0588
+    },
+    "2024-02": {
+      "circuit": "Jeddah",
+      "season": 2024,
+      "stops": 5,
+      "log_mean": 0.5116,
+      "sd": 0.1466
+    },
+    "2024-03": {
+      "circuit": "Melbourne",
+      "season": 2024,
+      "stops": 32,
+      "log_mean": -0.0947,
+      "sd": 0.0654
+    },
+    "2024-04": {
+      "circuit": "Suzuka",
+      "season": 2024,
+      "stops": 34,
+      "log_mean": -0.1095,
+      "sd": 0.0636
+    },
+    "2024-05": {
+      "circuit": "Shanghai",
+      "season": 2024,
+      "stops": 22,
+      "log_mean": -0.1986,
+      "sd": 0.078
+    },
+    "2024-06": {
+      "circuit": "Miami",
+      "season": 2024,
+      "stops": 14,
+      "log_mean": -0.0849,
+      "sd": 0.0959
+    },
+    "2024-07": {
+      "circuit": "Imola",
+      "season": 2024,
+      "stops": 26,
+      "log_mean": -0.1579,
+      "sd": 0.0722
+    },
+    "2024-08": {
+      "circuit": "Monte Carlo",
+      "season": 2024,
+      "stops": 6,
+      "log_mean": 0.1194,
+      "sd": 0.1368
+    },
+    "2024-10": {
+      "circuit": "Catalunya",
+      "season": 2024,
+      "stops": 42,
+      "log_mean": 0.0076,
+      "sd": 0.0575
+    },
+    "2024-11": {
+      "circuit": "Spielberg",
+      "season": 2024,
+      "stops": 42,
+      "log_mean": -0.0374,
+      "sd": 0.0575
+    },
+    "2024-13": {
+      "circuit": "Hungaroring",
+      "season": 2024,
+      "stops": 39,
+      "log_mean": -0.0898,
+      "sd": 0.0596
+    },
+    "2024-14": {
+      "circuit": "Spa-Francorchamps",
+      "season": 2024,
+      "stops": 32,
+      "log_mean": -0.168,
+      "sd": 0.0654
+    },
+    "2024-15": {
+      "circuit": "Zandvoort",
+      "season": 2024,
+      "stops": 26,
+      "log_mean": 0.0722,
+      "sd": 0.0722
+    },
+    "2024-16": {
+      "circuit": "Monza",
+      "season": 2024,
+      "stops": 30,
+      "log_mean": -0.1372,
+      "sd": 0.0675
+    },
+    "2024-17": {
+      "circuit": "Baku",
+      "season": 2024,
+      "stops": 18,
+      "log_mean": -0.0497,
+      "sd": 0.0856
+    },
+    "2024-18": {
+      "circuit": "Singapore",
+      "season": 2024,
+      "stops": 23,
+      "log_mean": 0.0673,
+      "sd": 0.0764
+    },
+    "2024-19": {
+      "circuit": "Austin",
+      "season": 2024,
+      "stops": 22,
+      "log_mean": 0.2218,
+      "sd": 0.078
+    },
+    "2024-20": {
+      "circuit": "Mexico City",
+      "season": 2024,
+      "stops": 21,
+      "log_mean": 0.1525,
+      "sd": 0.0797
+    },
+    "2024-22": {
+      "circuit": "Las Vegas",
+      "season": 2024,
+      "stops": 38,
+      "log_mean": -0.128,
+      "sd": 0.0603
+    },
+    "2024-23": {
+      "circuit": "Lusail",
+      "season": 2024,
+      "stops": 8,
+      "log_mean": 0.1899,
+      "sd": 0.1219
+    },
+    "2024-24": {
+      "circuit": "Yas Marina Circuit",
+      "season": 2024,
+      "stops": 24,
+      "log_mean": 0.0383,
+      "sd": 0.0749
+    }
+  }
+}

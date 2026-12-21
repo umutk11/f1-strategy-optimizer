@@ -65,6 +65,7 @@ from src.safety_car import (
     sample_neutralisations,
     sample_restart_gaps,
 )
+from src.race_life import race_life_of, sample_life_factor
 from src.rejoin import project_rejoin
 from src.rejoin_data import (HORIZON_MIDDLE, REJOIN_COLUMNS, ahead_known, expected_neutral_laps, projected_ahead,
                              set_lap_delta)
@@ -153,6 +154,10 @@ class RaceSetup:
     # the strategist layer of every deciding car (src.strategist); None or
     # strength 0 = off (the baseline hazard only)
     strategist: dict = None
+    # the race's own tyre life (src.race_life: log_mean, sd of the posterior
+    # from its stops), drawn once per race; None draws it from the pit
+    # model's prior, as for a race that has not been run
+    race_life: dict = None
 
 
 @dataclass
@@ -200,7 +205,9 @@ def restrict_compound_choice(model, compounds):
     return {**model, "compound_choice": choice}
 
 
-def build_setup(circuit_key="monza", laps=None, results=None):
+def build_setup(circuit_key="monza", laps=None, results=None, race_life="replay"):
+    # race_life: "replay" uses the race's own tyre life (src.race_life),
+    # "prior" draws it from the pit model's prior
     circuit = load_circuit(circuit_key)
     laps = add_gap_ahead(pd.read_csv(PROCESSED_LAPS_PATH) if laps is None else laps)
     results = pd.read_csv(RESULTS_PATH) if results is None else results
@@ -237,6 +244,7 @@ def build_setup(circuit_key="monza", laps=None, results=None):
         safety_car=circuit_sc_params(load_safety_car_model(), circuit_key),
         fresh_tyre=load_fresh_tyre(),
         strategist=strategist if is_on(strategist) else None,
+        race_life=race_life_of(circuit) if race_life == "replay" else None,
     )
 
 
@@ -1196,7 +1204,12 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
     traffic_rngs = {driver: s.traffic for driver, s in streams.items()}
     # the race's tyre life for model-driven cars; a race of forced strategies
     # draws nothing, so its other draws match runs without the pit model
-    life_factor = sample_race_life_factor(setup.pit_model, rng) if len(forced) < len(cars) else 1.0
+    if len(forced) == len(cars):
+        life_factor = 1.0
+    elif setup.race_life is not None:
+        life_factor = sample_life_factor(setup.race_life, rng)
+    else:
+        life_factor = sample_race_life_factor(setup.pit_model, rng)
     used = {car.driver: {car.compound} for car in cars}
     # fuel-corrected clean lap times of the current stint, for the pace drop
     stint_times = {car.driver: [] for car in cars}

@@ -12,6 +12,10 @@ set to 25.0 the new code reproduced every earlier value; the values below
 are from 24.6 s. Unchanged (no stop decision moved): (1, projection /
 stay_out), (2, free), the 2023 race's (0, free) and (5, projection).
 
+Since the race tyre life replay (src.race_life) these hashes are of the
+prior mode (build_setup(..., race_life="prior")), which reproduced every one
+of them unchanged; GOLDEN_REPLAY_RACES holds the default replay mode's races.
+
 The hashes are bit-exact and were captured on Windows; on Linux (CI) the
 float rounding of numpy's maths differs in the last bits and some of them
 change, so these tests run on Windows only.
@@ -62,6 +66,21 @@ GOLDEN_RACES = {
     (5, "projection"): ("d8b138c5aac806cb", "65ce4f0bc290e9b4", "fe7a0bd9c0c03817"),
     (5, "stay_out"): ("d8b138c5aac806cb", "65ce4f0bc290e9b4", "fe7a0bd9c0c03817"),
 }
+# GOLDEN_RACES' races in the default replay mode (Monza 2024's own tyre life)
+GOLDEN_REPLAY_RACES = {
+    (0, "free"): ("e5c518f2388d16e1", "ef538e7d49058186", "6ca1a8a2bf6fc8db"),
+    (0, "projection"): ("62ed84b37533d508", "ace15e437e7d28bc", "edf0cbcde27bea2b"),
+    (0, "stay_out"): ("62ed84b37533d508", "ace15e437e7d28bc", "edf0cbcde27bea2b"),
+    (1, "free"): ("0e980568a691e03b", "9aecbc357216e073", "a7fd846e1bea41ce"),
+    (1, "projection"): ("4922f808e3f1963b", "605433101210a126", "6681d15c9e0855d2"),
+    (1, "stay_out"): ("4922f808e3f1963b", "605433101210a126", "6681d15c9e0855d2"),
+    (2, "free"): ("49a9ccdac8538a01", "79cbeea5a457c05c", "c043a2df9b0b47af"),
+    (2, "projection"): ("22b9453b7fcab4a3", "6832c2cb3150e532", "4483f4dfd7b1efdc"),
+    (2, "stay_out"): ("22b9453b7fcab4a3", "6832c2cb3150e532", "4483f4dfd7b1efdc"),
+    (5, "free"): ("b2c76b3930ebec15", "408cf0f45128b2d4", "252b4866500064a0"),
+    (5, "projection"): ("d8b138c5aac806cb", "65ce4f0bc290e9b4", "fe7a0bd9c0c03817"),
+    (5, "stay_out"): ("d8b138c5aac806cb", "65ce4f0bc290e9b4", "fe7a0bd9c0c03817"),
+}
 # the same with the strategist layer on (config/strategist.json at strength 1)
 # and on the 2023 Monza race (src.backtest), seeds 0 and 5, free / projection
 GOLDEN_OTHER_RACES = {
@@ -103,7 +122,7 @@ def golden_race_hashes(setup):
 
 def golden_other_race_hashes(monza):
     setups = {"strategist": replace(monza, strategist={**load_strategist(), "strength": 1.0}),
-              "monza_2023": build_setup("monza_2023", *load_race("monza_2023"))}
+              "monza_2023": build_setup("monza_2023", *load_race("monza_2023"), race_life="prior")}
     return {(race, seed, name): race_hashes(setup, seed, POLICIES[name])
             for race, setup in setups.items() for seed in (0, 5) for name in ("free", "projection")}
 
@@ -129,11 +148,15 @@ def golden_mc_hashes(setup):
 
 @pytest.fixture(scope="module")
 def monza_setup():
-    return build_setup("monza")
+    return build_setup("monza", race_life="prior")
 
 
 def test_seeded_races_match_the_golden_outputs(monza_setup):
     assert golden_race_hashes(monza_setup) == GOLDEN_RACES
+
+
+def test_replay_mode_races_match_the_golden_outputs():
+    assert golden_race_hashes(build_setup("monza")) == GOLDEN_REPLAY_RACES
 
 
 def test_strategist_and_monza_2023_races_match_the_golden_outputs(monza_setup):

@@ -30,7 +30,10 @@ ALL_OFF = Reaction(window=4)
 
 @pytest.fixture(scope="module")
 def monza():
-    setup = build_setup("monza")
+    # the scenarios below (a rival stopping on a given lap of a given seed)
+    # were found with the race tyre life drawn from the prior; the rules they
+    # test do not depend on it
+    setup = build_setup("monza", race_life="prior")
     return setup, setup_bounds(setup)
 
 
