@@ -230,6 +230,7 @@ streamlit run app/streamlit_app.py
 | `python -m src.optimizer --driver LEC --scenarios 200` | the Phase 8 search in one process; saves `outputs/strategy_top5_<driver>.csv` | ≈ 15 min for 200 scenarios (V2) |
 | `python -m src.backtest --workers 8` | Monza 2024 and 2023 backtest (`--races monza_2024 monza_2023`, `--scenarios`, `--sim-races`, `--seed`); saves `outputs/backtest_*.csv` | ≈ 10 min (614 s with `--workers 12`, V2) |
 | `python -m src.race_simulator` | 200 seeded races of Monza 2024 with the validation tables | ≈ 25–45 s (V2) |
+| `python -m src.realism` | realism scorecard: simulated races against the real race, metric by metric with tolerances ([`docs/realism.md`](docs/realism.md)) | ≈ 18 s |
 | `python -m src.data_processing` | rebuilds `data/processed/monza_2024_laps.csv` from `data/raw` | a few seconds |
 | `python -m src.pit_data` | downloads (cached) the 2023–2024 OpenF1 races and builds the lap and pit-stop datasets | long on the first run (API rate limit) |
 | `python -m src.overtake_data` | builds the battle dataset from the lap dataset | ≈ 2 s |
@@ -281,6 +282,7 @@ The key validated numbers, each from the section linked in the last column. All 
 | Race simulator (Monza 2024, 200 races, V4) | green races: Spearman / position error vs official; 1 / 2 / 3+ stops (all races) vs real; SC stops on the call lap; stops under SC; traffic per car | 0.88 / 2.1 places; 51 / 44 / 5% vs 47 / 47 / 5%; 74.5% (real 73.7%); 14.2% (V3 14.2%, V2 15.0%, real 10.4%); 8.2 s, 6.6 s in green races (real ≈ 3.6 s) | [Race Simulator](#race-simulator) |
 | Optimiser (LEC, 1000 scenarios, V4) | recommended plan; gain of its reactions on fresh seeds; gap of the best 2-stop / 3-stop | `M-H_p23~w0n0` (one-stop M23 → H30 with the SC/VSC rule; top 5 a statistical tie); 2.45 s (SE 0.57) over the fixed `M-H_p23`; +18.1 s / +48.6 s (V3: `M-H_p25~w2c0n0a0t1`, +18.3 / +46.6 s; V2: `M-H_p25~w2c0u0.5n0`, +18.6 / +41.9 s) | [Monte Carlo Run (Phase 9)](#monte-carlo-run-phase-9) |
 | Monte Carlo runtime (V3) | 1000 scenarios (18,400 races) | 1,897 s with 12 workers on a loaded machine (V2: 462–532 s for 14,890 races; V1: 243 s for 13,900) | [Monte Carlo Run (Phase 9)](#monte-carlo-run-phase-9) |
+| Realism scorecard (40 green + 60 SC/VSC races) | simulated vs real, each metric with a tolerance | 21 of 21 checks in tolerance (green lap median 84.91 vs 84.85 s, race time bias +0.01 s, MAE 5.3 s, passes 32.8 vs 32, SC stops 9.4 vs 10.4%); 4 known gaps outside (1-stop share, first stop lap, early passes, front-runner close laps) | [`docs/realism.md`](docs/realism.md) |
 | Backtest (Monza 2024, 2023, V4) | Spearman / position error with real strategies forced; with the pit model; recommended first stop vs the teams' | 0.96 / 1.1 places; 0.86–0.88 / 2.0–2.1 places; 5–8 laps later (LEC +8, VER +5, SAI +6) | [Backtest](#backtest) |
 
 ## Backtest
@@ -337,13 +339,15 @@ The detailed limitation lists are in [Race Simulator](#race-simulator) (Phase 6 
 
 ## Testing
 
-The suite has **617 tests** in `tests/` (one file per module, plus the Streamlit app through `streamlit.testing`). Run it from the repository root:
+The suite has **656 tests** in `tests/` (one file per module, plus the Streamlit app through `streamlit.testing`). Run it from the repository root:
 
 ```
 python -m pytest -q
 ```
 
 It takes about 4–5 minutes in one process on the development machine, and about 1.5 minutes when the test files run as separate processes at the same time. `python scripts/run_tests.py` does the latter: one pytest process per test file (`--workers N`, default all cores; other arguments go to pytest), a one-line result per file and the full output of any file that fails. GitHub Actions runs it on every push to `main` and on pull requests (`.github/workflows/tests.yml`). The three golden-output tests in `tests/test_golden.py` compare bit-exact hashes captured on Windows and are skipped on other systems, where numpy's float rounding differs in the last bits. It needs no download: in a fresh clone without `data/raw` and `data/cache` one test is skipped (last checked in V4); the skipped test rebuilds `data/processed/monza_2024_laps.csv` from `data/raw` (see [Installation](#installation)). Run one module with, for example, `python -m pytest tests/test_race_simulator.py -q`.
+
+`tests/test_realism.py` checks the simulator against the real race ([`docs/realism.md`](docs/realism.md)): every row of the realism scorecard must stay within its tolerance, and the four known gaps are strict xfails that fail as XPASS once a change closes one. `tests/test_race_invariants.py` checks the physics of full races with sampled SC/VSC periods (valid order on every lap, forward time, lap times within the real race's bounds, tyre ageing, pit losses, two compounds).
 
 ## Future improvements
 
