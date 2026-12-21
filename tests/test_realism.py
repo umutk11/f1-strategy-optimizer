@@ -1,0 +1,81 @@
+"""The simulator against the real Monza 2024 race (src.realism scorecard).
+
+A failing in-tolerance check means a change made the simulator less like the
+real race. The known gaps are strict xfails: when one comes inside its
+tolerance the test fails as XPASS, so the gap can be moved to the checks.
+"""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from src.realism import CHECKS, lap_metrics, lap_table, real_lap_table, scorecard
+
+
+@pytest.fixture(scope="module")
+def card():
+    return scorecard()
+
+
+@pytest.mark.parametrize("metric", [c.metric for c in CHECKS if not c.known_gap])
+def test_simulator_matches_the_real_race(card, metric):
+    row = card.loc[metric]
+    assert row["ok"], f"{metric}: sim {row['sim']:.2f} vs real {row['real']:.2f} (tolerance {row['tolerance']})"
+
+
+@pytest.mark.parametrize("metric", [
+    pytest.param(c.metric, marks=pytest.mark.xfail(strict=True, reason="known gap, README Known limitations"))
+    for c in CHECKS if c.known_gap
+])
+def test_known_gaps_are_still_outside_their_tolerance(card, metric):
+    assert card.loc[metric, "ok"]
+
+
+def test_scorecard_compares_every_check_once(card):
+    assert list(card.index) == [c.metric for c in CHECKS]
+    assert card[["real", "sim"]].notna().all().all()
+
+
+def snapshots(rows):
+    columns = ["scenario_id", "driver", "lap", "total_time", "status", "compound", "track_status",
+               "pit_in", "pit_out"]
+    return pd.DataFrame(rows, columns=columns)
+
+
+def test_lap_table_drops_retired_cars_and_the_lapped_cars_repeated_flag_row():
+    table = lap_table(snapshots([
+        ("s", "AAA", 1, 90.0, "RUNNING", "MEDIUM", "GREEN", False, False),
+        ("s", "AAA", 2, 175.0, "FINISHED", "MEDIUM", "GREEN", False, False),
+        # lapped: took the flag on lap 1, its lap-2 row repeats the time
+        ("s", "BBB", 1, 95.0, "FINISHED", "MEDIUM", "GREEN", False, False),
+        ("s", "BBB", 2, 95.0, "FINISHED", "MEDIUM", "GREEN", False, False),
+        ("s", "CCC", 1, 92.0, "RUNNING", "HARD", "GREEN", False, False),
+        ("s", "CCC", 2, 92.0, "RETIRED", "HARD", "GREEN", False, False),
+    ]))
+    assert sorted(zip(table["driver"], table["lap"], table["lap_time"])) == [
+        ("AAA", 1, 90.0), ("AAA", 2, 85.0), ("CCC", 1, 92.0)]
+
+
+def test_lap_metrics_keep_pit_and_neutralised_laps_out_of_the_clean_laps():
+    table = pd.DataFrame({
+        "driver": "AAA", "scenario_id": "s", "lap": [1, 2, 3, 4, 5],
+        "lap_time": [92.0, 85.0, 120.0, 90.0, 105.0], "compound": "HARD",
+        "green": [True, True, False, True, True],
+        "pit_in": [False, False, False, True, False], "pit_out": [False, False, False, False, True],
+    })
+    metrics = lap_metrics(table)
+    assert metrics["green lap median, s"] == 85.0
+    assert metrics["lap 1 median, s"] == 92.0
+    assert metrics["in-lap median, s"] == 90.0
+    assert metrics["out-lap median, s"] == 105.0
+    assert np.isnan(metrics["MEDIUM lap median, s"])
+
+
+def test_real_lap_table_reads_the_processed_laps():
+    laps = pd.DataFrame({
+        "Driver": ["AAA", "AAA"], "LapNumber": [1, 2], "LapTimeSeconds": [92.0, np.nan], "Compound": "HARD",
+        "IsSafetyCarLap": [False, False], "IsPitInLap": [False, True], "IsPitOutLap": [False, False],
+    })
+    table = real_lap_table(laps)
+    assert table["lap_time"].tolist() == [92.0]
+    assert table["green"].all()
