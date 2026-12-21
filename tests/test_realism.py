@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.realism import CHECKS, lap_metrics, lap_table, real_lap_table, scorecard
+from src.realism import CHECKS, SC_CHECKS, lap_metrics, lap_table, real_lap_table, sc_scorecard, scorecard
 
 
 @pytest.fixture(scope="module")
@@ -29,6 +29,17 @@ def test_simulator_matches_the_real_race(card, metric):
 ])
 def test_known_gaps_are_still_outside_their_tolerance(card, metric):
     assert card.loc[metric, "ok"]
+
+
+@pytest.fixture(scope="module")
+def sc_card():
+    return sc_scorecard()
+
+
+@pytest.mark.parametrize("metric", [c.metric for c in SC_CHECKS])
+def test_sc_and_vsc_stops_match_the_real_races(sc_card, metric):
+    row = sc_card.loc[metric]
+    assert row["ok"], f"{metric}: sim {row['sim']:.2f} vs real {row['real']:.2f} (tolerance {row['tolerance']})"
 
 
 def test_scorecard_compares_every_check_once(card):

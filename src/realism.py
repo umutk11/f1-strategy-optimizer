@@ -19,11 +19,16 @@ from src.race_simulator import (
     FRONT_CLOSE_LABEL,
     FRONT_POSITIONS,
     PROCESSED_LAPS_PATH,
+    REAL_SC_STOPS_ON_CALL_LAP_PCT,
+    REAL_STOPS_PER_SC,
+    REAL_STOPS_UNDER_SC_PCT,
+    REAL_STOPS_UNDER_VSC_PCT,
     RESULTS_PATH,
     build_setup,
     race_record,
     real_reference,
     simulate_race,
+    run_validation,
     summarise,
 )
 
@@ -65,6 +70,35 @@ CHECKS = (
     Check(EARLY_PASS_KEY, 3.0, known_gap=True),
     Check("front 6 laps within 1 s of the car ahead", 20.0, known_gap=True),
 )
+
+
+# SC/VSC behaviour, races with sampled periods, against the real 2023-24
+# dry races of the pit model's check (Monza 2024 itself was green)
+SC_CHECKS = (
+    Check("stops under SC %, real SC mix", 3.0),
+    Check("stops under VSC %", 3.0),
+    Check("SC stops on the call lap %", 10.0),
+    Check("stops per SC", 2.5),
+)
+REAL_SC = {
+    "stops under SC %, real SC mix": REAL_STOPS_UNDER_SC_PCT,
+    "stops under VSC %": REAL_STOPS_UNDER_VSC_PCT,
+    "SC stops on the call lap %": REAL_SC_STOPS_ON_CALL_LAP_PCT,
+    "stops per SC": REAL_STOPS_PER_SC,
+}
+SC_RACES = 60
+
+
+def rows_of(checks, sim, observed):
+    rows = []
+    for check in checks:
+        difference = sim[check.metric] - observed[check.metric]
+        rows.append({
+            "metric": check.metric, "real": observed[check.metric], "sim": sim[check.metric],
+            "difference": difference, "tolerance": check.tolerance,
+            "ok": bool(abs(difference) <= check.tolerance + 1e-9), "known_gap": check.known_gap,
+        })
+    return pd.DataFrame(rows).set_index("metric")
 
 
 def lap_table(snapshots):
@@ -163,15 +197,16 @@ def scorecard(n_races=REALISM_RACES, seed=SEED, laps=None, results=None, setup=N
     # the real race against itself: no race time error
     observed = {**lap_metrics(real_lap_table(laps[laps["Driver"].isin(drivers)])), **race_metrics(real),
                 "race time bias, lead-lap drivers, s": 0.0, "race time MAE, lead-lap drivers, s": 0.0}
-    rows = []
-    for check in CHECKS:
-        difference = sim[check.metric] - observed[check.metric]
-        rows.append({
-            "metric": check.metric, "real": observed[check.metric], "sim": sim[check.metric],
-            "difference": difference, "tolerance": check.tolerance,
-            "ok": bool(abs(difference) <= check.tolerance + 1e-9), "known_gap": check.known_gap,
-        })
-    return pd.DataFrame(rows).set_index("metric")
+    return rows_of(CHECKS, sim, observed)
+
+
+def sc_scorecard(n_races=SC_RACES, seed=SEED, setup=None):
+    results = pd.read_csv(RESULTS_PATH)
+    setup = build_setup("monza", results=results) if setup is None else setup
+    official_position = results.set_index("Abbreviation")["Position"].astype(int)
+    official = {d: official_position[d] for d in setup.grid["Abbreviation"]}
+    summary, _ = run_validation(setup, official, n_races, seed)["all"]
+    return rows_of(SC_CHECKS, summary, REAL_SC)
 
 
 def main():
@@ -180,10 +215,14 @@ def main():
     args = parser.parse_args()
     started = time.perf_counter()
     card = scorecard(args.races)
-    print(f"Realism scorecard: {args.races} seeded green races vs Monza 2024 "
-          f"({time.perf_counter() - started:.1f} s)\n")
+    sc_card = sc_scorecard()
+    print(f"Realism scorecard: {args.races} seeded green races vs Monza 2024, {SC_RACES} races with sampled "
+          f"SC/VSC vs the 2023-24 dry races ({time.perf_counter() - started:.1f} s)\n")
     with pd.option_context("display.width", 200, "display.float_format", "{:.2f}".format):
         print(card.to_string())
+        print()
+        print(sc_card.to_string())
+    card = pd.concat([card, sc_card])
     passed = card["ok"] & ~card["known_gap"]
     print(f"\n{int(passed.sum())}/{int((~card['known_gap']).sum())} checks in tolerance; "
           f"known gaps in tolerance: {int((card['ok'] & card['known_gap']).sum())}/{int(card['known_gap'].sum())}")
