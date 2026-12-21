@@ -1,5 +1,7 @@
 # F1 Pit Strategy Optimizer
 
+[![tests](https://github.com/umutk11/f1-strategy-optimizer/actions/workflows/tests.yml/badge.svg)](https://github.com/umutk11/f1-strategy-optimizer/actions/workflows/tests.yml)
+
 An ML-informed race strategy simulator for Formula 1.
 
 It simulates a full F1 grid lap by lap (pace, tyre degradation, pit stops, traffic and overtaking, Safety Cars) and searches every sensible pit-stop plan for one target driver in a Monte Carlo run, then recommends the plan with the best expected result. All models are fitted on public timing data, and their checks are in this README.
@@ -335,13 +337,13 @@ The detailed limitation lists are in [Race Simulator](#race-simulator) (Phase 6 
 
 ## Testing
 
-The suite has **613 tests** in `tests/` (one file per module, plus the Streamlit app through `streamlit.testing`). Run it from the repository root:
+The suite has **617 tests** in `tests/` (one file per module, plus the Streamlit app through `streamlit.testing`). Run it from the repository root:
 
 ```
 python -m pytest -q
 ```
 
-It takes about 4–5 minutes in one process on the development machine, and about 1.5 minutes when the test files run as separate processes at the same time. It needs no download: in a fresh clone without `data/raw` and `data/cache` one test is skipped (last checked in V4); the skipped test rebuilds `data/processed/monza_2024_laps.csv` from `data/raw` (see [Installation](#installation)). Run one module with, for example, `python -m pytest tests/test_race_simulator.py -q`.
+It takes about 4–5 minutes in one process on the development machine, and about 1.5 minutes when the test files run as separate processes at the same time. `python scripts/run_tests.py` does the latter: one pytest process per test file (`--workers N`, default all cores; other arguments go to pytest), a one-line result per file and the full output of any file that fails. GitHub Actions runs it on every push to `main` and on pull requests (`.github/workflows/tests.yml`). The three golden-output tests in `tests/test_golden.py` compare bit-exact hashes captured on Windows and are skipped on other systems, where numpy's float rounding differs in the last bits. It needs no download: in a fresh clone without `data/raw` and `data/cache` one test is skipped (last checked in V4); the skipped test rebuilds `data/processed/monza_2024_laps.csv` from `data/raw` (see [Installation](#installation)). Run one module with, for example, `python -m pytest tests/test_race_simulator.py -q`.
 
 ## Future improvements
 
