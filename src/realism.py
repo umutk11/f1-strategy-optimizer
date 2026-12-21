@@ -46,7 +46,10 @@ class Check:
 
 
 # Tolerances: about two simulated standard errors at 40 races plus what a
-# single real race can tell apart (one race is one draw, not a mean).
+# single real race can tell apart (one race is one draw, not a mean). The
+# stop rows use the real race's sampling error: the one-stop share of 19
+# drivers has a binomial SE of 11 points, the first-stop median a bootstrap
+# SE of 1.2 laps (tolerance 2 SE).
 CHECKS = (
     Check("green lap median, s", 0.3),
     Check("green lap p10, s", 0.5),
@@ -65,8 +68,8 @@ CHECKS = (
     Check("mean stops", 0.35),
     Check("passes per race", 10.0),
     Check("invalid strategies %", 0.0),
-    Check("1-stop share %", 10.0, known_gap=True),
-    Check("first stop lap median", 3.0, known_gap=True),
+    Check("1-stop share %", 10.0),
+    Check("first stop lap median", 2.5, known_gap=True),
     Check(EARLY_PASS_KEY, 3.0, known_gap=True),
     Check("front 6 laps within 1 s of the car ahead", 20.0, known_gap=True),
 )
