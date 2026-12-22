@@ -36,6 +36,22 @@ OBJECTIVES = {"time": ("race_time", "time_vs_field"), "position": ("position", "
 STAGE_SCENARIOS = (10, 30, 90, 300)
 KEEP_FRACTION = 1 / 3
 GUARD_SE = 2.0
+# Sequential final stage: after the last stage the finalists get the remaining
+# seeds in blocks of SEQUENTIAL_BLOCK. After each block (while at least two
+# blocks remain, so a look always saves a block) a finalist is dropped once
+# its score is worse than the best's by more than SEQUENTIAL_Z paired SEs; the
+# best SEQUENTIAL_KEEP and the best of each stop count are always kept, so
+# every row of the final table still runs on every seed. z = 4 is a fixed
+# Bonferroni-style bound over the looks: one-sided 3.2e-5 per look, ~2e-4 over
+# the 6 looks of a 1000-scenario run. Replayed on the V6 final run (LEC, 1000
+# scenarios) it drops 1 of 8 finalists at 600 seeds (400 races) and keeps the
+# top 5 and their numbers unchanged; over 500 random scenario orders it never
+# changed rank 1 and changed the top 5 once. z = 3.5 saved as much on average
+# (597 vs 590 races) but changed the top 5 in 5 of the 500 orders. Runs below
+# the last stage + 2 blocks (quick, debug, tests) never look.
+SEQUENTIAL_BLOCK = 100
+SEQUENTIAL_Z = 4.0
+SEQUENTIAL_KEEP = 5
 # after the second stage the best few are refined to the pit laps between the grid's
 REFINE_TOP = 8
 # then the best few base plans also run as reactive policies (POLICY_GRID)
@@ -206,6 +222,26 @@ def prune(candidates, evaluations, seeds, objective, risk_weight, keep_fraction=
     return survivors
 
 
+def sequential_final(alive, evaluations, done, seeds, objective, risk_weight, block=SEQUENTIAL_BLOCK,
+                     z=SEQUENTIAL_Z, keep_at_least=SEQUENTIAL_KEEP, log=print):
+    # Fill the finalists (alive, done = the seeds they all have, a prefix of
+    # seeds) up to every seed of `seeds`, block by block, dropping the
+    # dominated ones on the way (SEQUENTIAL_*). Returns the survivors, each
+    # with every seed of `seeds`. prune with keep_fraction 0: the guard of
+    # z paired SEs, the best keep_at_least and each stop count's best stay;
+    # an infinite SE or a tie never drops.
+    n = len(done)
+    while n + 2 * block <= len(seeds):
+        n += block
+        before = len(alive)
+        alive = prune(alive, evaluations, seeds[:n], objective, risk_weight, keep_fraction=0.0, guard_se=z,
+                      keep_at_least=keep_at_least)
+        log(f"sequential: {before} finalists x {n} scenarios -> {len(alive)} kept "
+            f"(dropped when > {z:g} paired SE behind; {evaluations.races} races so far)")
+    evaluations.fill(alive, seeds)
+    return alive
+
+
 def stage_seeds(n_scenarios, seed, stages=STAGE_SCENARIOS):
     counts = [n for n in stages if n < n_scenarios] + [n_scenarios]
     return [list(range(seed, seed + n)) for n in counts]
@@ -213,12 +249,16 @@ def stage_seeds(n_scenarios, seed, stages=STAGE_SCENARIOS):
 
 def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objective="time",
            risk_weight=RISK_WEIGHT, bounds=None, stages=STAGE_SCENARIOS, refine_top=REFINE_TOP,
-           step=PIT_LAP_STEP, log=print, runner=None, progress=None, policy_grid=None, policy_top=POLICY_TOP):
+           step=PIT_LAP_STEP, log=print, runner=None, progress=None, policy_grid=None, policy_top=POLICY_TOP,
+           sequential=True, sequential_block=SEQUENTIAL_BLOCK, sequential_z=SEQUENTIAL_Z,
+           sequential_keep=SEQUENTIAL_KEEP):
     # Staged search over the candidates on common scenario seeds. Returns the
     # Evaluations and the candidates that reached the full scenario count.
     # runner / progress: see Evaluations (None = in-process, no progress).
     # policy_grid: reactions (strategy_generator.POLICY_GRID) tried on the
     # best policy_top base plans after the second stage; None = none.
+    # sequential: the last fill is sequential_final (False = every finalist
+    # on every seed, the behaviour before V7).
     evaluations = Evaluations(setup, driver, runner, progress)
     alive = list(candidates)
     total_laps = setup.circuit["total_laps"]
@@ -226,7 +266,11 @@ def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objectiv
     for number, seeds in enumerate(schedule):
         evaluations.label = f"stage {number + 1}"
         if number == len(schedule) - 1:
-            evaluations.fill(alive, seeds)
+            if sequential and number > 0:
+                alive = sequential_final(alive, evaluations, schedule[number - 1], seeds, objective, risk_weight,
+                                         sequential_block, sequential_z, sequential_keep, log)
+            else:
+                evaluations.fill(alive, seeds)
             break
         before = len(alive)
         alive = prune(alive, evaluations, seeds, objective, risk_weight)
@@ -377,7 +421,8 @@ def explain(driver, table, by_kind, objective, n_scenarios):
 # ---------------------------------------------------------------- CLI
 
 def optimise(driver, circuit="monza", n_scenarios=SCENARIOS, seed=SEED, objective="time", risk_weight=RISK_WEIGHT,
-             step=PIT_LAP_STEP, setup=None, log=print, runner=None, progress=None, candidate_filter=None):
+             step=PIT_LAP_STEP, setup=None, log=print, runner=None, progress=None, candidate_filter=None,
+             sequential=True):
     # runner / progress: see Evaluations (src.monte_carlo passes a process pool).
     # candidate_filter(candidate) -> bool keeps only some candidates (the
     # dashboard's start tyre); None keeps all. The refine stage only moves pit
@@ -399,7 +444,7 @@ def optimise(driver, circuit="monza", n_scenarios=SCENARIOS, seed=SEED, objectiv
     started = time.perf_counter()
     evaluations, finalists = search(setup, driver, candidates, n_scenarios, seed, objective, risk_weight,
                                     bounds=bounds, step=step, log=log, runner=runner, progress=progress,
-                                    policy_grid=POLICY_GRID)
+                                    policy_grid=POLICY_GRID, sequential=sequential)
     seeds = list(range(seed, seed + n_scenarios))
     table = rank(finalists, evaluations, seeds, objective, risk_weight)
     by_kind = {kind: subset_table(finalists, evaluations, seeds, kind, objective, risk_weight)
