@@ -187,12 +187,16 @@ def add_pace_diffs(laps, contexts):
 def expected_compounds(compound, laps_remaining, dry_compounds_used, model):
     # expected_next_compound per car (cached: few distinct inputs)
     cache = {}
-    compound = np.broadcast_to(np.asarray(compound, dtype=object), np.broadcast_shapes(
-        np.shape(compound), np.shape(laps_remaining), np.shape(dry_compounds_used)))
-    laps_remaining = np.broadcast_to(laps_remaining, compound.shape)
-    used = np.broadcast_to(dry_compounds_used, compound.shape)
-    out = np.empty(compound.shape, dtype=object)
-    for i, (c, n, u) in enumerate(zip(compound.ravel(), laps_remaining.ravel(), used.ravel())):
+    shape = np.broadcast_shapes(np.shape(compound), np.shape(laps_remaining), np.shape(dry_compounds_used))
+
+    def flat(values, dtype=None):
+        # the values broadcast to shape as a list of Python scalars (np.broadcast_to
+        # only when needed); the same keys and comparisons, without numpy's per-item cost
+        values = np.asarray(values, dtype=dtype)
+        return (values if values.shape == shape else np.broadcast_to(values, shape)).ravel().tolist()
+
+    out = np.empty(shape, dtype=object)
+    for i, (c, n, u) in enumerate(zip(flat(compound, object), flat(laps_remaining), flat(dry_compounds_used))):
         key = (c, n, u if u == u else None)
         if key not in cache:
             cache[key] = expected_next_compound(c, n, u if u == u else 1, model) if isinstance(c, str) else c

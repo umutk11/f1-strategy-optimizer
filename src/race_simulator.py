@@ -611,7 +611,7 @@ def neighbour(starts, car, side, by_driver):
     start = starts[car.driver]
     other = start[side]
     gap = start[f"gap_{side}"]
-    if other is None or gap is None or not np.isfinite(gap):
+    if other is None or gap is None or not math.isfinite(gap):
         return None, np.nan
     front = starts[other] if side == "ahead" else start
     return (by_driver[other], gap) if gap < front["last_lap_s"] else (None, np.nan)

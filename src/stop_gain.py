@@ -35,6 +35,8 @@ that is on the same lap (ahead_/behind_same_lap = False otherwise). Values
 are expected values (no random draws), numpy only, vectorised over cars.
 """
 
+import copy
+
 import numpy as np
 
 from src.fresh_tyre import fresh_tyre_delta
@@ -55,6 +57,27 @@ def fresh_delta_table(fresh, compounds):
     for i, compound in enumerate(compounds):
         for laps_on_set in range(2, HORIZON_LAPS + 1):
             table[i, laps_on_set] = fresh_tyre_delta(fresh, compound, laps_on_set)
+    return table
+
+
+# (id(fresh), compounds) -> (fresh, copy of fresh, table)
+_DELTA_TABLES = {}
+
+
+def cached_fresh_delta_table(fresh, compounds):
+    # fresh_delta_table, built once per fresh-tyre dict and compound list
+    # (rebuilt if the dict was changed in place); the table is only read
+    key = (id(fresh), tuple(compounds))
+    entry = _DELTA_TABLES.get(key)
+    try:
+        if entry is not None and entry[0] is fresh and entry[1] == fresh:
+            return entry[2]
+    except ValueError:  # array values: no cheap comparison, build each time
+        return fresh_delta_table(fresh, compounds)
+    if len(_DELTA_TABLES) > 64:
+        _DELTA_TABLES.clear()
+    table = fresh_delta_table(fresh, compounds)
+    _DELTA_TABLES[key] = (fresh, copy.deepcopy(fresh), table)
     return table
 
 
@@ -119,7 +142,7 @@ def stop_gain(state, pace, fresh=None, follow=None):
     compounds = sorted(set(pace["compound"]) & set(pace["degradation"]))
     offset = np.array([pace["compound"][c] for c in compounds] or [0.0], dtype=float)
     degradation = np.array([pace["degradation"][c] for c in compounds] or [0.0], dtype=float)
-    delta = fresh_delta_table(fresh, compounds)
+    delta = cached_fresh_delta_table(fresh, compounds)
 
     def indices(current_key, new_key):
         current = compound_index(state[current_key], compounds, n)

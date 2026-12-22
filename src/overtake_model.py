@@ -1,4 +1,5 @@
 import json
+from itertools import repeat
 
 import numpy as np
 import pandas as pd
@@ -203,14 +204,29 @@ SCALAR_TERMS = {
     "compound_step": lambda s: float(s["compound_step"]),
 }
 SCALAR_TYPES = (int, float, np.bool_)
+# id(coefficients) -> (coefficients, copy, terms, weights, scalar terms cover them)
+_WEIGHTS = {}
+
+
+def model_weights(coefficients):
+    # the terms, their weights and whether SCALAR_TERMS covers them, built
+    # once per coefficients dict (rebuilt if it was changed in place)
+    entry = _WEIGHTS.get(id(coefficients))
+    if entry is None or entry[0] is not coefficients or entry[1] != coefficients:
+        if len(_WEIGHTS) > 64:
+            _WEIGHTS.clear()
+        terms = list(coefficients)
+        entry = (coefficients, dict(coefficients), terms, np.array([coefficients[t] for t in terms]),
+                 SCALAR_TERMS.keys() >= set(terms))
+        _WEIGHTS[id(coefficients)] = entry
+    return entry[2], entry[3], entry[4]
 
 
 def overtake_probability(features, model):
     # Chance the attacker is ahead at the line at the end of the lap; zero
     # beyond MAX_ATTACK_GAP_S. Takes one battle (scalars) or many (arrays).
-    terms = list(model["coefficients"])
-    weights = np.array([model["coefficients"][t] for t in terms])
-    if all(isinstance(v, SCALAR_TYPES) for v in features.values()) and SCALAR_TERMS.keys() >= set(terms):
+    terms, weights, scalar_terms = model_weights(model["coefficients"])
+    if scalar_terms and all(map(isinstance, features.values(), repeat(SCALAR_TYPES))):
         # one battle: the design row and the logit as below, without the array plumbing
         row = np.array([[SCALAR_TERMS[t](features) for t in terms]])
         offset = (np.log(float(features.get("circuit_overtake_factor", 1.0)))
@@ -277,15 +293,19 @@ def follow_loss(gap_s, pace_advantage_s, defender_loss_s, params=FOLLOW_PARAMS, 
     # fades out at slipstream_gap_s. rejoining (bool or array): the follower
     # is in the REJOIN_FOLLOW_LAPS laps after its out-lap, where it takes on
     # rejoin_pace_share less of its pace advantage (0 in older models).
-    reach = ramp(gap_s, params["follow_gap_s"])
-    if all(isinstance(v, (int, float)) for v in (gap_s, pace_advantage_s, defender_loss_s, rejoining)):
-        # one battle: the same float operations on plain scalars
-        pace = float(pace_advantage_s)
-        return (params["dirty_air_s"] * ramp(gap_s, DIRTY_AIR_GAP_S)
+    number = (int, float)
+    if (isinstance(gap_s, number) and isinstance(pace_advantage_s, number) and isinstance(defender_loss_s, number)
+            and isinstance(rejoining, number)):
+        # one battle: the same float operations on plain scalars (ramp inlined)
+        gap, pace = float(gap_s), float(pace_advantage_s)
+        reach = min(max(1 - gap / params["follow_gap_s"], 0.0), 1.0)
+        return (params["dirty_air_s"] * min(max(1 - gap / DIRTY_AIR_GAP_S, 0.0), 1.0)
                 + params["follow_share"] * reach * (float(defender_loss_s) + max(pace, 0.0))
                 + params["tow_share"] * reach * min(pace, 0.0)
-                + params.get("slipstream_s", 0.0) * ramp(gap_s, params.get("slipstream_gap_s", SLIPSTREAM_GAP_S))
+                + params.get("slipstream_s", 0.0)
+                * min(max(1 - gap / params.get("slipstream_gap_s", SLIPSTREAM_GAP_S), 0.0), 1.0)
                 + params.get("rejoin_pace_share", 0.0) * float(rejoining) * reach * max(pace, 0.0))
+    reach = ramp(gap_s, params["follow_gap_s"])
     pace = np.asarray(pace_advantage_s, dtype=float)
     loss = (params["dirty_air_s"] * ramp(gap_s, DIRTY_AIR_GAP_S)
             + params["follow_share"] * reach * (np.asarray(defender_loss_s, dtype=float) + np.maximum(pace, 0))
