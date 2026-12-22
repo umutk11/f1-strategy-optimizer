@@ -87,7 +87,9 @@ def estimate_races(result, n_scenarios):
     # when it got past the reference stage, else from the reference run. Stages
     # that only the larger run has drop finalists, so this is an upper bound.
     last_stage = max([REFERENCE_STAGE] + [s for s in STAGE_SCENARIOS if s < result.n_scenarios])
-    finalists = len(result.table)
+    # finalists that ran every seed; a dropped one's races count as staged
+    finalists = (int(result.table["scenarios"].eq(result.n_scenarios).sum()) if "scenarios" in result.table
+                 else len(result.table))
     if result.n_scenarios > last_stage:
         fresh = "fresh_scenarios" in result.table and result.table["fresh_scenarios"].notna().any()
         staged = (result.races - finalists * (result.n_scenarios - last_stage)
@@ -217,10 +219,11 @@ def make_runner(setup, driver, workers):
 # ---------------------------------------------------------------- run
 
 def scenario_rows(table, evaluations, seeds):
-    # one row per finalist x seed, in rank order
+    # one row per finalist x seed it was reported on (fewer for a finalist the
+    # sequential stage dropped), in rank order
     parts = []
     for candidate_id in table["id"]:
-        rows = evaluations.rows[candidate_id].loc[list(seeds)].reset_index(drop=True)
+        rows = evaluations.rows[candidate_id].loc[evaluations.seeds_of(candidate_id, seeds)].reset_index(drop=True)
         parts.append(rows.assign(id=candidate_id))
     return pd.concat(parts, ignore_index=True)[SCENARIO_COLUMNS]
 
@@ -291,6 +294,8 @@ def plot_distributions(result, path, top=5):
         rows = result.scenarios[result.scenarios["id"].eq(candidate_id)]
         shares = rows["position"].value_counts(normalize=True).reindex(range(1, max_position + 1), fill_value=0.0)
         name = f"{candidate_id} ({stops[candidate_id]}-stop)" if candidate_id in stops else candidate_id
+        if len(rows) < result.n_scenarios:
+            name += f", {len(rows)} scenarios"
         label = f"{name}, P(win) {100 * rows['position'].eq(1).mean():.1f}%"
         position_axis.plot(shares.index, 100 * shares.to_numpy(), color=colour, linewidth=2, marker="o",
                            markersize=5, label=label)

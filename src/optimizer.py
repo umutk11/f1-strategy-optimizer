@@ -40,15 +40,18 @@ GUARD_SE = 2.0
 # seeds in blocks of SEQUENTIAL_BLOCK. After each block (while at least two
 # blocks remain, so a look always saves a block) a finalist is dropped once
 # its score is worse than the best's by more than SEQUENTIAL_Z paired SEs; the
-# best SEQUENTIAL_KEEP and the best of each stop count are always kept, so
-# every row of the final table still runs on every seed. z = 4 is a fixed
+# best SEQUENTIAL_KEEP always run on every seed. A dropped finalist (the best
+# 2- or 3-stop too) stays in the table, reported on the seeds it ran
+# (Evaluations.limits; rank's scenarios column, paired gaps on the common
+# seeds), after the finalists that ran every seed. z = 4 is a fixed
 # Bonferroni-style bound over the looks: one-sided 3.2e-5 per look, ~2e-4 over
 # the 6 looks of a 1000-scenario run. Replayed on the V6 final run (LEC, 1000
-# scenarios) it drops 1 of 8 finalists at 600 seeds (400 races) and keeps the
+# scenarios, 8 finalists) it stops M-H_p19~w0n0 at 600 seeds and the best 2-
+# and 3-stop (+17.8 s, +40.2 s) at 400: 1,600 of the 5,600 finalist races,
 # top 5 and their numbers unchanged; over 500 random scenario orders it never
-# changed rank 1 and changed the top 5 once. z = 3.5 saved as much on average
-# (597 vs 590 races) but changed the top 5 in 5 of the 500 orders. Runs below
-# the last stage + 2 blocks (quick, debug, tests) never look.
+# changed rank 1 and changed the top 5 once. z = 3.5 saved about as much but
+# changed the top 5 in 5 of the 500 orders. Runs below the last stage + 2
+# blocks (quick, debug, tests) never look.
 SEQUENTIAL_BLOCK = 100
 SEQUENTIAL_Z = 4.0
 SEQUENTIAL_KEEP = 5
@@ -172,6 +175,13 @@ class Evaluations:
         self.label = "evaluate"
         self.rows = {}
         self.races = 0
+        # candidate id -> the seeds it is reported on (set by sequential_final
+        # when it drops a finalist); absent = every seed asked for
+        self.limits = {}
+
+    def seeds_of(self, candidate_id, seeds):
+        limit = self.limits.get(candidate_id)
+        return list(seeds) if limit is None else [s for s in seeds if s in limit]
 
     def fill(self, candidates, seeds):
         # run every missing (candidate, seed) pair in one batch
@@ -197,7 +207,7 @@ class Evaluations:
 
 
 def prune(candidates, evaluations, seeds, objective, risk_weight, keep_fraction=KEEP_FRACTION, guard_se=GUARD_SE,
-          keep_at_least=TOP):
+          keep_at_least=TOP, keep_stop_best=True):
     # survivors in score order
     evaluations.fill(candidates, seeds)
     rows = {c.id: evaluations.get(c, seeds) for c in candidates}
@@ -217,7 +227,7 @@ def prune(candidates, evaluations, seeds, objective, risk_weight, keep_fraction=
     for rank, c in enumerate(ranked):
         _, se = paired(rows[c.id], rows[best.id], value)
         close = scores[c.id] - scores[best.id] <= guard_se * se
-        if rank < keep or close or champions[c.stops] == c.id:
+        if rank < keep or close or (keep_stop_best and champions[c.stops] == c.id):
             survivors.append(c)
     return survivors
 
@@ -226,20 +236,28 @@ def sequential_final(alive, evaluations, done, seeds, objective, risk_weight, bl
                      z=SEQUENTIAL_Z, keep_at_least=SEQUENTIAL_KEEP, log=print):
     # Fill the finalists (alive, done = the seeds they all have, a prefix of
     # seeds) up to every seed of `seeds`, block by block, dropping the
-    # dominated ones on the way (SEQUENTIAL_*). Returns the survivors, each
-    # with every seed of `seeds`. prune with keep_fraction 0: the guard of
-    # z paired SEs, the best keep_at_least and each stop count's best stay;
-    # an infinite SE or a tie never drops.
+    # dominated ones on the way (SEQUENTIAL_*). prune with keep_fraction 0 and
+    # no stop-count rule: the guard of z paired SEs and the best keep_at_least
+    # stay; an infinite SE or a tie never drops. Returns every finalist: the
+    # survivors (every seed of `seeds`) in score order, then the dropped ones
+    # in drop order, each limited (evaluations.limits) to the seeds it ran.
     n = len(done)
+    dropped = []
     while n + 2 * block <= len(seeds):
         n += block
-        before = len(alive)
+        before = alive
         alive = prune(alive, evaluations, seeds[:n], objective, risk_weight, keep_fraction=0.0, guard_se=z,
-                      keep_at_least=keep_at_least)
-        log(f"sequential: {before} finalists x {n} scenarios -> {len(alive)} kept "
-            f"(dropped when > {z:g} paired SE behind; {evaluations.races} races so far)")
+                      keep_at_least=keep_at_least, keep_stop_best=False)
+        kept = {c.id for c in alive}
+        out = [c for c in before if c.id not in kept]
+        for c in out:
+            evaluations.limits[c.id] = set(seeds[:n])
+        dropped += out
+        log(f"sequential: {len(before)} finalists x {n} scenarios -> {len(alive)} kept "
+            f"(dropped when > {z:g} paired SE behind: {', '.join(c.id for c in out) or 'none'}; "
+            f"{evaluations.races} races so far)")
     evaluations.fill(alive, seeds)
-    return alive
+    return alive + dropped
 
 
 def stage_seeds(n_scenarios, seed, stages=STAGE_SCENARIOS):
@@ -305,18 +323,23 @@ def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objectiv
 
 
 def rank(finalists, evaluations, seeds, objective, risk_weight):
-    # one row per finalist: metrics on `seeds`, score and paired gaps to the best
-    rows = {c.id: evaluations.get(c, seeds) for c in finalists}
+    # One row per finalist: metrics on `seeds`, score and paired gaps to the
+    # best. A finalist the sequential stage dropped is measured on the seeds it
+    # ran (scenarios column; its gaps are paired on those seeds) and ranked
+    # after the finalists that ran every seed.
+    rows = {c.id: evaluations.get(c, evaluations.seeds_of(c.id, seeds)) for c in finalists}
     table = pd.DataFrame([
         {"id": c.id, "stops": c.stops, "strategy": strategy_text(c.stints), "reaction": reaction_text(c.reaction),
          **summarise(rows[c.id], risk_weight)}
         for c in finalists
     ])
     table["score"] = table[f"score_{objective}"]
-    table = table.sort_values("score").reset_index(drop=True)
+    table = table.sort_values("score")
+    full = table["scenarios"].eq(table["scenarios"].max())
+    table = pd.concat([table[full], table[~full]]).reset_index(drop=True)
     best = rows[table.loc[0, "id"]]
     for column, label in (("race_time", "time"), ("position", "position")):
-        gaps = [paired(rows[i], best, column) for i in table["id"]]
+        gaps = [paired(rows[i], best.loc[rows[i].index], column) for i in table["id"]]
         table[f"{label}_gap"] = [g for g, _ in gaps]
         table[f"{label}_gap_se"] = [se if i else 0.0 for i, (_, se) in enumerate(gaps)]
     table.insert(0, "rank", range(1, len(table) + 1))
@@ -325,7 +348,9 @@ def rank(finalists, evaluations, seeds, objective, risk_weight):
 
 def subset_table(finalists, evaluations, seeds, kind, objective, risk_weight):
     # the ranking on the scenarios of one race kind ("green", "sc", "vsc only")
-    any_rows = evaluations.get(finalists[0], seeds)
+    # the race kind depends on the seed only: read it off a finalist with every seed
+    widest = max(finalists, key=lambda c: len(evaluations.seeds_of(c.id, seeds)))
+    any_rows = evaluations.get(widest, evaluations.seeds_of(widest.id, seeds))
     chosen = [s for s, k in zip(any_rows["seed"], any_rows["kind"]) if k == kind]
     return rank(finalists, evaluations, chosen, objective, risk_weight) if len(chosen) > 1 else None
 
@@ -390,8 +415,10 @@ def explain(driver, table, by_kind, objective, n_scenarios):
     # the best option of every other stop count (search keeps one of each to the end)
     others = table[table["stops"] != best["stops"]].drop_duplicates("stops").sort_values("stops")
     for _, alt in others.iterrows():
+        partial = (f" (on the {alt['scenarios']} scenarios it ran before the sequential stage dropped it)"
+                   if alt["scenarios"] < best["scenarios"] else "")
         lines.append(
-            f"The best {alt['stops']}-stop option, {alt['id']}, is {gap_text(alt['time_gap'])} "
+            f"The best {alt['stops']}-stop option, {alt['id']}{partial}, is {gap_text(alt['time_gap'])} "
             f"(paired SE {alt['time_gap_se']:.1f} s) and {alt['position_gap']:+.2f} places "
             f"(SE {alt['position_gap_se']:.2f}); it loses {alt['mean_traffic_s']:.1f} s in traffic against "
             f"{best['mean_traffic_s']:.1f} s and its time vs the field varies by {alt['risk_time']:.1f} s "
@@ -455,7 +482,7 @@ def optimise(driver, circuit="monza", n_scenarios=SCENARIOS, seed=SEED, objectiv
     return table, by_kind, evaluations, elapsed
 
 
-PRINT_COLUMNS = ["rank", "id", "strategy", "reaction", "score", "mean_race_time", "time_gap", "time_gap_se", "mean_position",
+PRINT_COLUMNS = ["rank", "id", "strategy", "reaction", "scenarios", "score", "mean_race_time", "time_gap", "time_gap_se", "mean_position",
                  "position_gap", "position_gap_se", "p_win", "p_podium", "risk_time", "mean_traffic_s"]
 
 

@@ -131,6 +131,15 @@ def test_estimate_races_from_a_run_past_the_300_stage():
     assert estimate_races(run, 2000) == 12_000 + 9 * 1000
 
 
+def test_estimate_races_counts_a_dropped_finalist_as_staged():
+    # 1000 scenarios: 3 finalists on every seed, one dropped at 400 seeds
+    run = SimpleNamespace(n_scenarios=1000, races=5000 + 3 * 700 + 100,
+                          table=pd.DataFrame({"id": range(4), "scenarios": [1000, 1000, 1000, 400]}))
+
+    assert estimate_races(run, 1000) == run.races
+    assert estimate_races(run, 2000) == run.races + 3 * 1000
+
+
 def test_estimate_races_falls_back_to_the_reference_for_a_short_run():
     # a debug run never reaches the last stage: its own races say nothing about stages 1-3
     debug = finished(10, 3, 30)
@@ -404,6 +413,27 @@ def test_plot_distributions_writes_a_png(stubbed, tmp_path):
     assert Path(path) == tmp_path / "plots" / "dist.png"
     data = Path(path).read_bytes()
     assert len(data) > 1000 and data[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_run_monte_carlo_reports_dropped_finalists_on_the_seeds_they_ran(stubbed, tmp_path):
+    # 500 scenarios: one sequential look at 400 seeds after the 300 stage
+    result, messages = stub_run(stubbed, n_scenarios=500)
+    table = result.table
+
+    assert any(m.startswith("sequential: ") for m in messages)
+    full = table["scenarios"].eq(500)
+    assert full.head(5).all() and (~full).any()
+    assert table.loc[~full, "scenarios"].eq(400).all()
+    # the finalists that ran every seed rank first
+    assert full.tolist() == sorted(full.tolist(), reverse=True)
+    # one scenario row per seed a finalist was reported on
+    counts = result.scenarios.groupby("id").size()
+    assert counts.loc[table["id"]].tolist() == table["scenarios"].tolist()
+    assert result.scenarios.groupby("id")["seed"].max().loc[table.loc[~full, "id"]].eq(399).all()
+    # the best of each stop count stays in the table
+    assert set(table["stops"]) == {1, 2, 3}
+    assert estimate_races(result, 500) == result.races
+    assert Path(plot_distributions(result, tmp_path / "dist.png")).exists()
 
 
 # ---------------------------------------------------------------- real race simulator: reproducibility

@@ -233,15 +233,19 @@ def test_sequential_final_drops_a_dominated_finalist_early_and_keeps_the_rest_on
     kept = sequential_final([best, close, beaten, two_stop], evaluations, seeds[:10], seeds, "time", 0.0,
                             block=5, z=4.0, keep_at_least=2, log=lines.append)
 
-    # the 2-stop is far behind too, but it is the best of its stop count
-    assert [c.id for c in kept] == [best.id, close.id, two_stop.id]
-    for c in kept:
+    # survivors first, then the dropped ones: the only 2-stop is dropped too
+    assert [c.id for c in kept] == [best.id, close.id, beaten.id, two_stop.id]
+    for c in (best, close):
         assert evaluations.rows[c.id]["seed"].tolist() == seeds
-    # dropped at the first look (10 + 5 seeds), never run again
-    assert evaluations.rows[beaten.id]["seed"].tolist() == seeds[:15]
-    assert evaluations.races == 3 * 40 + 15
+        assert c.id not in evaluations.limits
+    # dropped at the first look (10 + 5 seeds), never run again, reported on those seeds
+    for c in (beaten, two_stop):
+        assert evaluations.rows[c.id]["seed"].tolist() == seeds[:15]
+        assert evaluations.seeds_of(c.id, seeds) == seeds[:15]
+    assert evaluations.races == 2 * 40 + 2 * 15
     # looks while two blocks remain: 15, 20, 25, 30, 35
-    assert len(lines) == 5 and lines[0].startswith("sequential: 4 finalists x 15 scenarios -> 3 kept")
+    assert len(lines) == 5 and lines[0].startswith("sequential: 4 finalists x 15 scenarios -> 2 kept")
+    assert beaten.id in lines[0] and two_stop.id in lines[0]
 
 
 def test_sequential_final_keeps_the_top_k_ties_and_an_unknown_se(fake):
@@ -250,20 +254,22 @@ def test_sequential_final_keeps_the_top_k_ties_and_an_unknown_se(fake):
     evaluations = Evaluations(None, DRIVER)
     kept = sequential_final([best, close, beaten, two_stop], evaluations, [], seeds, "time", 0.0,
                             block=5, keep_at_least=3, log=lambda *_: None)
-    assert {c.id for c in kept} == {best.id, close.id, beaten.id, two_stop.id}
+    # the best 3 run every seed; only the 2-stop is dropped
+    assert [c.id for c in kept][:3] == [best.id, close.id, beaten.id]
+    assert set(evaluations.limits) == {two_stop.id}
 
     # a one-seed look has no SE (inf): nobody is dropped
     evaluations = Evaluations(None, DRIVER)
     kept = sequential_final([best, beaten], evaluations, [], [0, 1], "time", 0.0, block=1, keep_at_least=1,
                             log=lambda *_: None)
-    assert [c.id for c in kept] == [best.id, beaten.id]
+    assert [c.id for c in kept] == [best.id, beaten.id] and evaluations.limits == {}
 
     # an exact tie (paired SE 0, gap 0) is kept
     fake(lambda c, s: 100.0 + common(s))
     evaluations = Evaluations(None, DRIVER)
     kept = sequential_final([best, beaten], evaluations, [], seeds, "time", 0.0, block=5, keep_at_least=1,
                             log=lambda *_: None)
-    assert {c.id for c in kept} == {best.id, beaten.id}
+    assert {c.id for c in kept} == {best.id, beaten.id} and evaluations.limits == {}
 
 
 def test_search_sequential_saves_races_and_keeps_the_ranking_of_the_kept(fake):
@@ -277,11 +283,37 @@ def test_search_sequential_saves_races_and_keeps_the_ranking_of_the_kept(fake):
         tables[sequential] = (rank(finalists, evaluations, list(range(40)), "time", 0.0), evaluations.races)
     (old, old_races), (new, new_races) = tables[False], tables[True]
     # the old mode runs every finalist on every seed
-    assert len(old) == 4 and old_races == 4 * 40
-    assert new_races == 3 * 40 + 15
-    kept = new["id"].tolist()
-    assert kept == [i for i in old["id"] if i in kept] and len(kept) == 3
-    pd.testing.assert_frame_equal(new, old[old["id"].isin(kept)].reset_index(drop=True).assign(rank=[1, 2, 3]))
+    assert len(old) == 4 and old_races == 4 * 40 and old["scenarios"].eq(40).all()
+    assert new_races == 2 * 40 + 2 * 15
+    # same finalists; the two that ran every seed have the old rows exactly
+    assert set(new["id"]) == set(old["id"]) and new["scenarios"].tolist() == [40, 40, 15, 15]
+    pd.testing.assert_frame_equal(new.head(2), old.head(2))
+    # the dropped ones: ranked after, gaps paired on their 15 seeds (7 odd, 8 even: -0.1 / 15 of noise)
+    assert new["time_gap"].iloc[2:].tolist() == pytest.approx([3.0 - 0.1 / 15, 20.0 - 0.1 / 15])
+    assert explain(DRIVER, new, {}, "time", 40).count("before the sequential stage dropped it") == 1
+
+
+def test_rank_and_subset_table_report_a_limited_finalist_on_its_own_seeds(fake):
+    one = make_candidate(("MEDIUM", "HARD"), (12,), TOTAL_LAPS)
+    two = make_candidate(("MEDIUM", "HARD", "HARD"), (9, 18), TOTAL_LAPS)
+    fake(lambda c, s: 100.0 + common(s) + (4.0 + 0.5 * (s % 2) if c.id == two.id else 0.0),
+         kind_of=lambda s: "sc" if s % 3 == 0 else "green")
+    evaluations = Evaluations(None, DRIVER)
+    seeds = list(range(12))
+    evaluations.fill([one], seeds)
+    evaluations.fill([two], seeds[:6])
+    evaluations.limits[two.id] = set(seeds[:6])
+
+    table = rank([two, one], evaluations, seeds, "time", 0.0)
+    assert evaluations.races == 18  # nothing re-run to fill the limited finalist
+    assert table["id"].tolist() == [one.id, two.id] and table["scenarios"].tolist() == [12, 6]
+    assert table.loc[1, "time_gap"] == pytest.approx(4.25)
+    assert table.loc[1, "mean_race_time"] == pytest.approx(np.mean([100.0 + common(s) for s in seeds[:6]]) + 4.25)
+
+    sc = subset_table([two, one], evaluations, seeds, "sc", "time", 0.0)
+    # sc seeds 0, 3, 6, 9: the limited finalist has 0 and 3
+    assert sc["scenarios"].tolist() == [4, 2]
+    assert sc.loc[1, "time_gap"] == pytest.approx(4.25)
 
 
 def test_search_below_two_blocks_after_the_last_stage_never_looks(fake):
