@@ -423,13 +423,16 @@ def test_run_monte_carlo_reports_dropped_finalists_on_the_seeds_they_ran(stubbed
     assert any(m.startswith("sequential: ") for m in messages)
     full = table["scenarios"].eq(500)
     assert full.head(5).all() and (~full).any()
-    assert table.loc[~full, "scenarios"].eq(400).all()
+    # dropped at the 400-seed look, or (clearly beaten stop-count bests) at a stage
+    assert table.loc[~full, "scenarios"].isin([10, 30, 90, 300, 400]).all()
+    assert any(m.startswith("left early") for m in messages)
     # the finalists that ran every seed rank first
     assert full.tolist() == sorted(full.tolist(), reverse=True)
     # one scenario row per seed a finalist was reported on
     counts = result.scenarios.groupby("id").size()
     assert counts.loc[table["id"]].tolist() == table["scenarios"].tolist()
-    assert result.scenarios.groupby("id")["seed"].max().loc[table.loc[~full, "id"]].eq(399).all()
+    last_seed = result.scenarios.groupby("id")["seed"].max().loc[table.loc[~full, "id"]]
+    assert (last_seed + 1).tolist() == table.loc[~full, "scenarios"].tolist()
     # the best of each stop count stays in the table
     assert set(table["stops"]) == {1, 2, 3}
     assert estimate_races(result, 500) == result.races

@@ -316,6 +316,55 @@ def test_rank_and_subset_table_report_a_limited_finalist_on_its_own_seeds(fake):
     assert sc.loc[1, "time_gap"] == pytest.approx(4.25)
 
 
+def retire_example(fake):
+    # six close 1-stops and one 2-stop 20 s behind with little noise
+    ones = [make_candidate(("MEDIUM", "HARD"), (lap,), TOTAL_LAPS) for lap in range(10, 16)]
+    two = make_candidate(("MEDIUM", "HARD", "HARD"), (9, 18), TOTAL_LAPS)
+    offsets = {c.id: 0.1 * k for k, c in enumerate(ones)} | {two.id: 20.0}
+    fake(lambda c, s: 100.0 + common(s) + offsets[c.id] + (0.3 if (s + c.stops) % 2 else -0.3))
+    return ones, two
+
+
+def test_prune_retires_a_stop_count_best_far_behind_and_limits_it_to_the_stage_seeds(fake):
+    ones, two = retire_example(fake)
+    seeds = list(range(10))
+    evaluations = Evaluations(None, DRIVER)
+    retired = []
+    survivors = prune(ones + [two], evaluations, seeds, "time", 0.0, keep_at_least=5, retire_se=4.0, retired=retired)
+    assert two.id not in {c.id for c in survivors} and retired == [two]
+    assert evaluations.seeds_of(two.id, range(40)) == seeds
+    # without retire_se it is kept as the best 2-stop
+    assert two in prune(ones + [two], Evaluations(None, DRIVER), seeds, "time", 0.0, keep_at_least=5)
+    # a huge retire_se keeps it too
+    retired = []
+    assert two in prune(ones + [two], Evaluations(None, DRIVER), seeds, "time", 0.0, keep_at_least=5,
+                        retire_se=1e9, retired=retired) and retired == []
+
+
+def test_search_reports_a_retired_stop_count_best_on_the_stage_seeds_only_with_a_sequential_stage(fake):
+    setup = SimpleNamespace(circuit={"total_laps": TOTAL_LAPS})
+    results = {}
+    for sequential in (True, False):
+        ones, two = retire_example(fake)
+        lines = []
+        evaluations, finalists = search(setup, DRIVER, ones + [two], n_scenarios=40, seed=0, risk_weight=0.0,
+                                        stages=(10,), log=lines.append, sequential=sequential,
+                                        sequential_block=5)
+        results[sequential] = (rank(finalists, evaluations, list(range(40)), "time", 0.0), lines)
+    table, lines = results[True]
+    row = table.set_index("id").loc[two.id]
+    assert row["scenarios"] == 10 and row["rank"] == len(table)
+    assert row["time_gap"] == pytest.approx(20.0, abs=0.5)
+    assert any(line.startswith("left early") and two.id in line for line in lines)
+    old, _ = results[False]
+    assert old.set_index("id").loc[two.id, "scenarios"] == 40
+    # a run too short for a sequential stage never retires
+    ones, two = retire_example(fake)
+    evaluations, finalists = search(setup, DRIVER, ones + [two], n_scenarios=15, seed=0, risk_weight=0.0,
+                                    stages=(10,), log=lambda *_: None, sequential_block=5)
+    assert two in finalists and evaluations.limits == {}
+
+
 def test_search_below_two_blocks_after_the_last_stage_never_looks(fake):
     setup = SimpleNamespace(circuit={"total_laps": TOTAL_LAPS})
     _, candidates = sequential_example(fake)

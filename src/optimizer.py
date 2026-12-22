@@ -207,7 +207,11 @@ class Evaluations:
 
 
 def prune(candidates, evaluations, seeds, objective, risk_weight, keep_fraction=KEEP_FRACTION, guard_se=GUARD_SE,
-          keep_at_least=TOP, keep_stop_best=True):
+          keep_at_least=TOP, keep_stop_best=True, retire_se=None, retired=None):
+    # retire_se / retired: a stop count's best kept only by keep_stop_best
+    # that is more than retire_se paired SEs behind the best leaves instead:
+    # it is appended to `retired` and limited (evaluations.limits) to `seeds`,
+    # so the final table still reports it, on those seeds. None = never.
     # survivors in score order
     evaluations.fill(candidates, seeds)
     rows = {c.id: evaluations.get(c, seeds) for c in candidates}
@@ -227,8 +231,14 @@ def prune(candidates, evaluations, seeds, objective, risk_weight, keep_fraction=
     for rank, c in enumerate(ranked):
         _, se = paired(rows[c.id], rows[best.id], value)
         close = scores[c.id] - scores[best.id] <= guard_se * se
-        if rank < keep or close or (keep_stop_best and champions[c.stops] == c.id):
+        if rank < keep or close:
             survivors.append(c)
+        elif keep_stop_best and champions[c.stops] == c.id:
+            if retire_se is not None and scores[c.id] - scores[best.id] > retire_se * se:
+                evaluations.limits[c.id] = set(seeds)
+                retired.append(c)
+            else:
+                survivors.append(c)
     return survivors
 
 
@@ -271,7 +281,8 @@ def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objectiv
            sequential=True, sequential_block=SEQUENTIAL_BLOCK, sequential_z=SEQUENTIAL_Z,
            sequential_keep=SEQUENTIAL_KEEP):
     # Staged search over the candidates on common scenario seeds. Returns the
-    # Evaluations and the candidates that reached the full scenario count.
+    # Evaluations and the finalists: those that reached the full scenario
+    # count, then those the sequential rule limited to fewer seeds.
     # runner / progress: see Evaluations (None = in-process, no progress).
     # policy_grid: reactions (strategy_generator.POLICY_GRID) tried on the
     # best policy_top base plans after the second stage; None = none.
@@ -281,6 +292,15 @@ def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objectiv
     alive = list(candidates)
     total_laps = setup.circuit["total_laps"]
     schedule = stage_seeds(n_scenarios, seed, stages)
+    # In a run with a sequential stage, a stop count's best that is more than
+    # sequential_z paired SEs behind at a stage leaves there (prune retire_se)
+    # and is reported on that stage's seeds. On the V6 final run the best 2-
+    # and 3-stop are 6.2 and 9.7 SEs behind at 30 seeds: they leave at stage
+    # 2 instead of running to 400 seeds, ~740 races. Smaller runs (quick,
+    # debug, tests) keep every stop count's best on every seed.
+    retired = []
+    retire = dict(retire_se=sequential_z, retired=retired) if (
+        sequential and len(schedule) > 1 and len(schedule[-2]) + 2 * sequential_block <= n_scenarios) else {}
     for number, seeds in enumerate(schedule):
         evaluations.label = f"stage {number + 1}"
         if number == len(schedule) - 1:
@@ -291,7 +311,7 @@ def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objectiv
                 evaluations.fill(alive, seeds)
             break
         before = len(alive)
-        alive = prune(alive, evaluations, seeds, objective, risk_weight)
+        alive = prune(alive, evaluations, seeds, objective, risk_weight, **retire)
         log(f"stage {number + 1}: {before} candidates x {len(seeds)} scenarios -> {len(alive)} kept "
             f"({evaluations.races} races so far)")
         if number == 1 and bounds is not None and refine_top:
@@ -303,7 +323,7 @@ def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objectiv
                         extra[other.id] = other
             before = len(alive) + len(extra)
             evaluations.label = "refine"
-            alive = prune(alive + list(extra.values()), evaluations, seeds, objective, risk_weight)
+            alive = prune(alive + list(extra.values()), evaluations, seeds, objective, risk_weight, **retire)
             log(f"refine: {len(extra)} neighbouring pit laps of the top {refine_top} -> {before} candidates "
                 f"x {len(seeds)} scenarios -> {len(alive)} kept ({evaluations.races} races so far)")
         if number == 1 and policy_grid and policy_top:
@@ -315,11 +335,14 @@ def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objectiv
             extra = [p for p in generate_policies(bases, policy_grid) if p.id not in known]
             before = len(alive) + len(extra)
             evaluations.label = "policies"
-            alive = prune(alive + extra, evaluations, seeds, objective, risk_weight)
+            alive = prune(alive + extra, evaluations, seeds, objective, risk_weight, **retire)
             log(f"policies: {len(extra)} reactive policies of the top {len(bases)} plans -> {before} candidates "
                 f"x {len(seeds)} scenarios, re-pruned on the stage {number + 1} seeds -> {len(alive)} kept "
                 f"({evaluations.races} races so far)")
-    return evaluations, alive
+    if retired:
+        log(f"left early as clearly beaten stop-count bests: "
+            + ", ".join(f"{c.id} ({len(evaluations.limits[c.id])} scenarios)" for c in retired))
+    return evaluations, alive + retired
 
 
 def rank(finalists, evaluations, seeds, objective, risk_weight):
