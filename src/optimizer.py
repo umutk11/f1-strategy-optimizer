@@ -438,7 +438,7 @@ def explain(driver, table, by_kind, objective, n_scenarios):
     # the best option of every other stop count (search keeps one of each to the end)
     others = table[table["stops"] != best["stops"]].drop_duplicates("stops").sort_values("stops")
     for _, alt in others.iterrows():
-        partial = (f" (on the {alt['scenarios']} scenarios it ran before the sequential stage dropped it)"
+        partial = (f" (on the {alt['scenarios']} scenarios it ran before it was dropped as clearly beaten)"
                    if alt["scenarios"] < best["scenarios"] else "")
         lines.append(
             f"The best {alt['stops']}-stop option, {alt['id']}{partial}, is {gap_text(alt['time_gap'])} "

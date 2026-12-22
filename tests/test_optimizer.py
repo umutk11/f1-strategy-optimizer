@@ -290,7 +290,7 @@ def test_search_sequential_saves_races_and_keeps_the_ranking_of_the_kept(fake):
     pd.testing.assert_frame_equal(new.head(2), old.head(2))
     # the dropped ones: ranked after, gaps paired on their 15 seeds (7 odd, 8 even: -0.1 / 15 of noise)
     assert new["time_gap"].iloc[2:].tolist() == pytest.approx([3.0 - 0.1 / 15, 20.0 - 0.1 / 15])
-    assert explain(DRIVER, new, {}, "time", 40).count("before the sequential stage dropped it") == 1
+    assert explain(DRIVER, new, {}, "time", 40).count("before it was dropped as clearly beaten") == 1
 
 
 def test_rank_and_subset_table_report_a_limited_finalist_on_its_own_seeds(fake):
