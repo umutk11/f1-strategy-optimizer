@@ -703,3 +703,31 @@ def test_forcing_one_car_leaves_the_safety_car_and_most_rivals_unchanged(monza):
         assert len(rivals) >= 15
         shares.append(sum(first.strategies[d] == second.strategies[d] for d in rivals) / len(rivals))
     assert np.mean(shares) >= 0.75
+
+
+def test_search_sweeps_the_sc_rule_over_the_best_plans_pit_laps(fake):
+    # fixed plans best near lap 15; the SC/VSC rule gains 3 s only on M-H lap 20 (the Medium's
+    # longest stint), a plan the top POLICY_TOP base plans never reach
+    from src.strategy_generator import POLICY_GRID
+
+    def time_of(c, s):
+        gain = 3.0 if c.reaction == optimizer.SWEEP_GRID[0] and tuple(c.pit_laps) == (20,) else 0.0
+        return 100.0 + 0.1 * sum(abs(lap - 15) for lap in c.pit_laps) + 10 * (c.stops - 1) - gain + common(s)
+
+    setup = SimpleNamespace(circuit={"total_laps": TOTAL_LAPS})
+    best = {}
+    for sweep in (None, optimizer.SWEEP_GRID):
+        fake(time_of)
+        lines = []
+        evaluations, finalists = search(setup, DRIVER, generate_strategies(TOTAL_LAPS, BOUNDS), n_scenarios=40,
+                                        seed=0, risk_weight=0.0, bounds=BOUNDS, stages=(4, 10), log=lines.append,
+                                        policy_grid=POLICY_GRID, sweep_grid=sweep)
+        best[sweep] = rank(finalists, evaluations, list(range(40)), "time", 0.0).loc[0, "id"]
+        swept = {lap for lap in range(1, TOTAL_LAPS) if f"M-H_p{lap}~w0n0" in evaluations.rows}
+        # with the sweep: every M-H pit lap the Medium's bounds (5-20) allow, run on the stage 2 seeds
+        if sweep:
+            assert swept == set(range(5, 21))
+            assert all(len(evaluations.rows[f"M-H_p{lap}~w0n0"]) >= 10 for lap in swept)
+        else:
+            assert len(swept) <= 3
+    assert best[None] != "M-H_p20~w0n0" and best[optimizer.SWEEP_GRID] == "M-H_p20~w0n0"

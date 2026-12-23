@@ -12,6 +12,7 @@ from src.strategy_generator import (
     PIT_LAP_STEP,
     POLICY_GRID,
     Candidate,
+    Reaction,
     generate_policies,
     generate_strategies,
     neighbours,
@@ -70,6 +71,14 @@ STAGE_LOOK_BLOCK = 30
 REFINE_TOP = 8
 # then the best few base plans also run as reactive policies (POLICY_GRID)
 POLICY_TOP = 3
+# The SC/VSC call-lap rule alone (w0n0) is also tried on the best base plan
+# with each pit lap moved anywhere in its stint bounds (V8). The fixed plans
+# near the best are within noise of each other, so the top POLICY_TOP alone
+# left the rule untried on e.g. M-H_p26 (the Medium's longest stint, off the
+# pit-lap grid): out of sample (seeds 100-399) M-H_p26~w0n0 beat the V7
+# recommendation M-H_p20~w0n0 by 1.38 s (SE 0.30). The extra policies enter
+# with the other policies and are pruned like them.
+SWEEP_GRID = (Reaction(0, neutralised=0.0),)
 # The best policy against its base plan is measured again on fresh seeds
 # (seed + FRESH_SEED_OFFSET onwards) that took no part in choosing it, so the
 # gain is out of sample. min(n_scenarios, FRESH_SCENARIOS) seeds: 2 x 200 more
@@ -304,13 +313,15 @@ def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objectiv
            risk_weight=RISK_WEIGHT, bounds=None, stages=STAGE_SCENARIOS, refine_top=REFINE_TOP,
            step=PIT_LAP_STEP, log=print, runner=None, progress=None, policy_grid=None, policy_top=POLICY_TOP,
            sequential=True, sequential_block=SEQUENTIAL_BLOCK, sequential_z=SEQUENTIAL_Z,
-           sequential_keep=SEQUENTIAL_KEEP, stage_look_block=STAGE_LOOK_BLOCK):
+           sequential_keep=SEQUENTIAL_KEEP, stage_look_block=STAGE_LOOK_BLOCK, sweep_grid=None):
     # Staged search over the candidates on common scenario seeds. Returns the
     # Evaluations and the finalists: those that reached the full scenario
     # count, then those the sequential rule limited to fewer seeds.
     # runner / progress: see Evaluations (None = in-process, no progress).
     # policy_grid: reactions (strategy_generator.POLICY_GRID) tried on the
     # best policy_top base plans after the second stage; None = none.
+    # sweep_grid: reactions also tried on the best base plan with each pit lap
+    # moved anywhere in the bounds (SWEEP_GRID; needs bounds; None = none).
     # sequential: the last fill is sequential_final (False = every finalist
     # on every seed, the behaviour before V7). stage_look_block: the blocks of
     # the looks inside the pruning stages when the run has a sequential stage
@@ -366,10 +377,18 @@ def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objectiv
             known = {c.id for c in alive} | set(evaluations.rows)
             bases = [c for c in alive if c.reaction is None][:policy_top]
             extra = [p for p in generate_policies(bases, policy_grid) if p.id not in known]
+            swept = ""
+            if sweep_grid and bases and bounds is not None:
+                lead = bases[0]
+                moved = sorted(neighbours(lead, total_laps, bounds, max_shift=total_laps), key=lambda c: c.pit_laps)
+                ids = known | {p.id for p in extra}
+                sweep = [p for p in generate_policies([lead] + moved, sweep_grid) if p.id not in ids]
+                extra += sweep
+                swept = f" and {len(sweep)} more on other pit laps of {lead.id}"
             before = len(alive) + len(extra)
             evaluations.label = "policies"
             alive = prune(alive + extra, evaluations, seeds, objective, risk_weight, **retire)
-            log(f"policies: {len(extra)} reactive policies of the top {len(bases)} plans -> {before} candidates "
+            log(f"policies: {len(extra)} reactive policies of the top {len(bases)} plans{swept} -> {before} candidates "
                 f"x {len(seeds)} scenarios, re-pruned on the stage {number + 1} seeds -> {len(alive)} kept "
                 f"({evaluations.races} races so far)")
     if retired:
@@ -527,7 +546,7 @@ def optimise(driver, circuit="monza", n_scenarios=SCENARIOS, seed=SEED, objectiv
     started = time.perf_counter()
     evaluations, finalists = search(setup, driver, candidates, n_scenarios, seed, objective, risk_weight,
                                     bounds=bounds, step=step, log=log, runner=runner, progress=progress,
-                                    policy_grid=POLICY_GRID, sequential=sequential)
+                                    policy_grid=POLICY_GRID, sequential=sequential, sweep_grid=SWEEP_GRID)
     seeds = list(range(seed, seed + n_scenarios))
     table = rank(finalists, evaluations, seeds, objective, risk_weight)
     by_kind = {kind: subset_table(finalists, evaluations, seeds, kind, objective, risk_weight)
