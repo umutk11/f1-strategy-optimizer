@@ -1,4 +1,6 @@
+import html
 import json
+import re
 from dataclasses import replace
 from functools import partial
 
@@ -23,14 +25,20 @@ from src.strategy_generator import Candidate, generate_strategies, make_candidat
 CIRCUITS = {"monza": "Monza 2024 (Italian Grand Prix)"}
 COMPOUND_COLOURS = {"SOFT": "#DA291C", "MEDIUM": "#FFD12E", "HARD": "#F0F0EC"}
 COMPOUND_TEXT = {"SOFT": "#FFFFFF", "MEDIUM": "#1E1E1E", "HARD": "#1E1E1E"}
-STATUS_COLOURS = {FINISHED: "#1E7B3A", RETIRED: "#B3261E"}
+COMPOUND_NAMES = {"SOFT": "Soft", "MEDIUM": "Medium", "HARD": "Hard"}
+# the app's one accent (.streamlit/config.toml primaryColor): timing-screen purple
+ACCENT = "#5B3CC4"
+# a finished car is the normal case (quiet grey); a retirement stands out
+STATUS_COLOURS = {FINISHED: "#6B6F78", RETIRED: "#B3261E"}
+HIGHLIGHT_ROW = "#EFEBFA"   # the target driver's row: a tint of ACCENT
 TEAM_COLOURS = {
     "Ferrari": "#E80020", "McLaren": "#FF8000", "Mercedes": "#27F4D2", "Red Bull Racing": "#3671C6",
     "Williams": "#64C4FF", "Haas F1 Team": "#B6BABD", "Aston Martin": "#229971", "RB": "#6692FF",
     "Alpine": "#0093CC", "Kick Sauber": "#52E252",
 }
 PERIOD_STYLE = {"sc": ("#F5B700", 0.30, "SC"), "vsc": ("#F5B700", 0.24, "VSC")}
-TARGET_COLOUR = "#15151E"
+TARGET_COLOUR = ACCENT
+INK = "#1C1E24"   # the theme's text colour
 # wall time per race measured in the V2 runs (README, Monte Carlo Run): one
 # process (optimizer, 0.127-0.132 s), and a pool of 8: 0.031-0.036 s/race
 # measured with 12 workers, scaled x1.3 to 8 workers as in V1; a pool also
@@ -43,6 +51,11 @@ TABLE_COLUMNS = {
     "time_gap": "Time vs best (s)", "mean_position": "Mean finish", "p_win": "Win %", "p_podium": "Podium %",
     "p_top10": "Top 10 %", "risk_time": "Spread (s)",
 }
+# shown when the run's table has them: the paired standard error of the time
+# gap, the races a plan was scored on (a plan that left the search early has
+# fewer) and a reactive policy's pit rules
+OPTIONAL_COLUMNS = {"time_gap_se": "± SE (s)", "scenarios": "Races", "reaction": "Pit rules"}
+PROGRESS_PATTERN = re.compile(r"^(?P<label>.*?):\s*(?P<done>\d+)/(?P<total>\d+) races(?:, ETA (?P<eta>\d+) s)?")
 
 
 # ---------------------------------------------------------------- inputs
@@ -168,13 +181,107 @@ def best_strategy_card(result):
 
 
 def top_table(result, top=TOP):
-    table = result.table.head(top)[list(TABLE_COLUMNS)].rename(columns=TABLE_COLUMNS)
+    head = result.table.head(top)
+    columns = dict(TABLE_COLUMNS)
+    for key, label in OPTIONAL_COLUMNS.items():
+        if key in head:
+            columns[key] = label
+    # the pit rules only when a top plan is a reactive policy
+    if "reaction" in head and not head["reaction"].fillna("fixed plan").ne("fixed plan").any():
+        del columns["reaction"]
+    table = head[list(columns)].rename(columns=columns)
     for column in ("Win %", "Podium %", "Top 10 %"):
         table[column] = (100 * table[column]).round(1)
-    for column in ("Mean race time (s)", "Time vs best (s)", "Spread (s)"):
-        table[column] = table[column].round(1)
+    for column in ("Mean race time (s)", "Time vs best (s)", "Spread (s)", "± SE (s)"):
+        if column in table:
+            table[column] = table[column].round(1)
     table["Mean finish"] = table["Mean finish"].round(2)
-    return table.reset_index(drop=True)
+    table["Stints"] = table["Stints"].map(arrow_text)
+    if "Pit rules" in table:
+        table["Pit rules"] = table["Pit rules"].fillna("fixed plan")
+    # the standard error and race count sit next to the numbers they qualify
+    order = [c for c in ("Rank", "Plan", "Stints", "Pit rules", "Stops", "Time vs best (s)", "± SE (s)",
+                         "Mean finish", "Win %", "Podium %", "Top 10 %", "Spread (s)", "Mean race time (s)",
+                         "Races") if c in table]
+    return table[order].reset_index(drop=True)
+
+
+def partial_plans(result, top=TOP):
+    # ids of the top plans scored on fewer races than the run (they left the
+    # search early, so their figures are on their own, smaller sample)
+    head = result.table.head(top)
+    if "scenarios" not in head:
+        return []
+    return head.loc[head["scenarios"] < result.n_scenarios, "id"].tolist()
+
+
+def arrow_text(strategy):
+    # "M21 -> H32" as shown in the app: "M21 → H32"
+    return str(strategy).replace(" -> ", " \u2192 ")
+
+
+def progress_update(message):
+    # (share done, readable text) of a "stage 2: 120/470 races, ETA 45 s"
+    # progress line of the search, or None for any other log line
+    match = PROGRESS_PATTERN.search(str(message))
+    if not match or int(match["total"]) <= 0:
+        return None
+    done, total = int(match["done"]), int(match["total"])
+    label = match["label"].strip()
+    text = f"{label[:1].upper()}{label[1:]}: {done:,} of {total:,} races"
+    if match["eta"] is not None:
+        text += f", about {int(match['eta']):,} s left"
+    return min(done / total, 1.0), text
+
+
+# ---------------------------------------------------------------- stint bar
+
+def stint_segments(stints, total_laps=None):
+    # one dict per stint: compound, laps, first and last lap, start age and its share of the race
+    stints = as_stints(stints)
+    total = total_laps or sum(s.laps for s in stints)
+    segments, start = [], 1
+    for stint in stints:
+        end = start + stint.laps - 1
+        segments.append({"compound": stint.compound, "laps": stint.laps, "start": start, "end": end,
+                         "start_age": stint.start_age, "share": stint.laps / total})
+        start = end + 1
+    return segments
+
+
+def stint_bar_html(stints, total_laps=None):
+    # The plan as one bar: a compound-coloured segment per stint, sized by its
+    # laps, with the compound and laps written in it (not colour only) and the
+    # pit laps under the joins. Inline styles: st.html keeps them.
+    segments = stint_segments(stints, total_laps)
+    parts, ticks, spoken = [], [], []
+    for i, seg in enumerate(segments):
+        name = COMPOUND_NAMES.get(seg["compound"], seg["compound"].title())
+        used = f" (+{seg['start_age']})" if seg["start_age"] else ""
+        background = COMPOUND_COLOURS.get(seg["compound"], "#C9CCD3")
+        colour = COMPOUND_TEXT.get(seg["compound"], "#1E1E1E")
+        wide = seg["share"] >= 0.18
+        label = (f"<span><strong>{name}{used}</strong>&nbsp;&nbsp;{seg['laps']} laps</span>" if wide
+                 else f"<span><strong>{name[0]}{seg['laps']}</strong></span>")
+        parts.append(
+            f"<div title='{name}{used}: laps {seg['start']}-{seg['end']}' style='flex:{seg['laps']} 1 0;"
+            f"background:{background};color:{colour};padding:0 .75rem;display:flex;align-items:center;"
+            f"white-space:nowrap;overflow:hidden;font-size:.9rem;"
+            f"box-shadow:inset 0 0 0 1px rgba(28,30,36,.16)'>{label}</div>")
+        spoken.append(f"{name}{used} laps {seg['start']} to {seg['end']}")
+        if i < len(segments) - 1:
+            left = 100 * seg["end"] / segments[-1]["end"]
+            ticks.append(f"<span style='position:absolute;left:{left:.2f}%;transform:translateX(-50%)'>"
+                         f"pit lap {seg['end']}</span>")
+    last = segments[-1]["end"] if segments else 0
+    return (
+        f"<div role='img' aria-label='{html.escape('; then '.join(spoken), quote=True)}' "
+        f"style='font-family:inherit;margin:.25rem 0 .5rem'>"
+        f"<div style='display:flex;gap:3px;height:2.5rem;border-radius:.4rem;overflow:hidden'>{''.join(parts)}</div>"
+        f"<div style='position:relative;height:1.3rem;margin-top:.3rem;font-size:.78rem;color:#5F636D;"
+        f"font-variant-numeric:tabular-nums'>"
+        f"<span style='position:absolute;left:0'>lap 1</span>{''.join(ticks)}"
+        f"<span style='position:absolute;right:0'>lap {last}</span></div></div>")
 
 
 def strategy_candidate(setup, driver, candidate_id):
@@ -253,11 +360,26 @@ def compound_style(value):
 
 def status_style(value):
     colour = STATUS_COLOURS.get(value)
-    return f"color: {colour}; font-weight: 600" if colour else ""
+    if not colour:
+        return ""
+    return f"color: {colour}" + ("; font-weight: 600" if value != FINISHED else "")
 
 
-def style_timing_table(df):
-    styler = df.style.map(compound_style, subset=["Compound"]).map(status_style, subset=["Status"])
+def highlight_row(row, driver):
+    # a tint over the driver's row (the compound cell keeps its tyre colour)
+    if row.get("Driver") != driver:
+        return [""] * len(row)
+    return ["" if column == "Compound" else f"background-color: {HIGHLIGHT_ROW}; font-weight: 600"
+            for column in row.index]
+
+
+def style_timing_table(df, highlight=None):
+    styler = df.style
+    if highlight is not None:
+        styler = styler.apply(highlight_row, axis=1, driver=highlight)
+    styler = styler.map(compound_style, subset=["Compound"]).map(status_style, subset=["Status"])
+    if "Strategy" in df:
+        styler = styler.format(arrow_text, subset=["Strategy"])
     return styler.hide(axis="index")
 
 
@@ -283,7 +405,8 @@ def base_layout(figure, title, y_title, height=380):
         template="plotly_white", height=height, plot_bgcolor="#FFFFFF", paper_bgcolor="#FFFFFF",
         margin={"l": 60, "r": 20, "t": 56, "b": 46},
         hovermode="x unified", legend={"orientation": "h", "y": -0.18, "x": 0},
-        font={"family": "Inter, Segoe UI, Helvetica, Arial, sans-serif", "size": 12, "color": "#2B2D31"},
+        font={"family": "Source Sans, Source Sans Pro, Segoe UI, Helvetica, Arial, sans-serif", "size": 12,
+              "color": "#2B2D31"},
     )
     figure.update_xaxes(title_text="Lap", showgrid=False, zeroline=False)
     figure.update_yaxes(title_text=y_title, gridcolor="#ECECEC", zeroline=False)
@@ -297,7 +420,7 @@ def gap_to_leader_figure(sim, driver):
                                   hovertemplate="Lap %{x}: %{y:.1f} s behind the leader<extra></extra>"))
     pits = laps[laps["pit_in"]]
     figure.add_trace(go.Scatter(x=pits["lap"], y=pits["gap_to_leader"], mode="markers", name="Pit stop",
-                                marker={"symbol": "triangle-down", "size": 11, "color": "#DA291C"},
+                                marker={"symbol": "triangle-down", "size": 11, "color": INK},
                                 hovertemplate="Pit stop on lap %{x}<extra></extra>"))
     base_layout(figure, f"{driver}: gap to the leader", "Seconds behind the leader")
     figure.update_yaxes(rangemode="tozero")
@@ -372,12 +495,15 @@ def stint_timeline_figure(sim):
             continue
         figure.add_trace(go.Bar(
             y=part["driver"], x=part["end"] - part["start"] + 1, base=part["start"] - 0.5, orientation="h",
-            name=compound.title(), marker={"color": colour, "line": {"color": "#2B2D31", "width": 1}},
+            name=compound.title(), marker={"color": colour, "line": {"color": "rgba(28,30,36,0.35)", "width": 1}},
             customdata=np.column_stack([part["start"], part["end"]]),
             hovertemplate=f"%{{y}} {compound.title()}: laps %{{customdata[0]}}-%{{customdata[1]}}<extra></extra>"))
     base_layout(figure, "Tyre stints and pit stops", "", height=max(360, 26 * len(order) + 120))
-    figure.update_yaxes(categoryorder="array", categoryarray=order[::-1], title_text=None, showgrid=False)
-    figure.update_layout(barmode="overlay", hovermode="closest", bargap=0.35)
+    figure.update_yaxes(categoryorder="array", categoryarray=order[::-1], title_text=None, showgrid=False,
+                        ticksuffix="  ")
+    # the legend above the bars: below a tall chart it ends up far from them
+    figure.update_layout(barmode="overlay", hovermode="closest", bargap=0.35,
+                         legend={"orientation": "h", "y": 1.0, "yanchor": "bottom", "x": 1, "xanchor": "right"})
     figure.update_xaxes(range=[0.5, sim.race.total_laps + 0.5])
     # over the bars, which would hide a band drawn below them
     return mark_periods(figure, sim, layer="above")

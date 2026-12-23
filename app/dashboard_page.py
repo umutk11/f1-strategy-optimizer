@@ -46,7 +46,8 @@ def main():
     st.markdown(
         "Pick a driver and the simulator races the Grand Prix hundreds of times, each time with different luck: "
         "Safety Cars, traffic, pit-stop times and pace. It tries every sensible pit-stop plan for your driver and "
-        "shows which one gives the best result on average, and how a typical race with that plan plays out."
+        "shows which one gives the best result on average, and how a typical race with that plan plays out.",
+        width=760,   # a readable line length on wide screens
     )
 
     # ---------------------------------------------------------------- sidebar: settings
@@ -98,15 +99,26 @@ def main():
         sim_setup = dashboard.with_sc_scale(setup, sc_factor)
         with st.status(f"Simulating {driver}'s plans over {n_scenarios} races…", expanded=True) as status:
             started = time.perf_counter()
+            bar = st.progress(0.0, text="Starting…")
+
+            def log(message):
+                # progress lines move the bar; the search's other notes are kept, small, below it
+                update = dashboard.progress_update(message)
+                if update is None:
+                    status.caption(message)
+                else:
+                    bar.progress(*update)
+
             try:
                 result = dashboard.run_strategy_search(sim_setup, driver, n_scenarios, seed=int(seed),
                                                        start_compound=start_compound, workers=int(workers),
-                                                       log=status.write)
+                                                       log=log)
             except ValueError as error:
                 status.update(label="The simulation could not run", state="error")
                 st.error(str(error))
                 st.stop()
             elapsed = time.perf_counter() - started
+            bar.empty()
             status.update(label=f"Done: {result.races:,} races in {elapsed:.0f} s", state="complete", expanded=False)
         st.session_state.run = {"settings": settings, "setup": sim_setup, "result": result, "elapsed": elapsed}
         st.session_state.replays = {}
@@ -116,7 +128,7 @@ def main():
         st.info("Choose a driver and the settings on the left, then press **Run simulation**. "
                 "A run with 10 races is enough to try the dashboard; the sidebar shows how long a run is "
                 "expected to take.",
-                icon=":material/flag:")
+                icon=":material/flag:", width=760)
         st.stop()
 
     result = run["result"]
@@ -127,34 +139,50 @@ def main():
     # ---------------------------------------------------------------- best strategy
 
     card = dashboard.best_strategy_card(result)
+    best = result.table.iloc[0]
     with st.container(border=True):
-        st.subheader(f"Recommended plan for {result.driver}: {card['strategy']}")
-        st.caption(f"Plan {card['id']}. Each step is a tyre and the laps run on it; for example M23 means "
-                   f"23 laps on the Medium tyre, and (+1) marks a set that already had "
-                   f"1 lap on it when it was fitted. Based on {result.n_scenarios} simulated races.")
+        st.subheader(f"Recommended plan for {result.driver}: {dashboard.arrow_text(card['strategy'])}")
+        st.html(dashboard.stint_bar_html(dashboard.strategy_stints(run["setup"], result.driver, card["id"]),
+                                         run["setup"].circuit["total_laps"]))
+        reaction = best.get("reaction")
+        if isinstance(reaction, str) and reaction != "fixed plan":
+            rules = f"Pit rules: {reaction}. The bar shows the planned laps; the stops can move in a race."
+        else:
+            rules = "A fixed plan: the stops do not react."
         with st.container(horizontal=True):
-            st.metric("Pit stops", card["stops"], border=True)
-            st.metric("Average finish", f"P{card['mean_position']:.1f}", border=True)
-            st.metric("Win", f"{100 * card['p_win']:.0f}%", border=True)
-            st.metric("Podium", f"{100 * card['p_podium']:.0f}%", border=True)
-            st.metric("Top 10", f"{100 * card['p_top10']:.0f}%", border=True)
-            st.metric("Spread vs the field", f"{card['risk_time']:.1f} s", border=True,
+            st.metric("Pit stops", card["stops"])
+            st.metric("Average finish", f"P{card['mean_position']:.1f}")
+            st.metric("Win", f"{100 * card['p_win']:.0f}%")
+            st.metric("Podium", f"{100 * card['p_podium']:.0f}%")
+            st.metric("Top 10", f"{100 * card['p_top10']:.0f}%")
+            st.metric("Spread vs the field", f"{card['risk_time']:.1f} s",
                       help="How much the race time against the rest of the field varies from race to race. "
                            "Lower means a more predictable result.")
         st.markdown(card["explanation"])
+        st.caption(f"Plan {card['id']}, based on {result.n_scenarios} simulated races. {rules}")
 
     # ---------------------------------------------------------------- top 5
 
     st.subheader("Top 5 plans")
+    partial = dashboard.partial_plans(result)
     st.caption("Ranked by average race time plus a small penalty for an unpredictable result. "
-               "'Time vs best' is the average difference to the first plan over the same races.")
+               "'Time vs best' is the average difference to the first plan over the same races; a gap within "
+               "about two standard errors (± SE) is a tie."
+               + (f" {len(partial)} of these plans left the search early as clearly beaten, so their figures "
+                  f"come from fewer races (see Races)." if partial else ""))
     st.dataframe(
         dashboard.top_table(result), hide_index=True,
         column_config={
+            "Stints": st.column_config.TextColumn(width="small"),
+            "Pit rules": st.column_config.TextColumn(width="medium"),
             "Win %": st.column_config.NumberColumn(format="%.1f%%"),
             "Podium %": st.column_config.NumberColumn(format="%.1f%%"),
             "Top 10 %": st.column_config.NumberColumn(format="%.1f%%"),
             "Time vs best (s)": st.column_config.NumberColumn(format="%+.1f"),
+            "± SE (s)": st.column_config.NumberColumn(format="%.1f"),
+            "Spread (s)": st.column_config.NumberColumn(format="%.1f"),
+            "Mean race time (s)": st.column_config.NumberColumn(format="%.1f"),
+            "Mean finish": st.column_config.NumberColumn(format="%.2f"),
         },
     )
 
@@ -164,7 +192,7 @@ def main():
     plans = result.table["id"].head(5).tolist()
     plan_text = dict(zip(result.table["id"], result.table["strategy"]))
     with st.container(horizontal=True):
-        plan = st.selectbox("Plan", plans, format_func=lambda p: f"{plan_text[p]} ({p})",
+        plan = st.selectbox("Plan", plans, format_func=lambda p: f"{dashboard.arrow_text(plan_text[p])} ({p})",
                             help="Replay one of the top 5 plans.")
         examples = dashboard.example_seeds(result, plan)
         example = st.selectbox("Race", list(examples),
@@ -188,8 +216,8 @@ def main():
         st.markdown("**Final classification**")
         st.caption("Compound and tyre age are for the set on the car at the flag. In the strategy, (+1) "
                    "marks a set that already had 1 lap on it when it was fitted.")
-        st.dataframe(dashboard.style_timing_table(dashboard.final_timing_table(sim)), hide_index=True,
-                     height="content")
+        st.dataframe(dashboard.style_timing_table(dashboard.final_timing_table(sim), highlight=result.driver),
+                     hide_index=True, height="content")
 
     left, right = st.columns(2)
     with left:

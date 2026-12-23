@@ -265,6 +265,113 @@ def test_top_table_with_fewer_rows_and_a_smaller_top(stub_result):
     assert len(dashboard.top_table(short)) == 2
 
 
+def test_top_table_shows_the_standard_error_and_race_count(stub_result):
+    top = dashboard.top_table(stub_result)
+    head = stub_result.table.head(5)
+
+    assert {"± SE (s)", "Races"} <= set(top.columns)
+    assert top["Races"].tolist() == head["scenarios"].tolist()
+    assert top["± SE (s)"].tolist() == pytest.approx(head["time_gap_se"].round(1).tolist())
+    # the uncertainty sits right after the gap it qualifies
+    columns = top.columns.tolist()
+    assert columns.index("± SE (s)") == columns.index("Time vs best (s)") + 1
+    assert all("\u2192" in text or "->" not in text for text in top["Stints"])
+
+
+def test_top_table_shows_pit_rules_only_for_reactive_policies(stub_result):
+    fixed = stub_result.table.assign(reaction="fixed plan")
+    reactive = fixed.copy()
+    reactive.loc[reactive.index[1], "reaction"] = "stop on an SC/VSC call lap if the gain on the plan > 0 s"
+
+    def top(table):
+        return dashboard.top_table(MonteCarloResult(**{**vars(stub_result), "table": table}))
+
+    assert "Pit rules" not in top(fixed).columns
+    rules = top(reactive)["Pit rules"].tolist()
+    assert rules[0] == "fixed plan" and rules[1].startswith("stop on an SC/VSC call lap")
+
+
+def test_partial_plans_are_the_top_rows_on_fewer_races(stub_result):
+    table = stub_result.table.copy()
+    table["scenarios"] = stub_result.n_scenarios
+    assert dashboard.partial_plans(MonteCarloResult(**{**vars(stub_result), "table": table})) == []
+
+    table.loc[table.index[2], "scenarios"] = 10
+    table.loc[table.index[7], "scenarios"] = 10   # outside the top 5
+    partial = dashboard.partial_plans(MonteCarloResult(**{**vars(stub_result), "table": table}))
+    assert partial == [table.iloc[2]["id"]]
+
+
+def test_arrow_text():
+    assert dashboard.arrow_text("M21 -> H32") == "M21 \u2192 H32"
+    assert dashboard.arrow_text("M21(+1) -> H19 -> H13") == "M21(+1) \u2192 H19 \u2192 H13"
+    assert dashboard.arrow_text("H53") == "H53"
+
+
+@pytest.mark.parametrize("message, expected", [
+    ("stage 2: 120/470 races, ETA 45 s", (120 / 470, "Stage 2: 120 of 470 races, about 45 s left")),
+    ("sequential: 1360/1360 races in 66 s", (1.0, "Sequential: 1,360 of 1,360 races")),
+    ("stage 1: 10/1360 races, ETA 1516 s", (10 / 1360, "Stage 1: 10 of 1,360 races, about 1,516 s left")),
+])
+def test_progress_update_of_a_progress_line(message, expected):
+    fraction, text = dashboard.progress_update(message)
+
+    assert fraction == pytest.approx(expected[0])
+    assert text == expected[1]
+
+
+@pytest.mark.parametrize("message", [
+    "136 candidate strategies (by stops {1: 10, 2: 104, 3: 22}), stint bounds {}, pit-lap step 3",
+    "search: 1360 races in 66 s (0.049 s per race)",
+    "stage 1: 0/0 races",
+    "",
+])
+def test_progress_update_ignores_other_lines(message):
+    assert dashboard.progress_update(message) is None
+
+
+def test_stint_segments_cover_the_race_in_order():
+    segments = dashboard.stint_segments([("MEDIUM", 21), ("HARD", 32)], 53)
+
+    assert [(s["compound"], s["start"], s["end"]) for s in segments] == [("MEDIUM", 1, 21), ("HARD", 22, 53)]
+    assert sum(s["share"] for s in segments) == pytest.approx(1.0)
+    assert segments[0]["start_age"] == 0
+
+
+def test_stint_segments_keep_the_start_age_and_default_the_total():
+    segments = dashboard.stint_segments([("HARD", 20, 3), ("MEDIUM", 20), ("SOFT", 10)])
+
+    assert segments[0]["start_age"] == 3
+    assert segments[-1]["end"] == 50
+    assert segments[-1]["share"] == pytest.approx(0.2)
+
+
+def test_stint_bar_html_writes_every_stint_and_pit_lap():
+    bar = dashboard.stint_bar_html([("MEDIUM", 21), ("HARD", 29), ("SOFT", 3, 1)], 53)
+
+    # each compound in its colour, and named in text too (not colour only)
+    for compound in ("MEDIUM", "HARD", "SOFT"):
+        assert dashboard.COMPOUND_COLOURS[compound] in bar
+    assert "Medium" in bar and "Hard" in bar and "S3" in bar
+    assert "pit lap 21" in bar and "pit lap 50" in bar
+    assert "lap 1<" in bar and "lap 53<" in bar
+    assert "role='img'" in bar
+    assert "Medium laps 1 to 21; then Hard laps 22 to 50; then Soft (+1) laps 51 to 53" in bar
+
+
+def test_style_timing_table_highlights_the_target_row(natural_race):
+    table = dashboard.final_timing_table(natural_race)
+    plain = dashboard.style_timing_table(table).to_html()
+    marked = dashboard.style_timing_table(table, highlight="LEC").to_html()
+
+    assert dashboard.HIGHLIGHT_ROW not in plain
+    assert dashboard.HIGHLIGHT_ROW in marked
+    lec = cell_backgrounds(marked).get("LEC")
+    assert lec == {dashboard.HIGHLIGHT_ROW}
+    # the strategy is shown with arrows; the table data keeps the plain text
+    assert "\u2192" in marked and "->" in " ".join(table["Strategy"])
+
+
 def test_results_csv_round_trips(stub_result):
     data = dashboard.results_csv(stub_result)
 

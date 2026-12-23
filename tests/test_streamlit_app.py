@@ -90,6 +90,9 @@ def test_run_shows_card_tables_charts_and_downloads(app):
     metrics = {m.label: m.value for m in at.metric}
     assert {"Pit stops", "Average finish", "Win", "Podium", "Top 10"} <= set(metrics)
     assert metrics["Average finish"].startswith("P")
+    # the recommended plan's stint bar
+    bars = [h.proto.body for h in at.get("html")]
+    assert any("role='img'" in body and "pit lap" in body for body in bars), bars
     # top-5 plans and the final classification
     assert len(at.dataframe) == 2
     top, timing = at.dataframe[0].value, at.dataframe[1].value

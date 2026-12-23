@@ -1,0 +1,26 @@
+# Dashboard theme (Phase 10). One accent: the timing-screen purple, so it
+# never clashes with the tyre colours (Soft red, Medium yellow, Hard white).
+
+[client]
+toolbarMode = "minimal"
+
+[theme]
+base = "light"
+primaryColor = "#5B3CC4"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F5F7"
+textColor = "#1C1E24"
+linkColor = "#5B3CC4"
+borderColor = "#E3E5EA"
+dataframeBorderColor = "#ECEEF1"
+dataframeHeaderBackgroundColor = "#F7F8FA"
+showSidebarBorder = true
+baseRadius = "0.4rem"
+buttonRadius = "0.4rem"
+headingFontSizes = ["2.25rem", "1.45rem", "1.125rem"]
+headingFontWeights = [700, 600, 600]
+metricValueFontSize = "1.75rem"
+metricValueFontWeight = 600
+
+[theme.sidebar]
+backgroundColor = "#F7F8FA"
