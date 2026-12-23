@@ -135,6 +135,10 @@ Before = V2 follow model, after = refitted with the rejoin term. "Δ 95%" is a p
 - **Monza's cheaper following** (≈ 3.9 s/car of the gap to Monza 2024) is circuit-specific. Phase 6d's per-circuit residual and the second covariates above do not improve held-out races, so a Monza fit would be tuning to the backtest circuit.
 - **The front group's extra close laps** (state part, ≈ 0.9 s/car against Monza, 3.0 s against the pooled data) come from the lap-1 draw and the strategy split (README Phase 6d). They are left to the strategist work (Tasks 3–4), which changes the stops, and traffic is to be measured again after it (spec §7).
 
+## V8 update (2026-12-23)
+
+The follow model now fits a pooled slipstream level in place of the constant it used to drop (`overtake_model.choose_shoulder_term`; [`realism_gaps.md`](realism_gaps.md) V8 §3): reach 4.25 s, dirty air **0.120 + 0.141 × z** s nose to tail, slipstream **0.137 − 0.051 × z** s fading out at 2.5 s, pull 0.941, tow 0.491, rejoin share −0.236 (`FOLLOW_PARAMS` and `config/overtake_model.json`). Monza 2024 (z = +1.84): dirty air 0.379 s, slipstream +0.043 s (it was 0.539 / −0.101 s above). On the battle definition of §1 the simulator now loses **7.54 s per car** (592 battle laps per race) against Monza 2024's 2.05 s and the pooled 4.58 s: +3.46 s/car per-lap cost and +1.93 s/car state against Monza 2024, +0.92 / +1.80 against the pooled races. The per-lap part is still Monza's tow (held-out Monza over-prediction 0.12 s with the new form, 0.09–0.13 s for every covariate); see `realism_gaps.md` V8 §7.
+
 ## Reproduce
 
 - `python -m src.overtake_model`: refits and prints the rejoin table.
