@@ -148,3 +148,37 @@ The lead-lap race-time bias is +4.5 s (tolerance 5) and its MAE 7.6 s; the cause
 - **Held-out RMSE (laps within 2.5 s), prior sd none / 0.0125 / 0.025 / 0.05 / 0.1:** 2023 → 2024 0.45302 / 0.45295 / 0.45299 / 0.45405 / 0.45705; 2024 → 2023 0.43489 / 0.43481 / 0.43476 / 0.43517 / 0.43635; race CV (leave-race-out) 0.44581 / 0.44585 / 0.44604 / 0.44718 / 0.44926. The sds near the empirical-Bayes value gain under 1e-4 across seasons and lose in race CV; Monza's held-out over-prediction moves only from 0.055 / 0.157 s (2023 → 2024 / 2024 → 2023) to 0.045 / 0.152 s.
 
 So a circuit effect that holds out of sample is about 0.01 s, far too small to offset the +2.2 s that the uniform pass draw adds. Neither part is adopted; the race-time bias stays at +4.5 s.
+
+## 8. Why the optimiser stops on lap 26 (the Medium max-stint bound)
+
+After the SC-rule sweep fix the optimiser's best plan for LEC is `M-H_p26~w0n0`, a first stop on lap 26, exactly the Medium maximum of the stint bounds (Medium 10–26, Hard 13–41: `strategy_generator.setup_bounds`, the shrunk 97.5% quantile of completed Monza stints in `max_stint_laps`). In free mode many drivers' best is also M26 → H27. LEC stopped on lap 15, and Monza 2024's longest Medium stint was 21 laps (Monza 2023: 28). Four candidate causes were measured on the pooled 2023–24 laps (scripts in the session scratchpad; nothing in the model changed).
+
+**(a) Old-tyre pace at the end of stints.** Residual of the race's own pace fit (`overtake_data.fit_race_pace`, fitted on its clean-air laps) on racing laps ≥ 1.5 s behind the car ahead, Medium / Hard stints that ended in a stop:
+
+| Laps before the stop | Pooled Medium | Pooled Hard | Monza Medium | Monza Hard |
+|---|---|---|---|---|
+| last full lap | +0.154 (0.026) | +0.196 (0.028) | +0.415 (0.095) | +0.265 (0.137) |
+| 2–3 | +0.039 | +0.121 | +0.105 | −0.043 |
+| 4–6 | −0.008 | +0.081 | −0.097 | −0.021 |
+| 7–10 | −0.011 | −0.043 | −0.175 | −0.161 |
+
+- Cars are slower than the linear tyre term in the last 1–3 laps before **any** stop. The pattern is the same when the stop's timing was set by an SC or VSC rather than by the team (green laps only: last lap +0.174 (0.067), 2–3 laps +0.072, against +0.177 / +0.083 before green stops). Part of it is selection on its own: under an SC the cars on the oldest sets stop (`sc_lap_1_x_life`).
+- **It is tied to the stop, not to the tyre age.** Stints that went long show no fall-off at the ages where short stints stopped. Laps ≥ 4 before the stop, Medium ending at ≥ 22 laps: +0.112 / +0.056 / +0.006 / +0.015 / −0.046 s at tyre life 0–5 / 5–10 / 10–15 / 15–20 / 20–30. The V5 shape test (`degradation_shape_analysis.md`: linear best, no common cliff) agrees.
+- A fall-off that comes in the last laps before whatever lap the car stops costs the same for every stop lap, so it changes the number of stops, not their timing. **The tyre data do not support an earlier first stop.** At Monza 2024 the free race fit gives Medium 0.055 and Hard 0.056 s/lap with a Medium offset of +0.26 s (simulator: 0.045 / 0.052 / +0.29). With equal rates the noise-free M → H optimum is near mid-race (lap 24–25), and the bound binds only in the flat part: lap 26 is +0.05 s against lap 25 in clean air (V5).
+- Short Medium stints did not degrade faster before their stop. Residual per-stint slope over tyre life 3–12 (clean-air laps): ends ≤ 15 laps −0.043, 16–21 −0.034, ≥ 22 −0.036 s/lap per lap (se 0.02–0.03). Hard stints ending ≤ 15 laps were +0.43 s slow at tyre life 10–15, but on few laps.
+
+**(b) The SC-waiting value.** The SC/VSC hazard is fitted on 41 dry races (0.0079 SC and 0.0058 VSC calls per lap after lap 1; a circuit effect, Monza ×0.67, was not better out of sample). So the chance of a call between laps 15 and 26 is **15.2%**. With the SC stop saving 36% of the pit loss, that is about 1.4 s of expected saving for a car still out, the order of the rule's fresh gain. The hazard's season calibration (2023: 16 SCs observed against 11.2 predicted; 2024: 11 against 17.7) does not show a bias in one direction. The SC value is what pushes the plan from the clean-air optimum (25) to the bound (26), not the cause of the 11-lap gap.
+
+**(c) Undercut and track position.** Realised gain of a car that stops 1–6 laps before the car directly ahead (start gap < 3 s, green throughout), on the same laps in the real races and in 30 simulated Monza 2024 races:
+
+- **On laps with neither car on an in-lap or out-lap**, the realised gain matches the tyre model. Pooled, 5–6 laps apart: realised 3.64 s against 3.71 s predicted (excess −0.07 s, se 0.41). Simulator: 2.62 against 3.04 s.
+- **The undercut beyond the tyre model is in the in-lap / out-lap exchange.** Over the four in/out laps, the car behind gains a net +1.6 s pooled: its out-lap −18.45 s against the stayer's +19.25 s, and the stayer's in-lap costs 0.8 s more than its own. At Monza it is a net −1.4 s (7 events). The simulator gives −0.6 s at Monza.
+- So the simulator does not under-value the undercut at Monza. Real Monza undercuts gained 6.45 s (median, 3–4 laps apart, 3 events) and 5.3 s (5–6 laps, 2 events). The simulator gives 2.3 / 3.5 s with smaller pit-lane deltas, but the real Monza sample is too small to call.
+
+**(d) A soft risk instead of a hard cap.** A hazard for staying out would need a tyre-failure or cliff rate observed beyond the bound. In the data there is none: no cliff in the pooled shape fits, no fall-off at old ages in long stints, and no observed failures to fit. A soft cap would be an assumption, not a fit, so the hard cap stays. It does mark where the model extrapolates: at Monza 2024 no Medium went beyond 21 laps, and M26 is 5 laps past that, on the linear rate.
+
+**Reading.** The teams' early stops (LEC 15, VER and SAI 5 laps earlier than the plan) are not explained by old-tyre pace, the SC window or the undercut, as the lap data measure them. The free mode's common best of M26 across drivers is a test statistic for this. The model has one tyre curve for every driver, nearly symmetric around mid-race, so it sends every Medium starter to the same bound. The real early stops then come from what the lap data do not hold: a fall-off the teams expected and avoided by stopping before it (selection on stints that were never driven), or race-level team strategy. No model change.
+
+**Proposed README known-limitation text:**
+
+> - **Late first stop at the stint bound (V8).** The optimiser's best plan stops on lap 26, the Medium max-stint bound, against LEC's real lap 15 (VER and SAI also about 5 laps earlier). The Monza 2024 lap data give the Medium and the Hard the same degradation (0.055 / 0.056 s/lap, Medium +0.26 s), so the tyre time is lowest near mid-race (lap 24–26). The SC window (a 15% chance of a cheap stop between laps 15 and 26) moves the plan to the bound. No measured effect explains the teams' earlier stops: old-tyre pace in long stints shows no fall-off, the undercut matches the tyre model at Monza, and there is no failure rate to fit. Monza 2024's longest Medium stint was 21 laps, so plans beyond it rely on the linear tyre rate ([`docs/realism_gaps.md`](docs/realism_gaps.md), V8 §8).
