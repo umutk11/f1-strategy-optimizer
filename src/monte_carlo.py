@@ -1,5 +1,8 @@
 import argparse
+import math
 import os
+import pickle
+import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -136,11 +139,21 @@ def join(parts):
     return pd.concat(parts, ignore_index=True)
 
 
-def chunks(jobs, size=CHUNK_RACES):
-    # (job index, candidate, seeds) pieces of at most `size` seeds, in job order
+def chunks(jobs, size=CHUNK_RACES, workers=None):
+    # (job index, candidate, seeds) pieces of at most `size` seeds, in job
+    # order. With `workers`, a piece is also at most the races still to cut
+    # over 2 x workers (at least 1), so the pieces shrink near the end of the
+    # batch: the pool's last round is short and the workers finish together
+    # instead of waiting for a few full chunks at each stage's barrier.
+    remaining = sum(len(seeds) for _, seeds in jobs)
     for index, (candidate, seeds) in enumerate(jobs):
-        for start in range(0, len(seeds), size):
-            yield index, candidate, list(seeds[start:start + size])
+        start = 0
+        while start < len(seeds):
+            step = size if workers is None else max(1, min(size, math.ceil(remaining / (2 * workers))))
+            piece = list(seeds[start:start + step])
+            start += len(piece)
+            remaining -= len(piece)
+            yield index, candidate, piece
 
 
 class SerialRunner:
@@ -166,14 +179,27 @@ class SerialRunner:
 
 # The worker's setup, set once per process by init_worker. Windows starts
 # workers with spawn (a fresh interpreter), so the setup is sent pickled
-# through initargs instead of relying on fork-inherited globals; a custom
-# setup passed to run_monte_carlo therefore reaches the workers unchanged.
+# instead of relying on fork-inherited globals; a custom setup passed to
+# run_monte_carlo therefore reaches the workers unchanged. It goes through a
+# temporary file, not initargs: spawn writes the process object (initargs
+# included) into a small pipe that the child reads only after importing the
+# main module, so a ~35 kB setup blocked the parent ~2 s per worker and
+# 12 workers came up one after another in ~19 s instead of together in ~3 s.
 WORKER_SETUP = None
 
 
-def init_worker(setup):
+def init_worker(setup_path):
     global WORKER_SETUP
-    WORKER_SETUP = setup
+    with open(setup_path, "rb") as file:
+        WORKER_SETUP = pickle.load(file)
+
+
+def write_setup(setup):
+    # the setup pickled to a temporary file (PoolRunner.close removes it)
+    descriptor, path = tempfile.mkstemp(prefix="mc_setup_", suffix=".pkl")
+    with os.fdopen(descriptor, "wb") as file:
+        pickle.dump(setup, file, protocol=pickle.HIGHEST_PROTOCOL)
+    return path
 
 
 def worker_chunk(driver, candidate, seeds):
@@ -185,14 +211,15 @@ class PoolRunner:
     # seeds, run in any order and put back in job and seed order. A race
     # depends only on (setup, candidate, seed), so the rows equal SerialRunner's.
     def __init__(self, setup, driver, workers):
-        self.driver = driver
-        self.pool = ProcessPoolExecutor(max_workers=workers, initializer=init_worker, initargs=(setup,))
+        self.driver, self.workers = driver, workers
+        self.setup_path = write_setup(setup)
+        self.pool = ProcessPoolExecutor(max_workers=workers, initializer=init_worker, initargs=(self.setup_path,))
 
     def __call__(self, jobs, report):
         total, done = sum(len(seeds) for _, seeds in jobs), 0
         if report is not None:
             report(0, total)
-        pieces = list(chunks(jobs))
+        pieces = list(chunks(jobs, workers=self.workers))
         futures = {self.pool.submit(worker_chunk, self.driver, candidate, seeds): number
                    for number, (_, candidate, seeds) in enumerate(pieces)}
         results = [None] * len(pieces)
@@ -210,6 +237,7 @@ class PoolRunner:
     def close(self):
         # after a worker error, drop the queued chunks instead of running them
         self.pool.shutdown(cancel_futures=True)
+        Path(self.setup_path).unlink(missing_ok=True)
 
 
 def make_runner(setup, driver, workers):

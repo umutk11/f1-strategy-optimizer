@@ -222,6 +222,35 @@ def test_chunks_split_each_job_in_seed_order():
     assert list(chunks(jobs, size=10)) == [(0, a, list(range(7))), (1, b, [20, 21]), (2, a, [30, 31, 32])]
 
 
+def test_chunks_for_a_pool_shrink_near_the_end_of_the_batch():
+    a, b = "cand_a", "cand_b"
+    jobs = [(a, list(range(100))), (b, list(range(200, 230)))]
+
+    pieces = list(chunks(jobs, size=10, workers=2))
+
+    # at most the races left over 2 x workers: full chunks while >= 40 remain, then shrinking to 1
+    sizes = [len(seeds) for _, _, seeds in pieces]
+    assert sizes[:9] == [10] * 9 and max(sizes) == 10 and sizes[-1] == 1
+    assert sizes == sorted(sizes, reverse=True)
+    # every seed once, in job and seed order
+    for index, (candidate, seeds) in enumerate(jobs):
+        assert [s for i, c, part in pieces if i == index for s in part] == seeds
+        assert {c for i, c, _ in pieces if i == index} == {candidate}
+    # without workers, the plain split
+    assert [len(s) for _, _, s in chunks(jobs, size=10)] == [10] * 13
+
+
+def test_worker_setup_round_trips_through_its_file():
+    setup = SimpleNamespace(circuit={"total_laps": TOTAL_LAPS}, start_tyre_age={DRIVER: 3})
+    path = monte_carlo.write_setup(setup)
+    try:
+        monte_carlo.init_worker(path)
+        assert monte_carlo.WORKER_SETUP == setup and monte_carlo.WORKER_SETUP is not setup
+    finally:
+        monte_carlo.WORKER_SETUP = None
+        Path(path).unlink()
+
+
 def test_join_keeps_chunk_order_with_a_fresh_index():
     parts = [pd.DataFrame({"seed": [0, 1]}), pd.DataFrame({"seed": [2]})]
 
@@ -259,9 +288,12 @@ def test_pool_runner_reassembles_multi_chunk_jobs_like_the_serial_runner(monza_s
     serial = SerialRunner(monza_setup, "LEC")(jobs, lambda *r: serial_reports.append(r))
     runner = PoolRunner(monza_setup, "LEC", 2)
     try:
+        # the workers load the setup from a temporary file
+        assert Path(runner.setup_path).is_file()
         pooled = runner(jobs, lambda *r: pool_reports.append(r))
     finally:
         runner.close()
+    assert not Path(runner.setup_path).exists()
 
     assert [t["seed"].tolist() for t in pooled] == [list(range(12)), [3, 4, 5]]
     for a, b in zip(serial, pooled):
