@@ -233,6 +233,7 @@ streamlit run app/streamlit_app.py
 | `python -m src.realism` | realism scorecard: simulated races against the real race, metric by metric with tolerances ([`docs/realism.md`](docs/realism.md)) | ≈ 18 s |
 | `python -m src.race_life` | each race's own tyre life from its stops; writes `config/race_tyre_life.json` | ≈ 5 s |
 | `python -m src.start_order` | lap-1 reordering, real races against the start model; writes `data/reference/lap1_order_2023_2024.csv` (needs the OpenF1 cache) | ≈ 20 s |
+| `python -m src.sensitivity --driver LEC --scenarios 100 --workers 4` | strategy robustness (V8): re-ranks a short list of plans (the best 3, the best of each stop count, rank 1 with its first stop moved ±3 / ±6 laps) under one-at-a-time changes: SC ×0 / ×2, pit loss ±2 s, degradation ×0.8 / ×1.2, prior tyre life; writes `outputs/sensitivity_LEC.csv` ([`docs/sensitivity.md`](docs/sensitivity.md)) | ≈ 5 min |
 | `python -m src.data_processing` | rebuilds `data/processed/monza_2024_laps.csv` from `data/raw` | a few seconds |
 | `python -m src.pit_data` | downloads (cached) the 2023–2024 OpenF1 races and builds the lap and pit-stop datasets | long on the first run (API rate limit) |
 | `python -m src.overtake_data` | builds the battle dataset from the lap dataset | ≈ 2 s |
@@ -1438,6 +1439,13 @@ V7 makes the 1000-scenario `final` run cheaper without changing its answer. The 
 - **Rejected: separate random streams per purpose.** The paired comparison was the suspect for noise, but the races of two strategies on one seed already share their random numbers: per-seed race-time correlation 0.996–0.999; only the traffic draws can drift. Pre-drawn per-car traffic slots changed the paired SE by a factor of 0.95–1.02 (LEC, 6 plans, 400 seeds), so the change was not kept. The remaining paired variance is the strategies' real interaction with traffic and SC timing.
 - **Rejected: skipping the rejoin projection with a logit bound.** It was exact, but it added about 75 lines for a 2–4% gain, which was within the benchmark noise on a loaded machine.
 - **Where the races go now:** stage 1 1,360, stage 2 940, refine 450, policies 1,440, stage 3 2,460, stage 4 2,940, finalists 3,500 (5 × 700), fresh-seed check 400. Stage 4 (22%) is the next candidate for a sequential look; it cannot be replayed offline because the saved rows hold only the finalists.
+
+## Strategy robustness (V8)
+
+`src/sensitivity.py` asks the strategist's question: does the recommendation survive if an assumption is off? It does not rerun the search; it re-ranks a short list of plans from the final run on common seeds under eight setups (baseline, SC ×0 / ×2, pit loss ±2 s, degradation ×0.8 / ×1.2, the prior race tyre life), each a copy of the setup, with the optimiser's own paired ranking (`robustness(...)` is the function the dashboard can call). Run with LEC, 100 scenarios per setup, 4 workers: 7,200 races in 281 s ([`docs/sensitivity.md`](docs/sensitivity.md)).
+
+- **The plan type is robust:** a one-stop Medium → Hard with the SC/VSC call rule wins under all eight setups; the 2- and 3-stop plans stay far behind even with 20% more degradation.
+- **The pit lap is not:** under seven of eight setups the same plan with a later stop, `M-H_p26~w0n0`, ranks first. Out of sample (seeds 100–399) it beats the V7 recommendation `M-H_p20~w0n0` by 1.38 s (SE 0.30). The cause is in the search, not the model: the reactive policies were built only on the three best fixed plans after stage 2, and as fixed plans laps 20, 23 and 26 are within 0.3 s, so the SC-call rule was only tried on lap 20. A later planned stop leaves more time for an SC/VSC to make the stop cheap.
 
 ## Dashboard (Phase 10)
 
