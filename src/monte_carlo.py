@@ -28,6 +28,12 @@ PROGRESS_EVERY_S = 10.0
 # races per pool task: small enough for progress and load balance, large
 # enough that pickling and scheduling stay negligible next to ~0.1 s a race
 CHUNK_RACES = 10
+# The CLI's default process count. Throughput is flat from about 6 workers on
+# the reference laptop (i7-13620H: 6 P-cores with HT + 4 E-cores): a
+# 1200-race batch took 0.029 s per race at 4 workers, 0.019-0.025 at 6, 8, 10
+# and 12; the 1000-scenario final run took 501 s at 8 workers against
+# 512-553 s at 12. More workers only add start-up and memory.
+MAX_DEFAULT_WORKERS = 8
 # Races before the full count in the Monza/LEC quick run with reactive
 # policies (V2 reactions: 136 x 10, 47 x 20, refine 15 x 30, policies 42 x 30,
 # 23 x 60 = 5,390) and its finalists; used to project the race count of a
@@ -240,6 +246,12 @@ class PoolRunner:
         Path(self.setup_path).unlink(missing_ok=True)
 
 
+def default_workers(cpus=None):
+    # half the logical CPUs (about the physical cores), at most MAX_DEFAULT_WORKERS
+    cpus = os.cpu_count() if cpus is None else cpus
+    return max(1, min(MAX_DEFAULT_WORKERS, (cpus or 1) // 2))
+
+
 def make_runner(setup, driver, workers):
     return PoolRunner(setup, driver, workers) if workers > 1 else SerialRunner(setup, driver)
 
@@ -357,7 +369,9 @@ def main():
     parser.add_argument("--mode", choices=list(MODES), default="quick")
     parser.add_argument("--scenarios", type=int, default=None, help="overrides --mode")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--workers", type=int, default=1, help=f"processes (this machine: {os.cpu_count()} CPUs)")
+    parser.add_argument("--workers", type=int, default=default_workers(),
+                        help=f"processes (default: half the CPUs, at most {MAX_DEFAULT_WORKERS}; "
+                             f"this machine: {os.cpu_count()} CPUs)")
     parser.add_argument("--objective", choices=list(OBJECTIVES), default="time")
     parser.add_argument("--risk-weight", type=float, default=RISK_WEIGHT)
     args = parser.parse_args()

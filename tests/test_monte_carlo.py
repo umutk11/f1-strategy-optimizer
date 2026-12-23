@@ -240,6 +240,13 @@ def test_chunks_for_a_pool_shrink_near_the_end_of_the_batch():
     assert [len(s) for _, _, s in chunks(jobs, size=10)] == [10] * 13
 
 
+def test_default_workers_is_half_the_cpus_capped():
+    assert monte_carlo.default_workers(16) == 8
+    assert monte_carlo.default_workers(64) == monte_carlo.MAX_DEFAULT_WORKERS
+    assert monte_carlo.default_workers(6) == 3
+    assert monte_carlo.default_workers(1) == 1 and monte_carlo.default_workers(None) >= 1
+
+
 def test_worker_setup_round_trips_through_its_file():
     setup = SimpleNamespace(circuit={"total_laps": TOTAL_LAPS}, start_tyre_age={DRIVER: 3})
     path = monte_carlo.write_setup(setup)
