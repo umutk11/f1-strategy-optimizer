@@ -247,6 +247,31 @@ def test_default_workers_is_half_the_cpus_capped():
     assert monte_carlo.default_workers(1) == 1 and monte_carlo.default_workers(None) >= 1
 
 
+def test_pool_workers_are_capped_on_windows_only():
+    assert monte_carlo.pool_workers(100, platform="nt") == monte_carlo.WINDOWS_MAX_WORKERS == 61
+    assert monte_carlo.pool_workers(8, platform="nt") == 8
+    assert monte_carlo.pool_workers(100, platform="posix") == 100
+
+
+def test_a_pool_that_cannot_start_leaves_no_setup_file(monkeypatch):
+    written = []
+    real_write = monte_carlo.write_setup
+
+    def spy_write(setup):
+        written.append(real_write(setup))
+        return written[-1]
+
+    def failing_pool(**kwargs):
+        raise ValueError("max_workers must be <= 61")
+
+    monkeypatch.setattr(monte_carlo, "write_setup", spy_write)
+    monkeypatch.setattr(monte_carlo, "ProcessPoolExecutor", failing_pool)
+    setup = SimpleNamespace(circuit={"total_laps": TOTAL_LAPS}, start_tyre_age={DRIVER: 3})
+    with pytest.raises(ValueError):
+        PoolRunner(setup, DRIVER, 4)
+    assert len(written) == 1 and not Path(written[0]).exists()
+
+
 def test_worker_setup_round_trips_through_its_file():
     setup = SimpleNamespace(circuit={"total_laps": TOTAL_LAPS}, start_tyre_age={DRIVER: 3})
     path = monte_carlo.write_setup(setup)

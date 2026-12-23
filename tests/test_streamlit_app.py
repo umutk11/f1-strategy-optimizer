@@ -97,14 +97,15 @@ def test_run_shows_card_tables_charts_and_downloads(app):
     # the recommended plan's stint bar
     bars = [h.proto.body for h in at.get("html")]
     assert any("role='img'" in body and "pit lap" in body for body in bars), bars
-    # top-5 plans, the robustness rows (in an expander) and the final classification
-    assert len(at.dataframe) == 3
-    top, robust, timing = (frame.value for frame in at.dataframe)
-    assert "Assumption" in robust.columns
+    # top-5 plans and the final classification; the stored LEC check is of
+    # another plan than this tiny run's, so it is not shown
+    assert len(at.dataframe) == 2
+    top, timing = (frame.value for frame in at.dataframe)
+    assert any(b.label == "Test this run's plan" for b in at.button)
     assert 1 <= len(top) <= 4
     assert len(timing) == 19 and "Gap to leader" in timing.columns
-    # robustness (the stored LEC check), gap, interval, positions, stints
-    assert len(at.get("plotly_chart")) == 5
+    # gap, interval, positions, stints
+    assert len(at.get("plotly_chart")) == 4
     assert len(at.get("download_button")) == 3
 
 
@@ -130,10 +131,14 @@ def test_robustness_check_of_the_run(app):
     best = at.session_state["run"]["result"].table.iloc[0]["id"]
     assert len(summary) == len(dashboard.ASSUMPTION_NAMES)
     assert (summary["baseline_id"] == best).all() and (summary["scenarios"] == 2).all()
-    # the run's check replaces the stored one, and the button is gone
-    assert any("This run's plan" in c.value for c in at.caption)
+    # on fresh races past the search's seeds (the run's seed is 0)
+    from src import sensitivity
+    assert (summary["first_seed"] == sensitivity.fresh_start(0)).all()
+    assert any("This run's plan" in c.value and "fresh races not used in the search" in c.value for c in at.caption)
+    # the check's chart and rows, and the button is gone
     assert not any(b.label == "Test this run's plan" for b in at.button)
     assert len(at.get("plotly_chart")) == 5
+    assert len(at.dataframe) == 3
 
 
 def test_changed_settings_after_a_run_show_a_warning(app):

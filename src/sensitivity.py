@@ -12,8 +12,9 @@ Usage: python -m src.sensitivity --driver LEC --scenarios 100 --workers 4
 """
 
 import argparse
+import pickle
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
@@ -22,8 +23,8 @@ import pandas as pd
 
 from src.dashboard import strategy_candidate, with_sc_scale
 from src.models import OUTPUTS_DIR
-from src.monte_carlo import chunks, join, run_chunk
-from src.optimizer import OBJECTIVES, RISK_WEIGHT, Evaluations, rank
+from src.monte_carlo import chunks, join, pool_workers, run_chunk, start_pool
+from src.optimizer import FRESH_SCENARIOS, FRESH_SEED_OFFSET, OBJECTIVES, RISK_WEIGHT, Evaluations, rank
 from src.race_simulator import build_setup
 from src.strategy_generator import neighbours, setup_bounds, split_policy_id
 
@@ -37,6 +38,17 @@ TOP_PLANS = 3
 FIRST_STOP_SHIFTS = (-6, -3, 3, 6)
 # a gap within this many paired SEs is reported as within noise
 NOISE_SE = 2.0
+# The check runs on fresh seeds, not the search's: the short list was chosen
+# on seeds seed .. seed + n - 1, so re-racing it there favours the plan that
+# won on them (winner's curse). Fresh seeds start past the search and past
+# the fresh-seed policy check (seed + FRESH_SEED_OFFSET, FRESH_SCENARIOS seeds).
+ROBUSTNESS_SEED_OFFSET = FRESH_SEED_OFFSET + 1_000
+assert FRESH_SCENARIOS <= ROBUSTNESS_SEED_OFFSET - FRESH_SEED_OFFSET
+
+
+def fresh_start(seed=0):
+    # first seed of the check for a search run from `seed`
+    return seed + ROBUSTNESS_SEED_OFFSET
 
 
 class Perturbation(NamedTuple):
@@ -65,7 +77,7 @@ BY_NAME = {p.name: p for p in PERTURBATIONS}
 SUMMARY_COLUMNS = ["perturbation", "label", "scenarios", "best_id", "best_strategy", "best_stops",
                    "best_first_pit", "same_plan", "baseline_id", "baseline_rank", "candidates",
                    "baseline_time_gap", "baseline_time_gap_se", "baseline_score_gap", "best_mean_race_time",
-                   "sc_share", "summary"]
+                   "sc_share", "summary", "first_seed"]
 
 
 # ---------------------------------------------------------------- perturbations
@@ -145,9 +157,12 @@ WORKER_SETUP = None
 WORKER_CACHE = {}
 
 
-def init_worker(setup):
+def init_worker(setup_path):
+    # the setup from the pool's temporary file (monte_carlo.start_pool), as in
+    # monte_carlo.init_worker: initargs would make the workers start one by one
     global WORKER_SETUP
-    WORKER_SETUP = setup
+    with open(setup_path, "rb") as file:
+        WORKER_SETUP = pickle.load(file)
     WORKER_CACHE.clear()
 
 
@@ -161,12 +176,12 @@ class PerturbedPool:
     # runner_for(perturbation) is an optimizer.Evaluations runner on the
     # perturbed setup, served by one process pool
     def __init__(self, setup, driver, workers):
-        self.driver = driver
-        self.pool = ProcessPoolExecutor(max_workers=workers, initializer=init_worker, initargs=(setup,))
+        self.driver, self.workers = driver, pool_workers(workers)
+        self.pool, self.setup_path = start_pool(setup, self.workers, init_worker)
 
     def runner_for(self, perturbation):
         def run(jobs, report):
-            pieces = list(chunks(jobs))
+            pieces = list(chunks(jobs, workers=self.workers))
             futures = {self.pool.submit(worker_chunk, perturbation, self.driver, candidate, seeds): number
                        for number, (_, candidate, seeds) in enumerate(pieces)}
             results, done, total = [None] * len(pieces), 0, sum(len(seeds) for _, seeds in jobs)
@@ -184,6 +199,7 @@ class PerturbedPool:
 
     def close(self):
         self.pool.shutdown(cancel_futures=True)
+        Path(self.setup_path).unlink(missing_ok=True)
 
 
 class SerialPerturbed:
@@ -253,7 +269,7 @@ def summary_text(perturbation, row):
             f"{row['candidates']}, {speed}{noise}.")
 
 
-def summarise_tables(tables, perturbations, baseline_id):
+def summarise_tables(tables, perturbations, baseline_id, first_seed=0):
     # one row per perturbation: its best plan and where the recommendation ranks
     rows = []
     for perturbation in perturbations:
@@ -272,6 +288,7 @@ def summarise_tables(tables, perturbations, baseline_id):
             "baseline_stops": int(own["stops"]), "baseline_first_pit": first_pit(baseline_id),
         }
         row["summary"] = summary_text(perturbation, row)
+        row["first_seed"] = first_seed
         rows.append(row)
     return pd.DataFrame(rows)[SUMMARY_COLUMNS]
 
@@ -284,13 +301,16 @@ def plans_table(tables):
 
 
 def robustness(setup, driver, candidates, perturbations=PERTURBATIONS, n_scenarios=SCENARIOS, workers=1, seed=0,
-               objective="time", risk_weight=RISK_WEIGHT, log=print):
+               objective="time", risk_weight=RISK_WEIGHT, log=print, fresh=True):
     # The dashboard's entry point: candidates[0] is the recommendation; one
-    # summary row per perturbation (SUMMARY_COLUMNS). The per-plan tables
-    # are in the result's attrs["tables"].
-    tables = evaluate_perturbations(setup, driver, candidates, perturbations, n_scenarios, seed, objective,
+    # summary row per perturbation (SUMMARY_COLUMNS). `seed` is the search's
+    # first seed; with fresh (the default) the races are fresh_start(seed)
+    # onwards, which the search did not use. The per-plan tables are in the
+    # result's attrs["tables"].
+    first = fresh_start(seed) if fresh else seed
+    tables = evaluate_perturbations(setup, driver, candidates, perturbations, n_scenarios, first, objective,
                                     risk_weight, workers, log)
-    summary = summarise_tables(tables, perturbations, candidates[0].id)
+    summary = summarise_tables(tables, perturbations, candidates[0].id, first)
     summary.attrs["tables"] = tables
     return summary
 
@@ -302,7 +322,9 @@ def main():
     parser.add_argument("--driver", default="LEC")
     parser.add_argument("--circuit", default="monza")
     parser.add_argument("--scenarios", type=int, default=SCENARIOS)
-    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=0,
+                        help="the search's first seed; the check races fresh seeds from seed + "
+                             f"{ROBUSTNESS_SEED_OFFSET} on")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--objective", choices=list(OBJECTIVES), default="time")
     parser.add_argument("--table", default=None,
@@ -324,7 +346,8 @@ def main():
     perturbations = [p for p in PERTURBATIONS if p.name in args.perturbations or p.kind == "baseline"]
     print(f"{len(candidates)} plans: {', '.join(c.id for c in candidates)}")
     print(f"{len(perturbations)} setups x {len(candidates)} plans x {args.scenarios} scenarios = "
-          f"{len(perturbations) * len(candidates) * args.scenarios} races, {args.workers} workers")
+          f"{len(perturbations) * len(candidates) * args.scenarios} races on fresh seeds "
+          f"{fresh_start(args.seed)}-{fresh_start(args.seed) + args.scenarios - 1}, {args.workers} workers")
     summary = robustness(setup, args.driver, candidates, perturbations, args.scenarios, args.workers, args.seed,
                          args.objective)
     elapsed = time.perf_counter() - started

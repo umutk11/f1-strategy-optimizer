@@ -206,28 +206,27 @@ def main():
 
     st.subheader("How robust is this plan?")
     own = run.get("robustness")
-    summary = own if own is not None else dashboard.load_sensitivity(result.driver)
+    run_sc = run["settings"][3]
+    # a stored check only when it is of this very plan at the setting it was run at
+    summary = own if own is not None else dashboard.stored_check(result.driver, card["id"], run_sc)
     if summary is None:
-        st.caption("No stored check for this driver yet. Test this run's plan below: the plans near the top are "
-                   "raced again with one assumption changed at a time.")
+        st.caption("Test this run's plan: it and the plans near the top are raced again on fresh races the "
+                   "search did not use, with one assumption changed at a time.")
     else:
         st.markdown(dashboard.robustness_verdict(summary))
-        checked = summary["baseline_id"].iloc[0]
+        others = summary["candidates"].iloc[0] - 1
+        races = summary["scenarios"].iloc[0]
         if own is not None:
-            source = (f"This run's plan {checked} against {summary['candidates'].iloc[0] - 1} others near the top, "
-                      f"{summary['scenarios'].iloc[0]} races per assumption.")
+            source = f"This run's plan against {others} others near the top, {races} races per assumption"
         else:
-            source = (f"Stored check of {checked}, the full study's plan, against "
-                      f"{summary['candidates'].iloc[0] - 1} others near the top, "
-                      f"{summary['scenarios'].iloc[0]} races per assumption.")
-            if checked != card["id"]:
-                source += f" This run recommends {card['id']}: test it below."
-        st.caption(f"{source} One assumption changes at a time; every plan runs the same races.")
-        st.plotly_chart(dashboard.robustness_figure(summary), theme=None)
+            source = f"Stored check of this plan against {others} others near the top, {races} races per assumption"
+        fresh = " on fresh races not used in the search" if "first_seed" in summary else ""
+        st.caption(f"{source}{fresh}. One assumption changes at a time; every plan runs the same races.")
+        st.plotly_chart(dashboard.robustness_figure(summary, sc_factor=run_sc), theme=None)
         st.caption("Dot: the plan's average time against the best plan under that assumption. Line: two standard "
                    "errors each way. Open dot: the best, or within noise of it.")
         with st.expander("Each assumption in words"):
-            st.dataframe(dashboard.robustness_table(summary), hide_index=True,
+            st.dataframe(dashboard.robustness_table(summary, sc_factor=run_sc), hide_index=True,
                          column_config={"Gap to best (s)": st.column_config.NumberColumn(format="%+.1f"),
                                         "± SE (s)": st.column_config.NumberColumn(format="%.1f"),
                                         "In words": st.column_config.TextColumn(width="large")})
@@ -252,7 +251,8 @@ def main():
 
                 started = time.perf_counter()
                 run["robustness"] = dashboard.run_robustness(run["setup"], result.driver, result.table,
-                                                             workers=int(workers), log=log_check)
+                                                             seed=run["settings"][5], workers=int(workers),
+                                                             log=log_check)
                 bar.empty()
                 status.update(label=f"Done: {check_races:,} races in {time.perf_counter() - started:.0f} s",
                               state="complete", expanded=False)

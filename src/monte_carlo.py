@@ -212,14 +212,35 @@ def worker_chunk(driver, candidate, seeds):
     return run_chunk(WORKER_SETUP, driver, candidate, seeds)
 
 
+# ProcessPoolExecutor refuses more than 61 workers on Windows (ValueError)
+WINDOWS_MAX_WORKERS = 61
+
+
+def pool_workers(workers, platform=None):
+    # the workers a process pool can take on this platform
+    platform = os.name if platform is None else platform
+    return min(int(workers), WINDOWS_MAX_WORKERS) if platform == "nt" else int(workers)
+
+
+def start_pool(setup, workers, initializer):
+    # (pool, setup file): the setup goes to a temporary file that every worker
+    # loads in `initializer`; the file is removed if the pool cannot start
+    path = write_setup(setup)
+    try:
+        pool = ProcessPoolExecutor(max_workers=workers, initializer=initializer, initargs=(path,))
+    except BaseException:
+        Path(path).unlink(missing_ok=True)
+        raise
+    return pool, path
+
+
 class PoolRunner:
     # Process-pool runner: the batch is split into chunks of one candidate's
     # seeds, run in any order and put back in job and seed order. A race
     # depends only on (setup, candidate, seed), so the rows equal SerialRunner's.
     def __init__(self, setup, driver, workers):
-        self.driver, self.workers = driver, workers
-        self.setup_path = write_setup(setup)
-        self.pool = ProcessPoolExecutor(max_workers=workers, initializer=init_worker, initargs=(self.setup_path,))
+        self.driver, self.workers = driver, pool_workers(workers)
+        self.pool, self.setup_path = start_pool(setup, self.workers, init_worker)
 
     def __call__(self, jobs, report):
         total, done = sum(len(seeds) for _, seeds in jobs), 0

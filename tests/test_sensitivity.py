@@ -1,4 +1,5 @@
 import copy
+from pathlib import Path
 import sys
 
 import numpy as np
@@ -108,12 +109,12 @@ def fake_rows(setup, driver, candidate, seeds):
     # a large common race-to-race noise and a small per-plan offset; under an
     # SC perturbation plan A becomes the fastest
     rng = np.random.default_rng(0)
-    common = {s: v for s, v in zip(range(1000), rng.normal(0, 50, 1000))}
+    common = rng.normal(0, 50, 1000)
     offset = OFFSETS[candidate.id[0]]
     if setup.safety_car is not BASE_SC[0] and candidate.id[0] == "A":
         offset -= 2.0
     return pd.DataFrame({
-        "seed": seeds, "race_time": [4600 + common[s] + offset + 0.01 * (s % 3) for s in seeds],
+        "seed": seeds, "race_time": [4600 + common[s % 1000] + offset + 0.01 * (s % 3) for s in seeds],
         "time_vs_field": [offset + 0.01 * (s % 3) for s in seeds], "position": [2] * len(seeds),
         "traffic_s": [0.0] * len(seeds), "kind": ["green"] * len(seeds), "valid": [True] * len(seeds),
     })
@@ -147,6 +148,46 @@ def test_robustness_reports_a_changed_best(monza_setup, stub):
     assert list(summary["best_id"]) == ["BM-H_p26", "AM-H_p20"]
     assert summary.loc[1, "baseline_rank"] == 1
     assert summary.loc[1, "summary"] == "With 9x SC the best plan is still AM-H_p20 (M20 -> H33)."
+
+
+def test_robustness_races_fresh_seeds_by_default(monza_setup, stub, monkeypatch):
+    seen = []
+    real = sensitivity.evaluate_perturbations
+
+    def spy(setup, driver, candidates, perturbations, n_scenarios, seed, *args):
+        seen.append(seed)
+        return real(setup, driver, candidates, perturbations, n_scenarios, seed, *args)
+
+    monkeypatch.setattr(sensitivity, "evaluate_perturbations", spy)
+    fresh = robustness(monza_setup, "LEC", stub, PERTURBATIONS[:1], n_scenarios=5, seed=7, log=lambda *_: None)
+    same = robustness(monza_setup, "LEC", stub, PERTURBATIONS[:1], n_scenarios=5, seed=7, log=lambda *_: None,
+                      fresh=False)
+
+    start = sensitivity.fresh_start(7)
+    assert seen == [start, 7]
+    assert (fresh["first_seed"] == start).all() and (same["first_seed"] == 7).all()
+    # past a 1000-scenario search and past the fresh-seed policy check
+    assert start >= 7 + optimizer.FRESH_SEED_OFFSET + optimizer.FRESH_SCENARIOS
+    assert start > 7 + 1000
+
+
+def test_perturbed_pool_that_cannot_start_leaves_no_setup_file(monza_setup, monkeypatch):
+    import src.monte_carlo as monte_carlo
+    written = []
+    real_write = monte_carlo.write_setup
+
+    def spy_write(setup):
+        written.append(real_write(setup))
+        return written[-1]
+
+    def failing_pool(**kwargs):
+        raise ValueError("max_workers must be <= 61")
+
+    monkeypatch.setattr(monte_carlo, "write_setup", spy_write)
+    monkeypatch.setattr(monte_carlo, "ProcessPoolExecutor", failing_pool)
+    with pytest.raises(ValueError):
+        sensitivity.PerturbedPool(monza_setup, "LEC", 4)
+    assert len(written) == 1 and not Path(written[0]).exists()
 
 
 def test_evaluate_perturbations_uses_common_seeds(monza_setup, stub):
@@ -186,3 +227,5 @@ def test_pool_rows_equal_serial_rows(monza_setup):
         pool.close()
     serial = SerialPerturbed(monza_setup, "LEC").runner_for(perturbation)([(candidate, [3])], None)[0]
     pd.testing.assert_frame_equal(pooled, serial)
+    # the setup went through a temporary file, removed on close
+    assert not Path(pool.setup_path).exists()

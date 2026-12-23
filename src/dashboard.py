@@ -64,6 +64,9 @@ OPTIONAL_COLUMNS = {"time_gap_se": "± SE (s)", "scenarios": "Races", "reaction"
 # the robustness check (src.sensitivity): races per assumption when the app
 # runs it, short names for the chart, and the noise band (paired SEs)
 ROBUSTNESS_SCENARIOS = 30
+# reactive policies the V8 sweep adds at stage 2 (the SC/VSC rule on the best
+# base plan's other pit laps; 14 at Monza), for estimated_races
+SWEEP_POLICIES = 14
 ROBUSTNESS_NOISE_SE = 2.0
 ASSUMPTION_NAMES = {
     "baseline": "As modelled", "sc_x0": "No Safety Car", "sc_x2": "Safety Car x2",
@@ -124,20 +127,22 @@ def candidate_count(setup, driver, start_compound=None, bounds=None):
 
 def estimated_races(n_candidates, n_scenarios):
     # Races of a staged search (optimizer.search), scaled from the Monza run
-    # of 136 candidates: 136 x 10, 47 x 20 (+15 refined and 42 reactive
-    # policies x 30), 23 x 60, then 10 finalists on the rest, plus the best
-    # policy and its base plan on up to 200 fresh seeds
+    # of 136 candidates: 136 x 10, 47 x 20 (+15 refined, 42 reactive
+    # policies and ~14 more of the SC/VSC rule on the best plan's other pit
+    # laps (V8 sweep), all x 30), 23 x 60, then 10 finalists on the rest,
+    # plus the best policy and its base plan on up to 200 fresh seeds
     # (optimizer.fresh_policy_gain). Policies run only past 30 scenarios.
-    # A rough guide for the runtime hint only.
+    # An approximate upper bound (the sequential stages drop some finalists
+    # early), for the runtime hint only.
     n = int(n_scenarios)
     if n <= 10:
         return n_candidates * n
     if n <= 30:
         races = 1360 + 47 * (n - 10)
     elif n <= 90:
-        races = 1360 + 940 + 450 + 1260 + 23 * (n - 30) + 2 * min(n, 200)
+        races = 1360 + 940 + 450 + 1260 + SWEEP_POLICIES * 30 + 23 * (n - 30) + 2 * min(n, 200)
     else:
-        races = 5390 + 10 * (n - 90) + 2 * min(n, 200)
+        races = 5390 + SWEEP_POLICIES * 30 + 10 * (n - 90) + 2 * min(n, 200)
     return int(round(races * n_candidates / 136))
 
 
@@ -588,10 +593,19 @@ def robustness_verdict(summary):
     return f"{held}; {own}."
 
 
-def robustness_table(summary):
+def assumption_names(summary, sc_factor=1.0):
+    # short names of the summary's assumptions; the SC ones are factors on
+    # the run's own SC setting, so a run at another setting says so
+    names = summary["perturbation"].map(ASSUMPTION_NAMES).fillna(summary["label"])
+    if float(sc_factor) != 1.0:
+        names = names.where(~summary["perturbation"].eq("sc_x2"), f"Safety Car x2 (of this run's {sc_factor:g}x)")
+    return names
+
+
+def robustness_table(summary, sc_factor=1.0):
     # the summary as shown: one row per assumption
     table = pd.DataFrame({
-        "Assumption": summary["perturbation"].map(ASSUMPTION_NAMES).fillna(summary["label"]),
+        "Assumption": assumption_names(summary, sc_factor),
         "Best plan": summary["best_strategy"].map(arrow_text) + " (" + summary["best_id"] + ")",
         "Rank": (summary["baseline_rank"].astype(int).astype(str) + " of "
                  + summary["candidates"].astype(int).astype(str)),
@@ -602,11 +616,11 @@ def robustness_table(summary):
     return table.reset_index(drop=True)
 
 
-def robustness_figure(summary, noise_se=ROBUSTNESS_NOISE_SE):
+def robustness_figure(summary, noise_se=ROBUSTNESS_NOISE_SE, sc_factor=1.0):
     # The recommendation's paired gap to the best plan per assumption, with
     # whiskers of noise_se SEs: a dot near 0 whose whisker crosses it is a tie.
     # Open dots are within noise (shape, not colour only).
-    names = summary["perturbation"].map(ASSUMPTION_NAMES).fillna(summary["label"]).tolist()
+    names = assumption_names(summary, sc_factor).tolist()
     close = within_noise(summary, noise_se).tolist()
     figure = go.Figure(go.Scatter(
         x=summary["baseline_time_gap"], y=names, mode="markers",
@@ -634,14 +648,23 @@ def robustness_figure(summary, noise_se=ROBUSTNESS_NOISE_SE):
     return figure
 
 
-def run_robustness(setup, driver, table, n_scenarios=None, workers=1, log=None, perturbations=None):
-    # src.sensitivity on the run's own short list (its rank 1 first); imported
-    # here because src.sensitivity imports this module
+def run_robustness(setup, driver, table, seed=0, n_scenarios=None, workers=1, log=None, perturbations=None):
+    # src.sensitivity on the run's own short list (its rank 1 first), on
+    # fresh races the search (from `seed`) did not use; imported here because
+    # src.sensitivity imports this module
     from src import sensitivity
     candidates = sensitivity.short_list(setup, driver, table)
     return sensitivity.robustness(setup, driver, candidates, perturbations or sensitivity.PERTURBATIONS,
-                                  n_scenarios or ROBUSTNESS_SCENARIOS, workers=workers,
-                                  log=log or (lambda message: None))
+                                  n_scenarios or ROBUSTNESS_SCENARIOS, workers=workers, seed=seed,
+                                  log=log or (lambda message: None), fresh=True)
+
+
+def stored_check(driver, plan_id, sc_factor=1.0, directory=OUTPUTS_DIR):
+    # the stored check when it is of this plan at the 1x SC setting it was run at, else None
+    stored = load_sensitivity(driver, directory)
+    if stored is None or float(sc_factor) != 1.0 or stored["baseline_id"].iloc[0] != plan_id:
+        return None
+    return stored
 
 
 def robustness_races(setup, driver, table, n_scenarios=None, perturbations=None):

@@ -500,19 +500,43 @@ def test_run_robustness_passes_the_short_list_and_size(monkeypatch):
     calls = {}
     monkeypatch.setattr(sensitivity, "short_list", lambda setup, driver, table: ["rec", "other"])
 
-    def fake_robustness(setup, driver, candidates, perturbations, n_scenarios, workers=1, log=None):
-        calls.update(candidates=candidates, n=n_scenarios, workers=workers, perturbations=perturbations)
+    def fake_robustness(setup, driver, candidates, perturbations, n_scenarios, workers=1, seed=0, log=None,
+                        fresh=False):
+        calls.update(candidates=candidates, n=n_scenarios, workers=workers, perturbations=perturbations,
+                     seed=seed, fresh=fresh)
         log("baseline: done")
         return "summary"
 
     monkeypatch.setattr(sensitivity, "robustness", fake_robustness)
     lines = []
-    assert dashboard.run_robustness("setup", "LEC", "table", workers=4, log=lines.append) == "summary"
+    assert dashboard.run_robustness("setup", "LEC", "table", seed=12, workers=4, log=lines.append) == "summary"
+    # the run's seed, on fresh races past the search
+    assert calls["seed"] == 12 and calls["fresh"] is True
     assert calls["candidates"] == ["rec", "other"]
     assert calls["n"] == dashboard.ROBUSTNESS_SCENARIOS and calls["workers"] == 4
     assert calls["perturbations"] == sensitivity.PERTURBATIONS
     assert lines == ["baseline: done"]
     assert set(dashboard.ASSUMPTION_NAMES) == {p.name for p in sensitivity.PERTURBATIONS}
+
+
+def test_stored_check_only_for_the_same_plan_at_1x(tmp_path):
+    summary = sensitivity_summary([1.0], [0.5], [2])
+    summary.to_csv(dashboard.sensitivity_path("LEC", tmp_path), index=False)
+
+    assert dashboard.stored_check("LEC", "M-H_p20~w0n0", 1.0, tmp_path) is not None
+    assert dashboard.stored_check("LEC", "M-H_p24", 1.0, tmp_path) is None
+    assert dashboard.stored_check("LEC", "M-H_p20~w0n0", 1.5, tmp_path) is None
+    assert dashboard.stored_check("VER", "M-H_p20~w0n0", 1.0, tmp_path) is None
+
+
+def test_assumption_names_follow_the_run_sc_setting():
+    summary = sensitivity_summary([0.0, 0.5, 1.0], [0.0, 0.4, 0.4], [1, 2, 2])
+
+    assert dashboard.assumption_names(summary).tolist() == ["As modelled", "No Safety Car", "Safety Car x2"]
+    names = dashboard.assumption_names(summary, 1.5).tolist()
+    assert names == ["As modelled", "No Safety Car", "Safety Car x2 (of this run's 1.5x)"]
+    assert dashboard.robustness_table(summary, 1.5)["Assumption"].tolist() == names
+    assert list(dashboard.robustness_figure(summary, sc_factor=1.5).data[0].y) == names
 
 
 def test_results_csv_round_trips(stub_result):
@@ -748,11 +772,13 @@ def test_estimated_races_follows_the_monza_stages():
     # 136 x 10, 47 x 20 (+15 refined and 42 policies x 30), 23 x 60, then 10
     # finalists, plus the best policy and its base plan on up to 200 fresh seeds
     assert dashboard.estimated_races(136, 30) == 1360 + 47 * 20
-    assert dashboard.estimated_races(136, 90) == 1360 + 940 + 450 + 1260 + 23 * 60 + 180 == 5570
-    assert dashboard.estimated_races(136, 100) == 5390 + 10 * 10 + 200 == 5690
-    assert dashboard.estimated_races(136, 1000) == 5390 + 10 * 910 + 400 == 14_890
+    # policies (and the V8 sweep's ~14 SC-rule policies) x 30 from 31 scenarios
+    sweep = dashboard.SWEEP_POLICIES * 30
+    assert dashboard.estimated_races(136, 90) == 1360 + 940 + 450 + 1260 + sweep + 23 * 60 + 180 == 5990
+    assert dashboard.estimated_races(136, 100) == 5390 + sweep + 10 * 10 + 200 == 6110
+    assert dashboard.estimated_races(136, 1000) == 5390 + sweep + 10 * 910 + 400 == 15_310
     # in proportion to the candidates
-    assert dashboard.estimated_races(68, 1000) == 14_890 // 2
+    assert dashboard.estimated_races(68, 1000) == 15_310 // 2
 
 
 def test_estimated_races_grows_with_the_scenario_count():
