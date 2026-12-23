@@ -7,7 +7,7 @@ import pandas as pd
 
 from src.models import FINISHED, OUTPUTS_DIR
 from src.race_simulator import build_setup, race_kind, simulate_race, strategy_text
-from src.strategy import as_stints
+from src.strategy import as_stints, extrapolation_text, fitted_race_tyre_life, parse_strategy_text
 from src.strategy_generator import (
     PIT_LAP_STEP,
     POLICY_GRID,
@@ -468,12 +468,18 @@ def plan_text(row):
     return f"{row['strategy']}, {reaction}"
 
 
-def explain(driver, table, by_kind, objective, n_scenarios):
+def explain(driver, table, by_kind, objective, n_scenarios, observed=None):
+    # observed: the oldest set per compound in the race data (strategy.
+    # observed_tyre_life); None = the fitted race's, {} = no extrapolation note
     best = table.iloc[0]
     lines = [f"{driver}: {best['id']} ({plan_text(best)}) ranks first of {len(table)} finalists over "
              f"{n_scenarios} scenarios on the {objective} score: mean race time {best['mean_race_time']:.1f} s, "
              f"mean position {best['mean_position']:.2f}, P(win) {100 * best['p_win']:.0f}%, "
              f"P(podium) {100 * best['p_podium']:.0f}%."]
+    extrapolated = extrapolation_text(parse_strategy_text(best["strategy"]),
+                                      fitted_race_tyre_life() if observed is None else observed)
+    if extrapolated:
+        lines.append(f"{extrapolated[0].upper()}{extrapolated[1:]}.")
     base_id, reaction = split_policy_id(best["id"])
     base = table[table["id"].eq(base_id)]
     if reaction is not None and pd.notna(best.get("fresh_gain_s", np.nan)):

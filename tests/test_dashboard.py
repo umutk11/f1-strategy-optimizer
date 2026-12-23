@@ -395,6 +395,40 @@ def test_stint_bar_html_writes_every_stint_and_pit_lap():
     assert "Medium laps 1 to 21; then Hard laps 22 to 50; then Soft (+1) laps 51 to 53" in bar
 
 
+def test_stint_bar_html_hatches_the_laps_past_the_race_data():
+    observed = {"MEDIUM": 21, "HARD": 43}
+    plain = dashboard.stint_bar_html([("MEDIUM", 21), ("HARD", 32)], 53, observed)
+    late = dashboard.stint_bar_html([("MEDIUM", 26), ("HARD", 27)], 53, observed)
+
+    assert dashboard.EXTRAPOLATED_HATCH not in plain and "beyond the race data" not in plain
+    assert late.count(dashboard.EXTRAPOLATED_HATCH) == 1
+    # laps 22-26 of the Medium stint: from 21/26 of the segment on, named in text too
+    assert f"left:{100 * 21 / 26:.2f}%" in late
+    assert "Medium laps 1 to 26, laps 22 to 26 beyond the race data" in late
+    assert "laps 22-26 beyond the race data (21-lap Medium stints at most)" in late
+    # without observed lengths nothing is hatched
+    assert dashboard.EXTRAPOLATED_HATCH not in dashboard.stint_bar_html([("MEDIUM", 26), ("HARD", 27)], 53)
+
+
+def test_stint_bar_html_hatches_a_used_set_from_its_age():
+    bar = dashboard.stint_bar_html([("MEDIUM", 20, 3), ("HARD", 33)], 53, {"MEDIUM": 21})
+    # 3 laps old at the start: past 21 laps from its 19th lap (race lap 19)
+    assert "laps 19-20 beyond the race data" in bar
+
+
+def test_card_flags_a_stint_past_the_race_data(stub_result):
+    table = stub_result.table.copy()
+    table.loc[table.index[0], "strategy"] = "M26 -> H27"
+    result = MonteCarloResult(**{**vars(stub_result), "table": table})
+
+    card = dashboard.best_strategy_card(result, observed={"MEDIUM": 21, "HARD": 43})
+    assert [s[1].compound for s in card["extrapolated"]] == ["MEDIUM"]
+    assert card["extrapolation_note"] == ("Its Medium stint of 26 laps on the set is longer than any Medium stint "
+                                          "in the race data (21): the tyre model is extrapolated there.")
+    inside = dashboard.best_strategy_card(result, observed={"MEDIUM": 30, "HARD": 43})
+    assert inside["extrapolated"] == [] and inside["extrapolation_note"] == ""
+
+
 def test_style_timing_table_highlights_the_target_row(natural_race):
     table = dashboard.final_timing_table(natural_race)
     plain = dashboard.style_timing_table(table).to_html()

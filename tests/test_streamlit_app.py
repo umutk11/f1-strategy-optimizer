@@ -97,6 +97,10 @@ def test_run_shows_card_tables_charts_and_downloads(app):
     # the recommended plan's stint bar
     bars = [h.proto.body for h in at.get("html")]
     assert any("role='img'" in body and "pit lap" in body for body in bars), bars
+    # the extrapolation note is shown exactly when a stint of the plan runs past the race data
+    card = dashboard.best_strategy_card(at.session_state["run"]["result"])
+    noted = any("the tyre model is extrapolated there" in c.value for c in at.caption)
+    assert noted == bool(card["extrapolated"])
     # top-5 plans and the final classification; the stored LEC check is of
     # another plan than this tiny run's, so it is not shown
     assert len(at.dataframe) == 2

@@ -1,7 +1,10 @@
+import re
+from functools import lru_cache
 from typing import NamedTuple
 
 import pandas as pd
 
+from src.models import PROCESSED_LAPS_PATH
 from src.pit_data import DRY_COMPOUNDS, LAPS_PATH, WET_COMPOUNDS
 from src.pit_decision import (
     circuit_max_stint_laps,
@@ -26,6 +29,54 @@ class Stint(NamedTuple):
 
 def as_stints(strategy):
     return [Stint(*stint) for stint in strategy]
+
+
+STINT_TEXT = re.compile(r"([A-Z])(\d+)(?:\(\+(\d+)\))?")
+COMPOUND_BY_LETTER = {c[0]: c for c in DRY_COMPOUNDS}
+
+
+def parse_strategy_text(text):
+    # the stints of race_simulator.strategy_text ("M21(+1) -> H32")
+    return [Stint(COMPOUND_BY_LETTER[letter], int(laps), int(age or 0))
+            for letter, laps, age in STINT_TEXT.findall(str(text))]
+
+
+def observed_tyre_life(laps):
+    # the oldest set (TyreLife, laps on the set) per compound in a race's laps:
+    # how far the tyre data the pace model was fitted on reach
+    life = laps.dropna(subset=["Compound", "TyreLife"]).groupby("Compound")["TyreLife"].max()
+    return {compound: int(value) for compound, value in life.items()}
+
+
+@lru_cache(maxsize=1)
+def fitted_race_tyre_life():
+    # observed_tyre_life of the race the simulator is fitted on (Monza 2024:
+    # Medium 21, Hard 43 laps); {} without the lap file
+    if not PROCESSED_LAPS_PATH.exists():
+        return {}
+    return observed_tyre_life(pd.read_csv(PROCESSED_LAPS_PATH, usecols=["Compound", "TyreLife"]))
+
+
+def stints_beyond_observed(strategy, observed):
+    # (stint number from 1, stint, its age at the end, the oldest observed set
+    # of its compound) for each stint whose set ends older than any set of
+    # that compound in the race data: the tyre model is extrapolated there
+    beyond = []
+    for number, stint in enumerate(as_stints(strategy), start=1):
+        limit = observed.get(stint.compound)
+        if limit is not None and stint.start_age + stint.laps > limit:
+            beyond.append((number, stint, stint.start_age + stint.laps, limit))
+    return beyond
+
+
+def extrapolation_text(strategy, observed):
+    # one sentence on the stints past the race data, "" when there are none
+    parts = [f"its {stint.compound.title()} stint of {age} laps on the set is longer than any "
+             f"{stint.compound.title()} stint in the race data ({limit})"
+             for _, stint, age, limit in stints_beyond_observed(strategy, observed)]
+    if not parts:
+        return ""
+    return " and ".join(parts) + ": the tyre model is extrapolated there"
 
 
 def pit_laps(strategy):

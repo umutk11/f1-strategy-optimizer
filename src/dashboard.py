@@ -14,7 +14,13 @@ from src.optimizer import TOP, plan_text
 from src.pace_model import CIRCUITS_PATH
 from src.race_simulator import simulate_race, strategy_text
 from src.safety_car import KINDS, MAX_HAZARD, race_summary
-from src.strategy import as_stints
+from src.strategy import (
+    as_stints,
+    extrapolation_text,
+    fitted_race_tyre_life,
+    parse_strategy_text,
+    stints_beyond_observed,
+)
 from src.strategy_generator import Candidate, generate_strategies, make_candidate, setup_bounds, split_policy_id
 
 
@@ -190,7 +196,13 @@ def near_tie_text(count):
             f"inside the simulation's noise: a near tie")
 
 
-def best_strategy_card(result):
+def extrapolation_note(strategy, observed=None):
+    # the dashboard's one-line caution when a stint runs past the race data, or ""
+    text = extrapolation_text(parse_strategy_text(strategy), fitted_race_tyre_life() if observed is None else observed)
+    return f"{text[0].upper()}{text[1:]}." if text else ""
+
+
+def best_strategy_card(result, observed=None):
     best = result.table.iloc[0]
     ties = near_tie_count(result)
     if len(result.table) == 1:
@@ -216,6 +228,10 @@ def best_strategy_card(result):
         "p_top10": float(best["p_top10"]),
         "explanation": explanation,
         "near_ties": ties,
+        # stints past the oldest set of their compound in the race data
+        "extrapolated": stints_beyond_observed(parse_strategy_text(best["strategy"]),
+                                               fitted_race_tyre_life() if observed is None else observed),
+        "extrapolation_note": extrapolation_note(best["strategy"], observed),
     }
 
 
@@ -291,11 +307,18 @@ def stint_segments(stints, total_laps=None):
     return segments
 
 
-def stint_bar_html(stints, total_laps=None):
+# faint stripes over the laps of a set older than any set in the race data
+EXTRAPOLATED_HATCH = "repeating-linear-gradient(135deg, rgba(28,30,36,.16) 0 2px, transparent 2px 7px)"
+
+
+def stint_bar_html(stints, total_laps=None, observed=None):
     # The plan as one bar: a compound-coloured segment per stint, sized by its
     # laps, with the compound and laps written in it (not colour only) and the
-    # pit laps under the joins. Inline styles: st.html keeps them.
+    # pit laps under the joins. With observed (the oldest set per compound in
+    # the race data), the laps of a stint past it are hatched and named in the
+    # label. Inline styles: st.html keeps them.
     segments = stint_segments(stints, total_laps)
+    observed = observed or {}
     parts, ticks, spoken = [], [], []
     for i, seg in enumerate(segments):
         name = COMPOUND_NAMES.get(seg["compound"], seg["compound"].title())
@@ -305,12 +328,23 @@ def stint_bar_html(stints, total_laps=None):
         wide = seg["share"] >= 0.18
         label = (f"<span><strong>{name}{used}</strong>&nbsp;&nbsp;{seg['laps']} laps</span>" if wide
                  else f"<span><strong>{name[0]}{seg['laps']}</strong></span>")
+        limit = observed.get(seg["compound"])
+        hatch, title, said = "", f"{name}{used}: laps {seg['start']}-{seg['end']}", ""
+        if limit is not None and seg["start_age"] + seg["laps"] > limit:
+            # the first race lap of the stint on a set older than `limit`
+            first = seg["start"] + max(limit - seg["start_age"], 0)
+            left = 100 * (first - seg["start"]) / seg["laps"]
+            hatch = (f"<div style='position:absolute;top:0;bottom:0;left:{left:.2f}%;right:0;"
+                     f"background:{EXTRAPOLATED_HATCH}'></div>")
+            title += f"; laps {first}-{seg['end']} beyond the race data ({limit}-lap {name} stints at most)"
+            said = f", laps {first} to {seg['end']} beyond the race data"
         parts.append(
-            f"<div title='{name}{used}: laps {seg['start']}-{seg['end']}' style='flex:{seg['laps']} 1 0;"
+            f"<div title='{title}' style='flex:{seg['laps']} 1 0;position:relative;"
             f"background:{background};color:{colour};padding:0 .75rem;display:flex;align-items:center;"
             f"white-space:nowrap;overflow:hidden;font-size:.9rem;"
-            f"box-shadow:inset 0 0 0 1px rgba(28,30,36,.16)'>{label}</div>")
-        spoken.append(f"{name}{used} laps {seg['start']} to {seg['end']}")
+            f"box-shadow:inset 0 0 0 1px rgba(28,30,36,.16)'>{hatch}"
+            f"<span style='position:relative'>{label}</span></div>")
+        spoken.append(f"{name}{used} laps {seg['start']} to {seg['end']}{said}")
         if i < len(segments) - 1:
             left = 100 * seg["end"] / segments[-1]["end"]
             ticks.append(f"<span style='position:absolute;left:{left:.2f}%;transform:translateX(-50%)'>"

@@ -149,7 +149,10 @@ def main():
     with st.container(border=True):
         st.subheader(f"Recommended plan for {result.driver}: {dashboard.arrow_text(card['strategy'])}")
         st.html(dashboard.stint_bar_html(dashboard.strategy_stints(run["setup"], result.driver, card["id"]),
-                                         run["setup"].circuit["total_laps"]))
+                                         run["setup"].circuit["total_laps"], dashboard.fitted_race_tyre_life()))
+        if card["extrapolation_note"]:
+            # hatched on the bar: laps on a set older than any in the race data
+            st.caption(f":material/info: {card['extrapolation_note']} Hatched on the bar.")
         if card["near_ties"]:
             st.badge(f"Near tie with {card['near_ties']} other plan{'s' if card['near_ties'] > 1 else ''}",
                      icon=":material/drag_handle:", color="violet", help=NEAR_TIE_HELP)

@@ -112,3 +112,46 @@ def test_pit_log_from_the_race_state_converts():
     stints = strategy_from_pit_log("AAA", "MEDIUM", 53, [car.pending_stop])
 
     assert stints == [Stint("MEDIUM", 20), Stint("HARD", 33, 2)]
+
+
+# ---------------------------------------------------------------- tyre data reach (V8)
+
+from src import strategy as strategy_module  # noqa: E402
+from src.race_simulator import strategy_text  # noqa: E402
+
+
+def test_parse_strategy_text_round_trips():
+    stints = [Stint("MEDIUM", 21, 1), Stint("HARD", 19), Stint("HARD", 13)]
+    assert strategy_module.parse_strategy_text(strategy_text(stints)) == stints
+    assert strategy_module.parse_strategy_text("M26 -> H27") == [Stint("MEDIUM", 26), Stint("HARD", 27)]
+
+
+def test_observed_tyre_life_is_the_oldest_set_per_compound():
+    laps = pd.DataFrame({"Compound": ["MEDIUM", "MEDIUM", "HARD", "HARD", None],
+                         "TyreLife": [3.0, 21.0, 43.0, None, 50.0]})
+    assert strategy_module.observed_tyre_life(laps) == {"MEDIUM": 21, "HARD": 43}
+
+
+def test_fitted_race_tyre_life_at_monza_2024():
+    life = strategy_module.fitted_race_tyre_life()
+    assert life["MEDIUM"] == 21 and life["HARD"] == 43
+
+
+def test_stints_beyond_observed_count_the_age_at_the_end_of_the_set():
+    observed = {"MEDIUM": 21, "HARD": 43}
+
+    assert strategy_module.stints_beyond_observed([("MEDIUM", 21), ("HARD", 32)], observed) == []
+    beyond = strategy_module.stints_beyond_observed([("MEDIUM", 26), ("HARD", 27)], observed)
+    assert beyond == [(1, Stint("MEDIUM", 26), 26, 21)]
+    # a used set: 20 laps on a set that had 2 already is 22 laps old at the end
+    assert strategy_module.stints_beyond_observed([("MEDIUM", 20, 2), ("HARD", 33)], observed)[0][2] == 22
+    # a compound without data is not flagged
+    assert strategy_module.stints_beyond_observed([("SOFT", 30)], observed) == []
+
+
+def test_extrapolation_text():
+    observed = {"MEDIUM": 21, "HARD": 43}
+    assert strategy_module.extrapolation_text([("MEDIUM", 21), ("HARD", 32)], observed) == ""
+    assert strategy_module.extrapolation_text([("MEDIUM", 26), ("HARD", 27)], observed) == (
+        "its Medium stint of 26 laps on the set is longer than any Medium stint in the race data (21): "
+        "the tyre model is extrapolated there")

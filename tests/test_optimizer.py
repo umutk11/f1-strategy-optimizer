@@ -492,6 +492,18 @@ def test_explain_names_the_best_and_the_best_other_stop_count(fake):
     assert "The runner-up, M-H-H_p9-18" in text
 
 
+def test_explain_flags_a_stint_past_the_race_data(fake):
+    finalists, evaluations, seeds = ranked_example(fake)
+    table = rank(finalists, evaluations, seeds, "time", 0.0)
+    note = "Its Medium stint of 12 laps on the set is longer than any Medium stint in the race data (10)"
+
+    assert note in explain(DRIVER, table, {}, "time", len(seeds), observed={"MEDIUM": 10})
+    assert "extrapolated" not in explain(DRIVER, table, {}, "time", len(seeds), observed={"MEDIUM": 12})
+    assert "extrapolated" not in explain(DRIVER, table, {}, "time", len(seeds), observed={})
+    # by default, the fitted race's (Medium 21 laps): M12 is inside it
+    assert "extrapolated" not in explain(DRIVER, table, {}, "time", len(seeds))
+
+
 def test_explain_without_another_stop_count(fake):
     finalists, evaluations, seeds = ranked_example(fake)
     two_stops = [c for c in finalists if c.stops == 2]
