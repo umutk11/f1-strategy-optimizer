@@ -490,13 +490,14 @@ def test_rules_that_never_fire_replay_the_v2_policy_byte_identically(monza, seed
 
 
 def test_undercut_attempt_fires_when_projected_ahead(monza, target_features):
-    # seed 10 (green), LEC plans lap 25 (window 4): on lap 21 the projection
-    # puts it 1.4 s ahead of the car ahead after that car's stop
+    # seed 13 (green), LEC plans lap 25 (window 4): on lap 21 the projection
+    # puts it 0.47 s ahead of the car ahead after that car's stop (seed 10
+    # until the V8 follow model, docs/realism_gaps.md)
     setup, _ = monza
     base = plan(setup, ("MEDIUM", "HARD"), (25,))
-    assert stop_laps(run(setup, base, 10, neutralisations=[])) == [25]
+    assert stop_laps(run(setup, base, 13, neutralisations=[])) == [25]
 
-    attempted = run(setup, policy(base, Reaction(window=4, undercut_attempt=0.0)), 10, neutralisations=[])
+    attempted = run(setup, policy(base, Reaction(window=4, undercut_attempt=0.0)), 13, neutralisations=[])
     margin = value(target_features[21], "undercut_projected_margin_s")
     assert margin > 0
     assert all(value(target_features[lap], "undercut_projected_margin_s") <= 0 for lap in (19, 20))
@@ -504,7 +505,7 @@ def test_undercut_attempt_fires_when_projected_ahead(monza, target_features):
 
     target_features.clear()
     threshold = margin + 0.01
-    not_enough = run(setup, policy(base, Reaction(window=4, undercut_attempt=threshold)), 10, neutralisations=[])
+    not_enough = run(setup, policy(base, Reaction(window=4, undercut_attempt=threshold)), 13, neutralisations=[])
     (lap,) = stop_laps(not_enough)
     assert value(target_features[21], "undercut_projected_margin_s") == margin
     # not on lap 21; a later attempt only where the margin clears the threshold
@@ -513,13 +514,14 @@ def test_undercut_attempt_fires_when_projected_ahead(monza, target_features):
 
 
 def test_avoid_traffic_waits_for_clear_air(monza, target_features):
-    # seed 4 (green), LEC plans lap 21: a stop on lap 21 rejoins in traffic
-    # (projected cost 0.84 s, no clear air), one a lap later in clear air
+    # seed 38 (green), LEC plans lap 21: a stop on lap 21 rejoins in traffic
+    # (projected cost 2.56 s, no clear air), one a lap later in clear air
+    # (seed 4 until the V8 follow model, docs/realism_gaps.md)
     setup, _ = monza
     base = plan(setup, ("MEDIUM", "HARD"), (21,))
-    assert stop_laps(run(setup, base, 4, neutralisations=[])) == [21]
+    assert stop_laps(run(setup, base, 38, neutralisations=[])) == [21]
 
-    waited = run(setup, policy(base, Reaction(window=4, avoid_traffic=0.5)), 4, neutralisations=[])
+    waited = run(setup, policy(base, Reaction(window=4, avoid_traffic=0.5)), 38, neutralisations=[])
     planned = target_features[21]
     cost = value(planned, "rejoin_traffic_cost_s")
     assert cost > 0.5
@@ -529,7 +531,7 @@ def test_avoid_traffic_waits_for_clear_air(monza, target_features):
     assert stop_laps(waited) == [22]
 
     target_features.clear()
-    cheap = run(setup, policy(base, Reaction(window=4, avoid_traffic=cost + 0.01)), 4, neutralisations=[])
+    cheap = run(setup, policy(base, Reaction(window=4, avoid_traffic=cost + 0.01)), 38, neutralisations=[])
     assert stop_laps(cheap) == [21]
 
 

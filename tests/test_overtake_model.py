@@ -354,3 +354,30 @@ def test_sampled_gaps_follow_the_quantiles():
     draws = np.array([sample_gap(PASS_GAP_QUANTILES_S, rng) for _ in range(20000)])
     assert draws.min() >= PASS_GAP_QUANTILES_S[0] and draws.max() <= PASS_GAP_QUANTILES_S[-1]
     assert np.median(draws) == pytest.approx(np.interp(0.5, GAP_LEVELS, PASS_GAP_QUANTILES_S), abs=0.03)
+
+
+def test_shoulder_fit_recovers_a_planted_pooled_slipstream_level():
+    # equal-pace followers 1-2.5 s back lose time at every circuit (V8): the
+    # pooled slipstream level is fitted in place of the reference and reaches
+    # the circuit's parameters; a model without it keeps a level of 0
+    laps = synthetic_circuit_laps()
+    laps["time_lost_s"] += 0.12 * np.clip(1 - laps["gap_s"] / 2.5, 0, 1)
+    fitted = fit_circuit_follow_model(laps, SYNTHETIC_FEATURES, "full_throttle_share", shoulder=True)
+    assert fitted["slipstream_base_s"] == pytest.approx(0.12, abs=0.03)
+    assert fitted["slipstream_per_sd_s"] == pytest.approx(PLANTED_FOLLOW["slipstream_per_sd_s"], abs=0.05)
+    assert fitted["dirty_air_s"] == pytest.approx(PLANTED_FOLLOW["dirty_air_s"], abs=0.05)
+    middle = circuit_follow_params(fitted, "Middle", 2024, SYNTHETIC_FEATURES)
+    assert middle["slipstream_s"] == pytest.approx(fitted["slipstream_base_s"], abs=1e-9)
+    assert follow_loss(1.5, 0.0, 0.0, middle) == pytest.approx(fitted["slipstream_base_s"] * 0.4)
+    without = fit_circuit_follow_model(laps, SYNTHETIC_FEATURES, "full_throttle_share")
+    assert "slipstream_base_s" not in without
+    assert circuit_follow_params(without, "Middle", 2024, SYNTHETIC_FEATURES)["slipstream_s"] == pytest.approx(0, abs=1e-12)
+
+
+def test_saved_follow_model_has_the_pooled_slipstream_level():
+    # V8: an equal-pace car 1.5 s back at the average circuit loses time
+    # (held-out laps there lost 0.05-0.10 s more than the model without it)
+    follow = load_overtake_model()["follow"]
+    assert 0.05 < follow["slipstream_base_s"] < 0.25
+    average = circuit_follow_params(follow, "Nowhere", 2024, load_circuit_features())
+    assert follow_loss(1.5, 0.0, 0.0, average) > 0

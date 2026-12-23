@@ -57,3 +57,66 @@ In the full simulator (40 green races) the one-stop share moves from 61% to **46
 ## Effect on the other checks
 
 All 22 scorecard checks stay in tolerance. The lead-lap race-time bias moves from +0.0 to +3.0 s and its MAE from 5.3 to 6.6 s, because there are more two-stoppers. The SC/VSC stop shares do not move beyond their noise.
+
+# V8: the remaining gaps, measured again
+
+Scratch scripts were one-off again; the adopted part is in `src/overtake_model.py` (`choose_shoulder_term`) and `config/overtake_model.json`. All simulator numbers are seeded green races of Monza 2024 (20 unless stated), the real ones the battle dataset (`data/processed/overtake_battles_2023_2024.csv.gz`, 45 races).
+
+## 1. Not the strategy split (tested, rejected)
+
+The open lead of V6 was that real teams split equal-pace pairs onto different stop counts and the simulator does not. Test: every car runs its **real** Monza 2024 strategy (pit laps and compounds forced, `backtest.real_strategies`). Front-6 close laps: **79.9** against 79.5 with the pit model's strategies; early passes 12.9 against 13.4. The stop plans are not the cause, so no team-level decision layer was built.
+
+## 2. Where the excess is
+
+- **Behind whom.** Of the front 6's close laps (V8 model, 68.0 per race; real 36), **41.2 are behind another top-6 car** (real 33) and **26.7 behind a car outside the top 6** (real 3): RUS 8.4, PER 7.8, ALB 2.6, spread over the race, with the front car faster by a median 0.66 s/lap. Over the 43 real races the split is 23.4 inside (sd 14.3) and 15.0 outside (sd 11.3, max 47), so Monza 2024's 3 outside laps are in its lowest decile.
+- **Lap 1.** With every car's real lap-1 time forced, the outside laps halve (13.2: RUS 4.6, PER 3.2) and the total is 60.6. RUS (grid 3, real P7 after lap 1) is half of it, as V6 found for the early passes.
+- **Not a too-tight front group.** The simulated top 6 spread more than the real one (P1–P6 at lap 14: 23.5 s against 10.4 s; median neighbour gap 2.9 s against 1.5 s): they spread by being held up by the midfield.
+- **Battle mix.** Same-age, moderately faster followers (0.1–0.6 s/lap) within 1.5 s: 98 battle laps per race against 47 pooled and 31 at Monza 2024 (same tyre age ±1 lap: 58 against 26 pooled). Per-state pass rates are close to the data (0.5–1 s back, 0.3–0.6 s/lap faster: 0.067 against 0.102 pooled; 1+ s/lap faster: 0.387 against 0.298).
+- **Not sensitive to the dynamics' knobs** (16 races, V8 follow model; front close laps / close laps after lap 10 / passes / early passes / first stop):
+
+  | Change | Front close | Close, lap > 10 | Passes | Early | First stop |
+  |---|---|---|---|---|---|
+  | none | 67.1 | 132 | 32.1 | 13.3 | 18 |
+  | no lap noise | 77.6 | 139 | 26.8 | 8.2 | 19 |
+  | lap noise × 1.5 | 67.7 | 134 | 37.0 | 15.2 | 18 |
+  | no driver degradation slope | 70.9 | 143 | 34.5 | 13.4 | 18 |
+  | pass probability × 1.5 | 62.5 | 116 | 39.9 | 17.4 | 18 |
+  | follow share × 0.8 | 70.5 | 133 | 37.8 | 14.8 | 18 |
+  | tow share × 0.5 | 69.9 | 127 | 33.6 | 13.2 | 18 |
+
+  Even a race without any lap noise has 78 close laps: the excess is the race's structure (who meets whom after the start and the stops), not the per-lap dynamics.
+- **Pace definitions agree.** On the real Monza 2024 battle laps, the simulator's pace model and the battle data's race-pace fit give the same pace advantage (mean difference within 0.06 s for every compound pair with more than 10 laps); the early fast-follower share on those real laps is 14% with the data's pace and 6% with the simulator's.
+
+## 3. The follow model's dropped reference (adopted)
+
+**Mechanism.** The follow fit (`follow_least_squares`) has a constant column, documented as the bias of the pace estimate and dropped by `follow_loss`. But the validation (`follow_scores`) scored the model *with* it (+0.037 s on every held-up lap), so the simulator ran a model that was never validated. The constant is not a pace bias: the expected pace is fitted on the race's clean-air laps, and the held-out residual of the model as simulated is 0.00 s at 3.5–5 s back. It is a loss at 1–2.5 s that the 1 s dirty-air ramp cannot hold: held-out laps there lose 0.05–0.10 s more than predicted (race CV: +0.095 s at 1–1.5 s, +0.067 at 1.5–2, +0.048 at 2–2.5; equal-pace laps +0.106 / +0.074).
+
+**Change.** The constant is replaced by a pooled level of the existing 2.5 s slipstream ramp (`slipstream_base_s`, one new coefficient, least squares on the same held-up laps); there is no reference any more. Rule set before the run, as for the rejoin term: kept only if it beats the model as simulated in race CV, cross-season and leave-circuit-out (RMSE on held-up laps within 2.5 s).
+
+| Scheme | As simulated (reference dropped) | With the pooled level | Validated V3 model (with reference) |
+|---|---|---|---|
+| race CV | 0.4484 (bias +0.053 s) | **0.4458** (+0.008) | 0.4455 (+0.016) |
+| cross-season | 0.4477 (+0.055) | **0.4447** (+0.010) | 0.4447 (+0.018) |
+| leave-circuit-out | 0.4493 (+0.054) | **0.4467** (+0.009) | 0.4465 (+0.017) |
+
+The pooled level matches the validated model's RMSE without its bias at 2.5–5 s (−0.025 / −0.037 s there). Fit on all laps: `slipstream_base_s` 0.137 s, dirty air 0.120 s (was 0.264) + 0.141 s per sd of top speed, slipstream −0.051 s per sd, follow share 0.941, tow share 0.491, reach 4.25 s. An equal car 1.5 s back at the average circuit now loses 0.055 s a lap (0 before); at Monza 2024 (top speed z = 1.84) +0.017 s instead of a 0.04 s gain.
+
+**Limits.** MAE is slightly worse (0.3140 against 0.3108 in race CV): the loss distribution is skewed, and the level moves the mean, which is what accumulates over laps. At Monza (2023 + 2024 laps) the pooled model already over-predicted the follow loss (held-out bias 0.07 s) and now does more (0.12 s); a Monza residual was rejected in V3 (it does not beat the covariate model in race CV and cross-season), so none is added.
+
+**Consistency.** The pit decision model's rejoin terms (`rejoin_traffic_cost_s`, `rejoin_clear_air`, `rejoin_positions_lost`) are computed with the follow model, so it was refitted on the same data (refit with the old follow model reproduces the saved coefficients to the 4th decimal): rejoin_traffic_cost_s −0.152 → −0.160, rejoin_clear_air 0.141 → 0.098, every other term within 0.07.
+
+**Effect** (scorecard, 40 races): front-6 close laps 81.5 → **71.4**, passes 34.6 → **32.1** (real 32), early passes 12.4 → 11.7. Costs: lead-lap race time bias +3.0 → +4.5 s (tolerance 5) and MAE 6.6 → 7.6 s, as the cars lose more in traffic; the first-stop median moves from 18 to 19 (the integer median of a distribution that moves by a fraction of a lap). All 22 regular checks and the 4 SC checks stay in tolerance.
+
+## 4. Candidates tested and rejected
+
+| Candidate | Test | Result |
+|---|---|---|
+| A held-up term in the pit model (a car stuck within 1 s of the same car pits earlier to get clean air) | pit-model terms `held_streak >= k` (k = 1, 3, 5) and × life, held-out race log-likelihood against the current model, 5-fold and both cross-season splits | gains −2.6 (4.3) / −2.1 (1.0) / −5.5 (3.1) for 3 laps; +5.9 (3.5) / −1.8 (2.8) / +1.8 (3.1) with × life; −5.8 / −0.3 / −2.5 within 1 s. Stuck cars pit *less* (1.7% of laps against 3.1%), no consistent gain: not added |
+| Heavy-tailed lap losses (real followers drop back > 1 s on 4–6.5% of equal-pace laps at 0.5–2.5 s, the simulator on 0.3–0.8%) | 4% of laps lose Exp(1 s), centred, in the simulator | front close laps 80 → 71.5 but passes 34 → 38 and early passes 14 → 15.5 (the pass draw assumes Gaussian lap noise); would need a fitted tail model and a pass-rank refit, not done |
+| Followers give up after being stuck (back off to save tyres) | follow-model residual by laps already stuck within 1 s behind the same car | within 1 s the residual falls with the laps stuck (+0.045 s at 0 laps, −0.049 at 6–10, −0.065 at 11+): no give-up |
+
+## 5. What is left
+
+- **Front close laps** 71 against 36 (the real races' mean is 39.8, max 73): too many front cars held up behind the midfield (RUS, PER), half of it from RUS's lap 1, and about 10 laps too many inside the front group.
+- **Early passes** 11.7 against 5: the same battles with moderately faster followers.
+- **First stop** 19 against 15: unchanged in cause (V6: lap 17 even on the real states).

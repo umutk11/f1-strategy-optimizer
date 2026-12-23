@@ -355,8 +355,9 @@ def test_slower_car_close_behind_is_towed_not_held_up():
 
 
 def test_following_cost_depends_on_the_circuit():
-    # an equal car 1.5 s back is towed on a high-speed circuit and loses a
-    # little on a slow one; an unknown circuit gets the average circuit (0 at 1.5 s)
+    # an equal car 1.5 s back loses less on a high-speed circuit (tow) than on
+    # a slow one; an unknown circuit gets the average circuit, which loses the
+    # pooled slipstream level there (V8)
     def penalty(circuit):
         setup = synthetic_setup(base_pace={"AAA": 80.0, "BBB": 80.0}, overtake_factor=NO_PASS)
         setup.circuit["pit_model_circuit"] = circuit
@@ -364,8 +365,9 @@ def test_following_cost_depends_on_the_circuit():
         resolve(setup, race)
         return race_car(race, "BBB").traffic_penalty
 
-    assert penalty("Las Vegas") < 0 < penalty("Monte Carlo")
-    assert penalty("Nowhere") == 0.0
+    assert penalty("Las Vegas") < penalty("Nowhere") < penalty("Monte Carlo")
+    base = synthetic_setup(base_pace={"AAA": 80.0, "BBB": 80.0}).overtake_model["follow"]["slipstream_base_s"]
+    assert penalty("Nowhere") == pytest.approx(base * (1 - 1.5 / 2.5))
 
 
 def test_a_train_passes_the_leaders_delay_back():

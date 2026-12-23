@@ -35,12 +35,14 @@ TRAFFIC_PARAMS = {
 # in the model JSON with the circuit terms (circuit_follow_params). Within
 # follow_gap_s the car's lap is pulled toward the defender's actual lap
 # (follow_share nose to tail), a slower car is towed along (tow_share), and
-# dirty air costs dirty_air_s nose to tail.
+# dirty air costs dirty_air_s nose to tail. From V8 the circuit-aware model
+# also has a pooled slipstream level (slipstream_base_s, a loss at 1-2.5 s at
+# the average circuit), fitted in place of the dropped reference.
 FOLLOW_PARAMS = {
     "follow_gap_s": 4.25,
-    "follow_share": 0.948,
-    "tow_share": 0.486,
-    "dirty_air_s": 0.264,
+    "follow_share": 0.941,
+    "tow_share": 0.491,
+    "dirty_air_s": 0.12,
 }
 FOLLOW_GAP_GRID_S = np.arange(2.5, 8.01, 0.25)
 # laps after the out-lap on which a car rejoining the race follows with its
@@ -319,14 +321,18 @@ def defender_loss(battles):
     return battles["opponent_lap_time_s"] - battles["opponent_expected_lap_s"]
 
 
-def follow_design(battles, follow_gap_s):
-    # columns: reference (bias of the pace estimate, not used), dirty air,
-    # pull toward the defender's lap, tow
+def follow_design(battles, follow_gap_s, shoulder=False):
+    # columns: reference (bias of the pace estimate, not used by the
+    # simulator), dirty air, pull toward the defender's lap, tow. With
+    # shoulder the first column is the pooled slipstream ramp instead and
+    # there is no reference: the expected pace is fitted on this race's
+    # clean-air laps, so it has no bias to remove (V8, docs/realism_gaps.md).
     gap = battles["gap_s"].to_numpy()
     pace = battles["pace_advantage_s"].to_numpy()
     defender = defender_loss(battles).clip(-CLIP_LOSS_S, CLIP_LOSS_S).to_numpy()
     reach = ramp(gap, follow_gap_s)
-    return np.column_stack([np.ones(len(gap)), ramp(gap, DIRTY_AIR_GAP_S),
+    first = ramp(gap, SLIPSTREAM_GAP_S) if shoulder else np.ones(len(gap))
+    return np.column_stack([first, ramp(gap, DIRTY_AIR_GAP_S),
                             reach * (defender + np.maximum(pace, 0)), reach * np.minimum(pace, 0)])
 
 
@@ -357,16 +363,18 @@ def clipped_loss(battles):
     return battles["time_lost_s"].clip(-CLIP_LOSS_S, CLIP_LOSS_S).to_numpy()
 
 
-def follow_least_squares(held, gaps=FOLLOW_GAP_GRID_S, z=None, circuit_prior_sd=None, rejoin=False):
+def follow_least_squares(held, gaps=FOLLOW_GAP_GRID_S, z=None, circuit_prior_sd=None, rejoin=False,
+                         shoulder=False):
     # (reach, coefficients) on held-up laps; the reach is the grid value
     # with the smallest squared error. With z (circuit covariate per lap) the
     # design gains the covariate terms, with rejoin the rejoin term
-    # (rejoin_design), and with circuit_prior_sd a shrunk slipstream
-    # residual per circuit (circuit_design).
+    # (rejoin_design), with circuit_prior_sd a shrunk slipstream residual
+    # per circuit (circuit_design), and with shoulder the pooled slipstream
+    # level in place of the reference (follow_design).
     lost = clipped_loss(held)
     fits = []
     for gap in gaps:
-        design = follow_design(held, gap)
+        design = follow_design(held, gap, shoulder)
         if z is not None:
             design = np.hstack([design, covariate_design(held, z)])
         if rejoin:
@@ -462,12 +470,12 @@ def standardised_covariate(battles, features, name):
 
 
 def fit_circuit_follow_model(battles, features, covariate, circuit_prior_sd=None, gaps=FOLLOW_GAP_GRID_S,
-                             rejoin=False):
+                             rejoin=False, shoulder=False):
     held = held_up_battles(battles)
     z = standardised_covariate(held, features, covariate)
-    gap, coefficients = follow_least_squares(held, gaps, z, circuit_prior_sd, rejoin)
+    gap, coefficients = follow_least_squares(held, gaps, z, circuit_prior_sd, rejoin, shoulder)
     mean, sd = covariate_scale(features, covariate)
-    _, dirty_air, share, tow, dirty_air_slope, slipstream = coefficients[:6]
+    first, dirty_air, share, tow, dirty_air_slope, slipstream = coefficients[:6]
     model = {"follow_gap_s": gap, "follow_share": round(float(share), 3),
              "tow_share": round(float(tow), 3), "dirty_air_s": round(float(dirty_air), 3),
              "covariate": covariate, "covariate_mean": round(mean, 4), "covariate_sd": round(sd, 4),
@@ -475,6 +483,8 @@ def fit_circuit_follow_model(battles, features, covariate, circuit_prior_sd=None
              "slipstream_per_sd_s": round(float(slipstream), 3),
              "slipstream_gap_s": SLIPSTREAM_GAP_S, "circuit_prior_sd": circuit_prior_sd,
              "circuit_residuals": {}}
+    if shoulder:
+        model["slipstream_base_s"] = round(float(first), 3)
     residuals = coefficients[6:]
     if rejoin:
         model["rejoin_pace_share"] = round(float(coefficients[6]), 3)
@@ -497,7 +507,8 @@ def circuit_follow_params(follow, circuit, season, features):
     z = 0.0 if value is None else (value - follow["covariate_mean"]) / follow["covariate_sd"]
     residual = follow["circuit_residuals"].get(circuit, {})
     params["dirty_air_s"] = follow["dirty_air_s"] + follow["dirty_air_per_sd_s"] * z + residual.get("dirty_air_s", 0.0)
-    params["slipstream_s"] = follow["slipstream_per_sd_s"] * z + residual.get("slipstream_s", 0.0)
+    params["slipstream_s"] = (follow.get("slipstream_base_s", 0.0) + follow["slipstream_per_sd_s"] * z
+                              + residual.get("slipstream_s", 0.0))
     params["slipstream_gap_s"] = follow["slipstream_gap_s"]
     if "rejoin_pace_share" in follow:
         params["rejoin_pace_share"] = follow["rejoin_pace_share"]
@@ -506,15 +517,20 @@ def circuit_follow_params(follow, circuit, season, features):
 
 # ---------------------------------------------------------------- follow-model validation
 
-def follow_predictions(train, test, features, covariate=None, circuit_prior_sd=None, rejoin=False):
-    # predicted time lost on the test laps (held-up laps) from a fit on train
+def follow_predictions(train, test, features, covariate=None, circuit_prior_sd=None, rejoin=False, shoulder=False,
+                       as_simulated=False):
+    # predicted time lost on the test laps (held-up laps) from a fit on train;
+    # as_simulated drops the reference, as follow_loss does (no effect with shoulder)
     train, test = held_up_battles(train), held_up_battles(test)
     if covariate is None:
         gap, coefficients = follow_least_squares(train)
         return follow_design(test, gap) @ coefficients
     z_train = standardised_covariate(train, features, covariate)
-    gap, coefficients = follow_least_squares(train, z=z_train, circuit_prior_sd=circuit_prior_sd, rejoin=rejoin)
-    design = np.hstack([follow_design(test, gap),
+    gap, coefficients = follow_least_squares(train, z=z_train, circuit_prior_sd=circuit_prior_sd, rejoin=rejoin,
+                                             shoulder=shoulder)
+    if as_simulated and not shoulder:
+        coefficients = np.concatenate([[0.0], coefficients[1:]])
+    design = np.hstack([follow_design(test, gap, shoulder),
                         covariate_design(test, standardised_covariate(test, features, covariate))])
     if rejoin:
         design = np.hstack([design, rejoin_design(test, gap)])
@@ -539,8 +555,9 @@ FOLLOW_EVAL_GAP_S = 2.5
 
 def follow_scores(battles, features, models, schemes=("race CV", "cross-season", "leave-circuit-out")):
     # out-of-sample RMSE / MAE of the time lost on held-up laps, all laps
-    # within FOLLOW_EVAL_GAP_S and Monza laps; models: name -> (covariate,
-    # prior sd) or (covariate, prior sd, rejoin)
+    # within FOLLOW_EVAL_GAP_S and Monza laps; models: name -> the
+    # follow_predictions arguments after features (covariate, prior sd[,
+    # rejoin[, shoulder[, as_simulated]]])
     held = held_up_battles(battles).reset_index(drop=True)
     lost = clipped_loss(held)
     near = held["gap_s"].le(FOLLOW_EVAL_GAP_S).to_numpy()
@@ -596,6 +613,25 @@ def choose_rejoin_term(battles, features, follow):
     rmse = table["rmse_s"].unstack("model")
     if (rmse["chosen + rejoin"] < rmse["chosen"]).all():
         follow = fit_circuit_follow_model(battles, features, covariate, prior_sd, rejoin=True)
+    return follow, table
+
+
+def choose_shoulder_term(battles, features, follow):
+    # The pooled slipstream level (V8), rule set before the run as for the
+    # rejoin term: the chosen model with it, without a reference, is kept only
+    # if it beats the chosen model as the simulator uses it (reference
+    # dropped) in race CV, cross-season and leave-circuit-out. Its reference
+    # (+0.037 s) is not a bias of the pace estimate: held-out laps 2.5-5 s
+    # back have none, laps 1-2.5 s back lose 0.05-0.10 s more than predicted.
+    covariate, prior_sd = follow.get("covariate"), follow.get("circuit_prior_sd")
+    if covariate is None:
+        return follow, None
+    rejoin = "rejoin_pace_share" in follow
+    table = follow_scores(battles, features, {"chosen, as simulated": (covariate, prior_sd, rejoin, False, True),
+                                              "chosen + shoulder": (covariate, prior_sd, rejoin, True)})
+    rmse = table["rmse_s"].unstack("model")
+    if (rmse["chosen + shoulder"] < rmse["chosen, as simulated"]).all():
+        follow = fit_circuit_follow_model(battles, features, covariate, prior_sd, rejoin=rejoin, shoulder=True)
     return follow, table
 
 
@@ -821,10 +857,13 @@ def main():
     features = load_circuit_features()
     follow, follow_table = choose_follow_model(battles, features)
     show(f"Follow models, held-up laps within {FOLLOW_EVAL_GAP_S} s (out of sample)", follow_table, 4)
-    follow, rejoin_table = choose_rejoin_term(add_laps_since_out_lap(battles, pd.read_csv(LAPS_PATH)),
-                                              features, follow)
+    with_rejoin_laps = add_laps_since_out_lap(battles, pd.read_csv(LAPS_PATH))
+    follow, rejoin_table = choose_rejoin_term(with_rejoin_laps, features, follow)
     if rejoin_table is not None:
         show(f"Rejoin term: the {REJOIN_FOLLOW_LAPS} laps after the out-lap (out of sample)", rejoin_table, 4)
+    follow, shoulder_table = choose_shoulder_term(with_rejoin_laps, features, follow)
+    if shoulder_table is not None:
+        show("Pooled slipstream level in place of the reference (out of sample)", shoulder_table, 4)
     print(f"\nChosen follow model: {follow}")
     show("Follow model per circuit-season (loss at 0.75 / 1.5 s, equal pace, normal defender lap)",
          circuit_follow_table(battles, features, follow))
