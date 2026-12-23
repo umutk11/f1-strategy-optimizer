@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 
-from src.models import FINISHED, RETIRED, create_cars, format_gap
+from src.models import FINISHED, OUTPUTS_DIR, RETIRED, create_cars, format_gap
 from src.monte_carlo import run_monte_carlo
 from src.optimizer import TOP, plan_text
 from src.pace_model import CIRCUITS_PATH
@@ -55,6 +55,15 @@ TABLE_COLUMNS = {
 # gap, the races a plan was scored on (a plan that left the search early has
 # fewer) and a reactive policy's pit rules
 OPTIONAL_COLUMNS = {"time_gap_se": "± SE (s)", "scenarios": "Races", "reaction": "Pit rules"}
+# the robustness check (src.sensitivity): races per assumption when the app
+# runs it, short names for the chart, and the noise band (paired SEs)
+ROBUSTNESS_SCENARIOS = 30
+ROBUSTNESS_NOISE_SE = 2.0
+ASSUMPTION_NAMES = {
+    "baseline": "As modelled", "sc_x0": "No Safety Car", "sc_x2": "Safety Car x2",
+    "pit_loss_-2s": "Pit loss \u22122 s", "pit_loss_+2s": "Pit loss +2 s", "deg_x0.8": "Tyre wear x0.8",
+    "deg_x1.2": "Tyre wear x1.2", "life_prior": "Rivals' tyre life: prior",
+}
 PROGRESS_PATTERN = re.compile(r"^(?P<label>.*?):\s*(?P<done>\d+)/(?P<total>\d+) races(?:, ETA (?P<eta>\d+) s)?")
 
 
@@ -507,6 +516,111 @@ def stint_timeline_figure(sim):
     figure.update_xaxes(range=[0.5, sim.race.total_laps + 0.5])
     # over the bars, which would hide a band drawn below them
     return mark_periods(figure, sim, layer="above")
+
+
+# ---------------------------------------------------------------- robustness
+
+def sensitivity_path(driver, directory=OUTPUTS_DIR):
+    return directory / f"sensitivity_{driver}.csv"
+
+
+def load_sensitivity(driver, directory=OUTPUTS_DIR):
+    # the precomputed src.sensitivity summary of a driver, or None
+    path = sensitivity_path(driver, directory)
+    return pd.read_csv(path) if path.exists() else None
+
+
+def plan_stops(candidate_id):
+    # stops of a plan id: "M-H_p20~w0n0" -> 1
+    base, _ = split_policy_id(candidate_id)
+    return len(base.split("_p")[0].split("-")) - 1
+
+
+def within_noise(summary, noise_se=ROBUSTNESS_NOISE_SE):
+    # per row: the recommendation is the best, or its gap is within noise_se paired SEs
+    gap, se = summary["baseline_time_gap"], summary["baseline_time_gap_se"]
+    return summary["baseline_rank"].eq(1) | (gap.abs() <= noise_se * se)
+
+
+def robustness_verdict(summary):
+    # one plain line over every assumption
+    n = len(summary)
+    close = int(within_noise(summary).sum())
+    stops = plan_stops(summary["baseline_id"].iloc[0])
+    same = int(summary["best_stops"].eq(stops).sum())
+    kind = f"{stops}-stop" if stops else "no-stop"
+    held = (f"A {kind} plan is the best under all {n} assumptions" if same == n
+            else f"A {kind} plan is the best under {same} of {n} assumptions")
+    if close == n:
+        own = f"the recommended plan itself is the best or within noise of it under all {n}"
+    elif close == 0:
+        own = f"the recommended plan itself trails the best by more than the noise under all {n}"
+    else:
+        own = f"the recommended plan itself is the best or within noise of it under {close} of {n}"
+    return f"{held}; {own}."
+
+
+def robustness_table(summary):
+    # the summary as shown: one row per assumption
+    table = pd.DataFrame({
+        "Assumption": summary["perturbation"].map(ASSUMPTION_NAMES).fillna(summary["label"]),
+        "Best plan": summary["best_strategy"].map(arrow_text) + " (" + summary["best_id"] + ")",
+        "Rank": (summary["baseline_rank"].astype(int).astype(str) + " of "
+                 + summary["candidates"].astype(int).astype(str)),
+        "Gap to best (s)": summary["baseline_time_gap"].round(1),
+        "± SE (s)": summary["baseline_time_gap_se"].round(1),
+        "In words": summary["summary"],
+    })
+    return table.reset_index(drop=True)
+
+
+def robustness_figure(summary, noise_se=ROBUSTNESS_NOISE_SE):
+    # The recommendation's paired gap to the best plan per assumption, with
+    # whiskers of noise_se SEs: a dot near 0 whose whisker crosses it is a tie.
+    # Open dots are within noise (shape, not colour only).
+    names = summary["perturbation"].map(ASSUMPTION_NAMES).fillna(summary["label"]).tolist()
+    close = within_noise(summary, noise_se).tolist()
+    figure = go.Figure(go.Scatter(
+        x=summary["baseline_time_gap"], y=names, mode="markers",
+        error_x={"type": "data", "array": noise_se * summary["baseline_time_gap_se"], "color": "#9A9DA6",
+                 "thickness": 1.5, "width": 0},
+        marker={"size": 11, "color": [("#FFFFFF" if c else ACCENT) for c in close],
+                "symbol": "circle", "line": {"color": ACCENT, "width": 2}},
+        customdata=np.column_stack([summary["baseline_rank"], summary["candidates"],
+                                    summary["best_strategy"].map(arrow_text)]),
+        hovertemplate=("%{y}: %{x:+.1f} s to the best plan (%{customdata[2]}); "
+                       "rank %{customdata[0]} of %{customdata[1]}<extra></extra>"),
+        showlegend=False))
+    figure.add_vline(x=0, line_color="#8A8D93", line_width=1, annotation_text="best plan",
+                     annotation_position="top", annotation_font_size=11, annotation_font_color="#6B6F78")
+    # 0 (the best plan) always in view, with some room around the whiskers
+    low = min(0.0, float((summary["baseline_time_gap"] - noise_se * summary["baseline_time_gap_se"]).min()))
+    high = max(0.0, float((summary["baseline_time_gap"] + noise_se * summary["baseline_time_gap_se"]).max()))
+    pad = 0.08 * max(high - low, 1.0)
+    base_layout(figure, "", "", height=max(220, 34 * len(names) + 80))
+    figure.update_layout(hovermode="closest", margin={"l": 10, "r": 20, "t": 28, "b": 46})
+    figure.update_xaxes(title_text="Recommended plan vs the best plan (s, \u00b12 SE)", showgrid=True,
+                        gridcolor="#F0F1F3", zeroline=False, range=[low - pad, high + pad])
+    figure.update_yaxes(title_text=None, categoryorder="array", categoryarray=names[::-1], showgrid=False,
+                        ticksuffix="  ")
+    return figure
+
+
+def run_robustness(setup, driver, table, n_scenarios=None, workers=1, log=None, perturbations=None):
+    # src.sensitivity on the run's own short list (its rank 1 first); imported
+    # here because src.sensitivity imports this module
+    from src import sensitivity
+    candidates = sensitivity.short_list(setup, driver, table)
+    return sensitivity.robustness(setup, driver, candidates, perturbations or sensitivity.PERTURBATIONS,
+                                  n_scenarios or ROBUSTNESS_SCENARIOS, workers=workers,
+                                  log=log or (lambda message: None))
+
+
+def robustness_races(setup, driver, table, n_scenarios=None, perturbations=None):
+    # races the check costs: plans x assumptions x scenarios
+    from src import sensitivity
+    plans = len(sensitivity.short_list(setup, driver, table))
+    return plans * len(perturbations or sensitivity.PERTURBATIONS) * (n_scenarios or ROBUSTNESS_SCENARIOS)
 
 
 # ---------------------------------------------------------------- downloads

@@ -186,6 +186,62 @@ def main():
         },
     )
 
+    # ---------------------------------------------------------------- robustness
+
+    st.subheader("How robust is this plan?")
+    own = run.get("robustness")
+    summary = own if own is not None else dashboard.load_sensitivity(result.driver)
+    if summary is None:
+        st.caption("No stored check for this driver yet. Test this run's plan below: the plans near the top are "
+                   "raced again with one assumption changed at a time.")
+    else:
+        st.markdown(dashboard.robustness_verdict(summary))
+        checked = summary["baseline_id"].iloc[0]
+        if own is not None:
+            source = (f"This run's plan {checked} against {summary['candidates'].iloc[0] - 1} others near the top, "
+                      f"{summary['scenarios'].iloc[0]} races per assumption.")
+        else:
+            source = (f"Stored check of {checked}, the full study's plan, against "
+                      f"{summary['candidates'].iloc[0] - 1} others near the top, "
+                      f"{summary['scenarios'].iloc[0]} races per assumption.")
+            if checked != card["id"]:
+                source += f" This run recommends {card['id']}: test it below."
+        st.caption(f"{source} One assumption changes at a time; every plan runs the same races.")
+        st.plotly_chart(dashboard.robustness_figure(summary), theme=None)
+        st.caption("Dot: the plan's average time against the best plan under that assumption. Line: two standard "
+                   "errors each way. Open dot: the best, or within noise of it.")
+        with st.expander("Each assumption in words"):
+            st.dataframe(dashboard.robustness_table(summary), hide_index=True,
+                         column_config={"Gap to best (s)": st.column_config.NumberColumn(format="%+.1f"),
+                                        "± SE (s)": st.column_config.NumberColumn(format="%.1f"),
+                                        "In words": st.column_config.TextColumn(width="large")})
+    if own is None:
+        check_races = dashboard.robustness_races(run["setup"], result.driver, result.table)
+        with st.container(horizontal=True, vertical_alignment="center"):
+            test_clicked = st.button("Test this run's plan", icon=":material/science:")
+            st.caption(f"{len(dashboard.ASSUMPTION_NAMES)} assumptions, {dashboard.ROBUSTNESS_SCENARIOS} races "
+                       f"each: {check_races:,} races, "
+                       f"{duration_text(dashboard.estimated_runtime(check_races, workers))}.")
+        if test_clicked:
+            with st.status(f"Testing {card['id']} under {len(dashboard.ASSUMPTION_NAMES)} assumptions…",
+                           expanded=True) as status:
+                bar = st.progress(0.0, text="Starting…")
+                done = []
+
+                def log_check(message):
+                    # one line per finished assumption
+                    done.append(message)
+                    total = len(dashboard.ASSUMPTION_NAMES)
+                    bar.progress(min(len(done) / total, 1.0), text=f"{len(done)} of {total} assumptions done")
+
+                started = time.perf_counter()
+                run["robustness"] = dashboard.run_robustness(run["setup"], result.driver, result.table,
+                                                             workers=int(workers), log=log_check)
+                bar.empty()
+                status.update(label=f"Done: {check_races:,} races in {time.perf_counter() - started:.0f} s",
+                              state="complete", expanded=False)
+            st.rerun()
+
     # ---------------------------------------------------------------- one race
 
     st.subheader("A race with this plan")

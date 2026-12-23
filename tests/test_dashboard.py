@@ -372,6 +372,113 @@ def test_style_timing_table_highlights_the_target_row(natural_race):
     assert "\u2192" in marked and "->" in " ".join(table["Strategy"])
 
 
+# ---------------------------------------------------------------- robustness
+
+def sensitivity_summary(gaps, ses, ranks, best_stops=None, baseline_id="M-H_p20~w0n0"):
+    names = ["baseline", "sc_x0", "sc_x2"][:len(gaps)]
+    best_stops = best_stops or [1] * len(gaps)
+    return pd.DataFrame({
+        "perturbation": names, "label": [f"label {n}" for n in names], "scenarios": 30,
+        "best_id": ["M-H_p26~w0n0"] * len(gaps), "best_strategy": ["M26 -> H27"] * len(gaps),
+        "best_stops": best_stops, "baseline_id": baseline_id, "baseline_rank": ranks, "candidates": 9,
+        "baseline_time_gap": gaps, "baseline_time_gap_se": ses,
+        "summary": [f"line {n}" for n in names],
+    })
+
+
+def test_stored_sensitivity_loads_and_reads():
+    stored = dashboard.load_sensitivity("LEC")
+    assert stored is not None, "outputs/sensitivity_LEC.csv is part of the repository"
+    assert len(dashboard.robustness_table(stored)) == len(stored)
+    assert isinstance(dashboard.robustness_verdict(stored), str)
+    assert isinstance(dashboard.robustness_figure(stored), go.Figure)
+
+
+def test_load_sensitivity_without_a_file(tmp_path):
+    assert dashboard.load_sensitivity("LEC", tmp_path) is None
+    pd.DataFrame({"perturbation": ["baseline"]}).to_csv(dashboard.sensitivity_path("XYZ", tmp_path), index=False)
+    assert dashboard.load_sensitivity("XYZ", tmp_path)["perturbation"].tolist() == ["baseline"]
+
+
+def test_plan_stops_of_plan_ids():
+    assert dashboard.plan_stops("M-H_p20~w0n0") == 1
+    assert dashboard.plan_stops("M-H-H_p18-39") == 2
+    assert dashboard.plan_stops("H-M-M-M_p18-30-42") == 3
+
+
+def test_within_noise_is_the_best_or_two_standard_errors():
+    summary = sensitivity_summary([0.0, 1.0, 1.3], [0.0, 0.5, 0.6], [1, 3, 4])
+    assert dashboard.within_noise(summary).tolist() == [True, True, False]
+
+
+@pytest.mark.parametrize("gaps, ses, ranks, stops, expected", [
+    ([0.0, 0.5, 0.2], [0.0, 0.4, 0.3], [1, 2, 2], None,
+     "A 1-stop plan is the best under all 3 assumptions; the recommended plan itself is the best or within "
+     "noise of it under all 3."),
+    ([1.3, 1.5, 2.7], [0.5, 0.4, 0.6], [3, 5, 3], [1, 1, 2],
+     "A 1-stop plan is the best under 2 of 3 assumptions; the recommended plan itself trails the best by more "
+     "than the noise under all 3."),
+    ([0.0, 1.5, 0.2], [0.0, 0.4, 0.3], [1, 5, 2], None,
+     "A 1-stop plan is the best under all 3 assumptions; the recommended plan itself is the best or within "
+     "noise of it under 2 of 3."),
+])
+def test_robustness_verdict(gaps, ses, ranks, stops, expected):
+    assert dashboard.robustness_verdict(sensitivity_summary(gaps, ses, ranks, stops)) == expected
+
+
+def test_robustness_table_rows():
+    table = dashboard.robustness_table(sensitivity_summary([0.0, 1.46], [0.0, 0.37], [1, 5]))
+
+    assert table["Assumption"].tolist() == ["As modelled", "No Safety Car"]
+    assert table.loc[1, "Best plan"] == "M26 \u2192 H27 (M-H_p26~w0n0)"
+    assert table.loc[1, "Rank"] == "5 of 9"
+    assert table.loc[1, "Gap to best (s)"] == pytest.approx(1.5)
+    assert table.loc[1, "± SE (s)"] == pytest.approx(0.4)
+    assert table["In words"].tolist() == ["line baseline", "line sc_x0"]
+
+
+def test_robustness_figure_dots_whiskers_and_zero_in_view():
+    summary = sensitivity_summary([0.0, 1.0, 3.0], [0.0, 0.5, 0.5], [1, 2, 4])
+    figure = dashboard.robustness_figure(summary)
+    dots = figure.data[0]
+
+    assert list(dots.y) == ["As modelled", "No Safety Car", "Safety Car x2"]
+    assert list(dots.x) == [0.0, 1.0, 3.0]
+    assert list(dots.error_x.array) == [0.0, 1.0, 1.0]
+    # open (white) dots within noise, filled beyond it
+    assert list(dots.marker.color) == ["#FFFFFF", "#FFFFFF", dashboard.ACCENT]
+    low, high = figure.layout.xaxis.range
+    assert low < 0 < high and high > 4.0
+
+
+def test_robustness_races_counts_plans_assumptions_and_scenarios(stub_result, monkeypatch):
+    from src import sensitivity
+    monkeypatch.setattr(sensitivity, "short_list", lambda setup, driver, table: ["a", "b", "c"])
+
+    assert dashboard.robustness_races(None, "LEC", stub_result.table, n_scenarios=10) == 3 * 8 * 10
+    assert dashboard.robustness_races(None, "LEC", stub_result.table) == 3 * 8 * dashboard.ROBUSTNESS_SCENARIOS
+
+
+def test_run_robustness_passes_the_short_list_and_size(monkeypatch):
+    from src import sensitivity
+    calls = {}
+    monkeypatch.setattr(sensitivity, "short_list", lambda setup, driver, table: ["rec", "other"])
+
+    def fake_robustness(setup, driver, candidates, perturbations, n_scenarios, workers=1, log=None):
+        calls.update(candidates=candidates, n=n_scenarios, workers=workers, perturbations=perturbations)
+        log("baseline: done")
+        return "summary"
+
+    monkeypatch.setattr(sensitivity, "robustness", fake_robustness)
+    lines = []
+    assert dashboard.run_robustness("setup", "LEC", "table", workers=4, log=lines.append) == "summary"
+    assert calls["candidates"] == ["rec", "other"]
+    assert calls["n"] == dashboard.ROBUSTNESS_SCENARIOS and calls["workers"] == 4
+    assert calls["perturbations"] == sensitivity.PERTURBATIONS
+    assert lines == ["baseline: done"]
+    assert set(dashboard.ASSUMPTION_NAMES) == {p.name for p in sensitivity.PERTURBATIONS}
+
+
 def test_results_csv_round_trips(stub_result):
     data = dashboard.results_csv(stub_result)
 

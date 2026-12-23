@@ -4,6 +4,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import src.optimizer as optimizer
+from src import dashboard
 from src.strategy_generator import generate_strategies
 
 APP = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
@@ -86,20 +87,21 @@ def test_run_shows_card_tables_charts_and_downloads(app):
     assert not at.error
     subheaders = [s.value for s in at.subheader]
     assert any(s.startswith("Recommended plan for LEC") for s in subheaders)
-    assert {"Top 5 plans", "A race with this plan", "Download"} <= set(subheaders)
+    assert {"Top 5 plans", "How robust is this plan?", "A race with this plan", "Download"} <= set(subheaders)
     metrics = {m.label: m.value for m in at.metric}
     assert {"Pit stops", "Average finish", "Win", "Podium", "Top 10"} <= set(metrics)
     assert metrics["Average finish"].startswith("P")
     # the recommended plan's stint bar
     bars = [h.proto.body for h in at.get("html")]
     assert any("role='img'" in body and "pit lap" in body for body in bars), bars
-    # top-5 plans and the final classification
-    assert len(at.dataframe) == 2
-    top, timing = at.dataframe[0].value, at.dataframe[1].value
+    # top-5 plans, the robustness rows (in an expander) and the final classification
+    assert len(at.dataframe) == 3
+    top, robust, timing = (frame.value for frame in at.dataframe)
+    assert "Assumption" in robust.columns
     assert 1 <= len(top) <= 4
     assert len(timing) == 19 and "Gap to leader" in timing.columns
-    # gap, interval, positions, stints
-    assert len(at.get("plotly_chart")) == 4
+    # robustness (the stored LEC check), gap, interval, positions, stints
+    assert len(at.get("plotly_chart")) == 5
     assert len(at.get("download_button")) == 3
 
 
@@ -110,6 +112,25 @@ def test_run_result_is_kept_in_session_state(app):
     assert run["settings"][:5] == ("monza", "LEC", None, 1.0, 10)
     assert run["result"].n_scenarios == 10
     assert run["result"].races == 40
+
+
+def test_robustness_check_of_the_run(app):
+    # the button races the run's own short list (2 races per assumption here)
+    _, at = app
+    assert at.session_state["run"].get("robustness") is None
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(dashboard, "ROBUSTNESS_SCENARIOS", 2)
+        next(b for b in at.button if b.label == "Test this run's plan").click().run()
+
+    assert not at.exception, [e.message for e in at.exception]
+    summary = at.session_state["run"]["robustness"]
+    best = at.session_state["run"]["result"].table.iloc[0]["id"]
+    assert len(summary) == len(dashboard.ASSUMPTION_NAMES)
+    assert (summary["baseline_id"] == best).all() and (summary["scenarios"] == 2).all()
+    # the run's check replaces the stored one, and the button is gone
+    assert any("This run's plan" in c.value for c in at.caption)
+    assert not any(b.label == "Test this run's plan" for b in at.button)
+    assert len(at.get("plotly_chart")) == 5
 
 
 def test_changed_settings_after_a_run_show_a_warning(app):
