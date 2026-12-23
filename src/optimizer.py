@@ -55,6 +55,17 @@ GUARD_SE = 2.0
 SEQUENTIAL_BLOCK = 100
 SEQUENTIAL_Z = 4.0
 SEQUENTIAL_KEEP = 5
+# Looks inside the pruning stages (runs with a sequential final stage only):
+# a stage's new seeds are filled in blocks of STAGE_LOOK_BLOCK and, while two
+# blocks remain, a candidate leaves once it is more than SEQUENTIAL_Z paired
+# SEs behind the best, unless it is in the top that the stage end keeps
+# anyway (max(TOP, KEEP_FRACTION of the stage's candidates)) or its stop
+# count's best. A candidate that far behind would almost surely be pruned at
+# the stage end (2 SE guard). The final run gets one look in stage 3 (at 60
+# seeds) and six in stage 4 (120 to 270). Measured on the final run: 4 of
+# stage 4's 14 candidates left at 150 or 180 seeds (510 of 13,490 races),
+# with the same top 5, numbers and fresh-seed gain.
+STAGE_LOOK_BLOCK = 30
 # after the second stage the best few are refined to the pit laps between the grid's
 REFINE_TOP = 8
 # then the best few base plans also run as reactive policies (POLICY_GRID)
@@ -242,32 +253,46 @@ def prune(candidates, evaluations, seeds, objective, risk_weight, keep_fraction=
     return survivors
 
 
-def sequential_final(alive, evaluations, done, seeds, objective, risk_weight, block=SEQUENTIAL_BLOCK,
-                     z=SEQUENTIAL_Z, keep_at_least=SEQUENTIAL_KEEP, log=print):
-    # Fill the finalists (alive, done = the seeds they all have, a prefix of
-    # seeds) up to every seed of `seeds`, block by block, dropping the
-    # dominated ones on the way (SEQUENTIAL_*). prune with keep_fraction 0 and
-    # no stop-count rule: the guard of z paired SEs and the best keep_at_least
-    # stay; an infinite SE or a tie never drops. Returns every finalist: the
-    # survivors (every seed of `seeds`) in score order, then the dropped ones
-    # in drop order, each limited (evaluations.limits) to the seeds it ran.
-    n = len(done)
+def looks(alive, evaluations, n, seeds, objective, risk_weight, block, z, keep_at_least, keep_stop_best, log,
+          name):
+    # Fill alive (n = the seeds they all have, a prefix of seeds) block by
+    # block while at least two blocks of seeds remain (so a look always saves
+    # a block), dropping after each block those more than z paired SEs behind
+    # the best: prune with keep_fraction 0, the best keep_at_least kept (and
+    # each stop count's best with keep_stop_best); an infinite SE or a tie
+    # never drops. Returns alive in score order (they have seeds[:n] for the
+    # last look's n, not yet every seed) and [(dropped candidate, seed count
+    # it ran)] in drop order.
     dropped = []
     while n + 2 * block <= len(seeds):
         n += block
         before = alive
         alive = prune(alive, evaluations, seeds[:n], objective, risk_weight, keep_fraction=0.0, guard_se=z,
-                      keep_at_least=keep_at_least, keep_stop_best=False)
+                      keep_at_least=keep_at_least, keep_stop_best=keep_stop_best)
         kept = {c.id for c in alive}
         out = [c for c in before if c.id not in kept]
-        for c in out:
-            evaluations.limits[c.id] = set(seeds[:n])
-        dropped += out
-        log(f"sequential: {len(before)} finalists x {n} scenarios -> {len(alive)} kept "
-            f"(dropped when > {z:g} paired SE behind: {', '.join(c.id for c in out) or 'none'}; "
+        dropped += [(c, n) for c in out]
+        log(f"{name}: {len(before)} {'finalists' if name == 'sequential' else 'candidates'} x {n} scenarios -> "
+            f"{len(alive)} kept (dropped when > {z:g} paired SE behind: {', '.join(c.id for c in out) or 'none'}; "
             f"{evaluations.races} races so far)")
+    return alive, dropped
+
+
+def sequential_final(alive, evaluations, done, seeds, objective, risk_weight, block=SEQUENTIAL_BLOCK,
+                     z=SEQUENTIAL_Z, keep_at_least=SEQUENTIAL_KEEP, log=print):
+    # Fill the finalists (alive, done = the seeds they all have, a prefix of
+    # seeds) up to every seed of `seeds`, block by block, dropping the
+    # dominated ones on the way (SEQUENTIAL_*; looks with no stop-count rule:
+    # the guard of z paired SEs and the best keep_at_least stay). Returns
+    # every finalist: the survivors (every seed of `seeds`) in score order,
+    # then the dropped ones in drop order, each limited (evaluations.limits)
+    # to the seeds it ran.
+    alive, dropped = looks(alive, evaluations, len(done), seeds, objective, risk_weight, block, z, keep_at_least,
+                           False, log, "sequential")
+    for c, n in dropped:
+        evaluations.limits[c.id] = set(seeds[:n])
     evaluations.fill(alive, seeds)
-    return alive + dropped
+    return alive + [c for c, _ in dropped]
 
 
 def stage_seeds(n_scenarios, seed, stages=STAGE_SCENARIOS):
@@ -279,7 +304,7 @@ def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objectiv
            risk_weight=RISK_WEIGHT, bounds=None, stages=STAGE_SCENARIOS, refine_top=REFINE_TOP,
            step=PIT_LAP_STEP, log=print, runner=None, progress=None, policy_grid=None, policy_top=POLICY_TOP,
            sequential=True, sequential_block=SEQUENTIAL_BLOCK, sequential_z=SEQUENTIAL_Z,
-           sequential_keep=SEQUENTIAL_KEEP):
+           sequential_keep=SEQUENTIAL_KEEP, stage_look_block=STAGE_LOOK_BLOCK):
     # Staged search over the candidates on common scenario seeds. Returns the
     # Evaluations and the finalists: those that reached the full scenario
     # count, then those the sequential rule limited to fewer seeds.
@@ -287,7 +312,9 @@ def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objectiv
     # policy_grid: reactions (strategy_generator.POLICY_GRID) tried on the
     # best policy_top base plans after the second stage; None = none.
     # sequential: the last fill is sequential_final (False = every finalist
-    # on every seed, the behaviour before V7).
+    # on every seed, the behaviour before V7). stage_look_block: the blocks of
+    # the looks inside the pruning stages when the run has a sequential stage
+    # (None = no looks, the behaviour before V8).
     evaluations = Evaluations(setup, driver, runner, progress)
     alive = list(candidates)
     total_laps = setup.circuit["total_laps"]
@@ -311,7 +338,13 @@ def search(setup, driver, candidates, n_scenarios=SCENARIOS, seed=SEED, objectiv
                 evaluations.fill(alive, seeds)
             break
         before = len(alive)
-        alive = prune(alive, evaluations, seeds, objective, risk_weight, **retire)
+        keep = max(TOP, math.ceil(KEEP_FRACTION * before))
+        if retire and stage_look_block and number > 0:
+            alive, _ = looks(alive, evaluations, len(schedule[number - 1]), seeds, objective, risk_weight,
+                             stage_look_block, sequential_z, keep, True, log, f"stage {number + 1} look")
+        # the stage's keep count is that of the candidates it started with
+        alive = prune(alive, evaluations, seeds, objective, risk_weight, keep_fraction=0.0, keep_at_least=keep,
+                      **retire)
         log(f"stage {number + 1}: {before} candidates x {len(seeds)} scenarios -> {len(alive)} kept "
             f"({evaluations.races} races so far)")
         if number == 1 and bounds is not None and refine_top:

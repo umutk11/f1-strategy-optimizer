@@ -365,6 +365,55 @@ def test_search_reports_a_retired_stop_count_best_on_the_stage_seeds_only_with_a
     assert two in finalists and evaluations.limits == {}
 
 
+def stage_look_example(fake):
+    # six close 1-stops with their own noise and a 1-stop 5 s behind with little noise
+    ones = [make_candidate(("MEDIUM", "HARD"), (lap,), TOTAL_LAPS) for lap in range(10, 16)]
+    beaten = make_candidate(("MEDIUM", "HARD"), (16,), TOTAL_LAPS)
+    alternate = lambda s: 1.0 if s % 2 else -1.0
+    offsets = {c.id: (lambda s, k=k: 0.1 * k + (alternate(s + k) if k else 0.0)) for k, c in enumerate(ones)}
+    offsets[beaten.id] = lambda s: 5.0 + 0.1 * alternate(s)
+    fake(lambda c, s: 100.0 + common(s) + offsets[c.id](s))
+    return ones + [beaten]
+
+
+def test_search_stage_looks_drop_a_clearly_beaten_candidate_inside_a_stage(fake):
+    # stages 1 and 40 seeds then 60: long enough for a sequential stage, so
+    # stage 2 looks every 5 seeds while two blocks remain (6, 11, ..., 31)
+    setup = SimpleNamespace(circuit={"total_laps": TOTAL_LAPS})
+    runs = {}
+    for block in (None, 5):
+        candidates = stage_look_example(fake)
+        lines = []
+        evaluations, finalists = search(setup, DRIVER, candidates, n_scenarios=60, seed=0, risk_weight=0.0,
+                                        stages=(1, 40), log=lines.append, sequential_block=10,
+                                        stage_look_block=block)
+        runs[block] = (rank(finalists, evaluations, list(range(60)), "time", 0.0), evaluations, lines)
+    (old, old_evaluations, old_lines), (new, new_evaluations, new_lines) = runs[None], runs[5]
+    beaten = stage_look_example(fake)[-1]
+    # the beaten one leaves at the first look (6 seeds) instead of the stage end (40)
+    assert new_evaluations.rows[beaten.id]["seed"].tolist() == list(range(6))
+    assert old_evaluations.rows[beaten.id]["seed"].tolist() == list(range(40))
+    assert old_evaluations.races - new_evaluations.races == 40 - 6
+    look_lines = [line for line in new_lines if line.startswith("stage 2 look")]
+    assert len(look_lines) == 6 and beaten.id in look_lines[0]
+    assert look_lines[0].startswith("stage 2 look: 7 candidates x 6 scenarios -> 6 kept")
+    assert not any("look" in line for line in old_lines)
+    # it was not a finalist either way: the same finalists with the same numbers
+    pd.testing.assert_frame_equal(new, old)
+
+
+def test_search_stage_looks_only_in_runs_with_a_sequential_stage(fake):
+    setup = SimpleNamespace(circuit={"total_laps": TOTAL_LAPS})
+    for n_scenarios, sequential in ((45, True), (60, False)):
+        candidates = stage_look_example(fake)
+        lines = []
+        evaluations, _ = search(setup, DRIVER, candidates, n_scenarios=n_scenarios, seed=0, risk_weight=0.0,
+                                stages=(1, 40), log=lines.append, sequential=sequential, sequential_block=10,
+                                stage_look_block=5)
+        assert not any("look" in line for line in lines)
+        assert evaluations.rows[candidates[-1].id]["seed"].tolist() == list(range(40))
+
+
 def test_search_below_two_blocks_after_the_last_stage_never_looks(fake):
     setup = SimpleNamespace(circuit={"total_laps": TOTAL_LAPS})
     _, candidates = sequential_example(fake)
