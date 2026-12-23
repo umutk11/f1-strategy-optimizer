@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,7 @@ def app():
             "segmented": [s.label for s in at.segmented_control],
             "info": [i.value for i in at.info],
             "plotly": len(at.get("plotly_chart")),
+            "workers": at.number_input[0].value,
         }
         at.select_slider[0].set_value(10)
         at.number_input[0].set_value(1)   # one process: no pool start in the test
@@ -69,8 +71,9 @@ def test_app_has_the_input_widgets(app):
 
 
 def test_app_defaults(app):
-    _, at = app
+    first, at = app
 
+    assert first["workers"] == min(8, os.cpu_count() or 1)
     selectbox = {s.label: s.value for s in at.selectbox}
     assert selectbox["Circuit"] == "monza"
     assert selectbox["Driver"] == "LEC"

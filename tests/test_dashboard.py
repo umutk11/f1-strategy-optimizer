@@ -258,6 +258,42 @@ def test_top_table_is_the_first_five_in_score_order(stub_result):
     assert ids[5] not in text
 
 
+def ranked(gaps, ses):
+    return pd.DataFrame({"rank": range(1, len(gaps) + 1), "id": [f"P{i}" for i in range(len(gaps))],
+                         "time_gap": gaps, "time_gap_se": ses})
+
+
+def test_near_tie_mask_is_the_band_or_the_noise():
+    table = ranked([0.0, 0.3, 0.5, 0.9, 0.9, 2.0], [0.0, 0.1, 0.1, 0.5, 0.4, 0.3])
+    # rank 1; within 0.5 s (x2); 0.9 s within 2 SE of 0.5; 0.9 s beyond 2 x 0.4; 2.0 s beyond both
+    assert dashboard.near_tie_mask(table).tolist() == [True, True, True, True, False, False]
+    assert dashboard.near_tie_mask(table, band_s=0.0, n_se=0.0).tolist() == [True] + [False] * 5
+
+
+def test_near_tie_count_and_card(stub_result):
+    table = stub_result.table.copy()
+    table["time_gap"] = [0.0] + [0.2] * 3 + [5.0] * (len(table) - 4)
+    table["time_gap_se"] = 0.1
+    result = MonteCarloResult(**{**vars(stub_result), "table": table})
+
+    assert dashboard.near_tie_count(result) == 3
+    card = dashboard.best_strategy_card(result)
+    assert card["near_ties"] == 3
+    assert "3 other plans are within 0.5 s of this one" in card["explanation"]
+    top = dashboard.top_table(result)
+    assert top["Near tie"].tolist() == ["best", "\u2248 best", "\u2248 best", "\u2248 best", ""]
+
+    table["time_gap"] = [0.0] + [5.0] * (len(table) - 1)
+    alone = dashboard.best_strategy_card(MonteCarloResult(**{**vars(stub_result), "table": table}))
+    assert alone["near_ties"] == 0 and "No other plan came within 0.5 s" in alone["explanation"]
+
+
+def test_near_tie_text():
+    assert dashboard.near_tie_text(0) == ""
+    assert dashboard.near_tie_text(1).startswith("1 other plan is within 0.5 s")
+    assert dashboard.near_tie_text(11).startswith("11 other plans are within 0.5 s")
+
+
 def test_top_table_with_fewer_rows_and_a_smaller_top(stub_result):
     assert len(dashboard.top_table(stub_result, top=3)) == 3
     short = SimpleNamespace(**{**vars(stub_result), "table": stub_result.table.head(2)})
@@ -731,8 +767,9 @@ def test_estimated_runtime_serial_and_pool():
     assert dashboard.estimated_runtime(1000) == pytest.approx(1000 * per_race[1])
     assert dashboard.estimated_runtime(1000, workers=1) == pytest.approx(1000 * per_race[1])
     assert dashboard.estimated_runtime(1000, workers=8) == pytest.approx(dashboard.POOL_START_S + 1000 * per_race[8])
-    # more than 8 workers is no faster than the measured pool of 8
+    # throughput is flat from the saturation point up: 6, 8 and 16 workers are alike
     assert dashboard.estimated_runtime(1000, workers=16) == pytest.approx(dashboard.estimated_runtime(1000, 8))
+    assert dashboard.estimated_runtime(1000, workers=6) == pytest.approx(dashboard.estimated_runtime(1000, 8))
     # fewer workers: slower than 8, faster than 1 on a big run
     four = dashboard.estimated_runtime(13_900, workers=4)
     assert dashboard.estimated_runtime(13_900, 8) < four < dashboard.estimated_runtime(13_900, 1)

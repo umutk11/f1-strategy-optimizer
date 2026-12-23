@@ -39,12 +39,18 @@ TEAM_COLOURS = {
 PERIOD_STYLE = {"sc": ("#F5B700", 0.30, "SC"), "vsc": ("#F5B700", 0.24, "VSC")}
 TARGET_COLOUR = ACCENT
 INK = "#1C1E24"   # the theme's text colour
-# wall time per race measured in the V2 runs (README, Monte Carlo Run): one
-# process (optimizer, 0.127-0.132 s), and a pool of 8: 0.031-0.036 s/race
-# measured with 12 workers, scaled x1.3 to 8 workers as in V1; a pool also
-# costs ~12 s to start
-SECONDS_PER_RACE = {1: 0.13, 8: 0.047}
-POOL_START_S = 12.0
+# wall time per race measured on the development machine (V8): one process
+# 0.147 s, a pool of 8 on a full run ~0.027 s; a pool costs ~5 s to start.
+# Throughput is flat from about 6 workers up (the hardware ceiling), so more
+# workers than that are no faster. A rough guide for the runtime hint only.
+SECONDS_PER_RACE = {1: 0.147, 8: 0.027}
+POOL_START_S = 5.0
+SATURATION_WORKERS = 6
+# near tie: a plan whose paired time gap to rank 1 is within NEAR_TIE_S
+# (practically the same race time) or within NEAR_TIE_SE paired standard
+# errors (not told apart by the simulation) is shown as tied with it
+NEAR_TIE_S = 0.5
+NEAR_TIE_SE = 2.0
 SC_DRAWS = 2000
 TABLE_COLUMNS = {
     "rank": "Rank", "id": "Plan", "strategy": "Stints", "stops": "Stops", "mean_race_time": "Mean race time (s)",
@@ -139,7 +145,7 @@ def estimated_runtime(races, workers=1):
     # seconds, from the measured per-race times (pool start included)
     if workers <= 1:
         return races * SECONDS_PER_RACE[1]
-    per_race = SECONDS_PER_RACE[8] * 8 / min(workers, 8) if workers < 8 else SECONDS_PER_RACE[8]
+    per_race = SECONDS_PER_RACE[8] * SATURATION_WORKERS / min(workers, SATURATION_WORKERS)
     return POOL_START_S + races * per_race
 
 
@@ -159,17 +165,35 @@ def run_strategy_search(setup, driver, n_scenarios, seed=0, start_compound=None,
                            log=log or (lambda message: None), candidate_filter=candidate_filter(start_compound))
 
 
+def near_tie_mask(table, band_s=NEAR_TIE_S, n_se=NEAR_TIE_SE):
+    # per row of a ranked table: rank 1, or a paired time gap to it within
+    # band_s seconds or within n_se paired standard errors
+    gap = table["time_gap"].abs()
+    se = table["time_gap_se"].fillna(0.0) if "time_gap_se" in table else 0.0
+    return (table["rank"].eq(table["rank"].min()) | (gap <= band_s) | (gap <= n_se * se)).reset_index(drop=True)
+
+
+def near_tie_count(result):
+    # other plans in a near tie with rank 1 (every finalist, not only the top 5)
+    return int(near_tie_mask(result.table).sum()) - 1
+
+
+def near_tie_text(count):
+    if count <= 0:
+        return ""
+    return (f"{count} other plan{'s are' if count > 1 else ' is'} within {NEAR_TIE_S:.1f} s of this one or "
+            f"inside the simulation's noise: a near tie")
+
+
 def best_strategy_card(result):
     best = result.table.iloc[0]
-    others = result.table.iloc[1:]
-    close = others[others["time_gap"].abs() <= 2 * others["time_gap_se"].clip(lower=0.1)]
+    ties = near_tie_count(result)
     if len(result.table) == 1:
         verdict = "It was the only plan left to compare."
-    elif len(close):
-        verdict = (f"{len(close)} other plan{'s are' if len(close) > 1 else ' is'} within the simulation's noise "
-                   f"of it, so treat the top of the table as a near tie.")
+    elif ties:
+        verdict = f"{near_tie_text(ties)}, so treat the top of the table as a group."
     else:
-        verdict = "No other plan came within the simulation's noise of it."
+        verdict = f"No other plan came within {NEAR_TIE_S:.1f} s of it or inside the simulation's noise."
     stops = int(best["stops"])
     explanation = (f"Across {result.n_scenarios} simulated races, {result.driver} on {plan_text(best)} "
                    f"({stops} stop{'s' if stops != 1 else ''}) had the best score: the lowest race time "
@@ -186,6 +210,7 @@ def best_strategy_card(result):
         "p_podium": float(best["p_podium"]),
         "p_top10": float(best["p_top10"]),
         "explanation": explanation,
+        "near_ties": ties,
     }
 
 
@@ -206,10 +231,13 @@ def top_table(result, top=TOP):
             table[column] = table[column].round(1)
     table["Mean finish"] = table["Mean finish"].round(2)
     table["Stints"] = table["Stints"].map(arrow_text)
+    if "time_gap" in head:
+        tied = near_tie_mask(head)
+        table.insert(1, "Near tie", ["best" if i == 0 else ("\u2248 best" if t else "") for i, t in enumerate(tied)])
     if "Pit rules" in table:
         table["Pit rules"] = table["Pit rules"].fillna("fixed plan")
     # the standard error and race count sit next to the numbers they qualify
-    order = [c for c in ("Rank", "Plan", "Stints", "Pit rules", "Stops", "Time vs best (s)", "± SE (s)",
+    order = [c for c in ("Rank", "Near tie", "Plan", "Stints", "Pit rules", "Stops", "Time vs best (s)", "± SE (s)",
                          "Mean finish", "Win %", "Podium %", "Top 10 %", "Spread (s)", "Mean race time (s)",
                          "Races") if c in table]
     return table[order].reset_index(drop=True)

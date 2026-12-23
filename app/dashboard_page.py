@@ -11,6 +11,11 @@ from src.strategy_generator import setup_bounds
 
 SIMULATION_COUNTS = [10, 25, 50, 100, 200, 500, 1000]
 DEFAULT_DRIVER = "LEC"
+# measured: throughput is flat from about 6 processes up, so 8 is plenty
+DEFAULT_WORKERS = min(8, os.cpu_count() or 1)
+NEAR_TIE_HELP = (f"A plan is a near tie with the first when its average race time is within "
+                 f"{dashboard.NEAR_TIE_S:.1f} s of it, or when the gap is within {dashboard.NEAR_TIE_SE:.0f} "
+                 f"standard errors (paired over the same races), so the simulation cannot tell them apart.")
 TYRE_LABELS = {"Any": None, "Medium": "MEDIUM", "Hard": "HARD", "Soft": "SOFT"}
 
 
@@ -81,14 +86,15 @@ def main():
                                        help="More races give a more reliable answer but take longer. "
                                             "10 is a quick look; 1000 is the full study.")
         with st.expander("Advanced"):
-            workers = st.number_input("Parallel processes", 1, os.cpu_count() or 1, min(8, os.cpu_count() or 1),
-                                      help="CPU cores used for the simulation. 1 runs in this process.")
+            workers = st.number_input("Parallel processes", 1, os.cpu_count() or 1, DEFAULT_WORKERS,
+                                      help="CPU cores used for the simulation. 1 runs in this process; "
+                                           "beyond about 6 a run gets hardly any faster.")
             seed = st.number_input("Random seed", 0, 10**6, 0,
                                    help="The same seed and settings always give the same races.")
         n_candidates = dashboard.candidate_count(setup, driver, start_compound, load_bounds(circuit))
         races = dashboard.estimated_races(n_candidates, n_scenarios)
         st.caption(f"{n_candidates} pit-stop plans to compare, roughly {races:,} races to simulate: "
-                   f"{duration_text(dashboard.estimated_runtime(races, workers))}.")
+                   f"{duration_text(dashboard.estimated_runtime(races, workers))} (a rough guide).")
         run_clicked = st.button("Run simulation", type="primary", icon=":material/play_arrow:", width="stretch")
 
     settings = (circuit, driver, start_compound, sc_factor, n_scenarios, int(seed))
@@ -144,6 +150,9 @@ def main():
         st.subheader(f"Recommended plan for {result.driver}: {dashboard.arrow_text(card['strategy'])}")
         st.html(dashboard.stint_bar_html(dashboard.strategy_stints(run["setup"], result.driver, card["id"]),
                                          run["setup"].circuit["total_laps"]))
+        if card["near_ties"]:
+            st.badge(f"Near tie with {card['near_ties']} other plan{'s' if card['near_ties'] > 1 else ''}",
+                     icon=":material/drag_handle:", color="violet", help=NEAR_TIE_HELP)
         reaction = best.get("reaction")
         if isinstance(reaction, str) and reaction != "fixed plan":
             rules = f"Pit rules: {reaction}. The bar shows the planned laps; the stops can move in a race."
@@ -166,14 +175,21 @@ def main():
     st.subheader("Top 5 plans")
     partial = dashboard.partial_plans(result)
     st.caption("Ranked by average race time plus a small penalty for an unpredictable result. "
-               "'Time vs best' is the average difference to the first plan over the same races; a gap within "
-               "about two standard errors (± SE) is a tie."
+               "'Time vs best' is the average difference to the first plan over the same races, ± SE its "
+               f"standard error. '≈ best' marks a near tie: within {dashboard.NEAR_TIE_S:.1f} s or two standard "
+               "errors of the first plan."
                + (f" {len(partial)} of these plans left the search early as clearly beaten, so their figures "
                   f"come from fewer races (see Races)." if partial else ""))
+    top = dashboard.top_table(result)
     st.dataframe(
-        dashboard.top_table(result), hide_index=True,
+        top, hide_index=True,
+        # the mean race time stays in the CSV; on screen the gap to the best says the same
+        column_order=[c for c in top.columns if c != "Mean race time (s)"],
         column_config={
             "Stints": st.column_config.TextColumn(width="small"),
+            "Rank": st.column_config.NumberColumn(width=48),
+            "Near tie": st.column_config.TextColumn(width=72, help=NEAR_TIE_HELP),
+            "Stops": st.column_config.NumberColumn(width=56),
             "Pit rules": st.column_config.TextColumn(width="medium"),
             "Win %": st.column_config.NumberColumn(format="%.1f%%"),
             "Podium %": st.column_config.NumberColumn(format="%.1f%%"),
