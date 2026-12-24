@@ -182,3 +182,162 @@ After the SC-rule sweep fix the optimiser's best plan for LEC is `M-H_p26~w0n0`,
 **Proposed README known-limitation text:**
 
 > - **Late first stop at the stint bound (V8).** The optimiser's best plan stops on lap 26, the Medium max-stint bound, against LEC's real lap 15 (VER and SAI also about 5 laps earlier). The Monza 2024 lap data give the Medium and the Hard the same degradation (0.055 / 0.056 s/lap, Medium +0.26 s), so the tyre time is lowest near mid-race (lap 24–26). The SC window (a 15% chance of a cheap stop between laps 15 and 26) moves the plan to the bound. No measured effect explains the teams' earlier stops: old-tyre pace in long stints shows no fall-off, the undercut matches the tyre model at Monza, and there is no failure rate to fit. Monza 2024's longest Medium stint was 21 laps, so plans beyond it rely on the linear tyre rate ([`docs/realism_gaps.md`](docs/realism_gaps.md), V8 §8).
+
+# V9: the race-time bias by lap phase, and the first stop again (no model change)
+
+Scratch scripts again (one-off, not in the repo). Simulator numbers are seeded green Monza 2024 races of the V8 model (seed 0; 40 unless stated). For every lead-lap driver of the real race (13) and every simulated race it finished on the lead lap, each lap is split against the race's own pace model (`fit_pace_model`, clean air, the tyre the lap is driven on; in-laps and out-laps on the old set, as `lap_tyre`): `predicted` is the tyre-and-fuel time of the lap, the residual is the rest. The residuals are grouped by lap phase: lap 1, in-lap, out-lap, the 3 laps after the out-lap (in clean air, start gap ≥ 3 s, or in traffic) and the other racing laps by the start-of-lap gap to the car ahead on the road (< 1 s, 1–3 s, ≥ 3 s). The real laps go through the same code. The bias here is the mean over races (5.9 s); the scorecard's per-driver median gives 4.5 s.
+
+## 1. Where the +4.5 s is (measured)
+
+| Component, s per driver (sim − real) | Free (pit model's stops) | Real strategies forced |
+|---|---|---|
+| tyre and fuel time of the laps driven (`predicted`) | +2.11 | 0.00 |
+| in-laps / out-laps | −0.28 / −2.62 | +0.29 / +0.05 |
+| lap 1 | +0.07 | +0.15 |
+| 3 laps after the out-lap (clean air / traffic) | −0.19 (−0.39 / +0.20, 20 races) | −0.44 / +0.29 |
+| racing laps < 1 s behind | **+2.48** | **+3.04** |
+| racing laps 1–3 s behind | **+3.10** | **+3.17** |
+| racing laps ≥ 3 s behind | **+1.25** | **+1.35** |
+| total (mean) / scorecard median | 5.91 / 4.53 | 7.89 / 6.64 |
+
+- **Strategy, pit stops and lap 1 are not biased.** The free mode's extra tyre time (+2.1 s, fewer stops for some drivers) is paid back on the in- and out-laps (−2.9 s): together −0.8 s. With every car on its real strategy the tyre term is 0 by construction and the pit laps and lap 1 add +0.5 s. The real in-lap + out-lap is 25.73 s over the pace model (sim 25.95 s).
+- **The bias is in the racing laps,** +6.8 s free and +7.6 s forced: per lap, sim / real, < 1 s **0.338 / 0.265 s**, 1–3 s **0.186 / −0.028 s**, ≥ 3 s 0.010 / −0.048 s; laps per driver 14.4 / 9.1, 14.8 / 12.5, 15.8 / 22.7. The simulated field runs closer (state), and it loses at 1–3 s where the real Monza field gains a little (per-lap cost: the tow of V8 §7).
+- **By gap** (1–3 s and ≥ 3 s laps, 20 races): 1–1.5 s 0.263 against −0.048 (real se 0.048), 1.5–2 s 0.172 / −0.019 (0.041), 2–2.5 s 0.139 / −0.040 (0.069), 2.5–3 s 0.073 / 0.051 (0.118), 3–4.25 s 0.062 / 0.021 (0.063). Beyond the follow model's reach the real lead-lap drivers are 0.068 s (se 0.029) faster than the pace model, the simulated ones at it (−0.009).
+- **By pace advantage** (the sim's pace model, the car ahead's expected lap minus the car's own; 20 races): followers 0.3–1.0 s/lap faster than the car ahead and within 3 s spend **5.8 laps per driver** there in the simulator and lose 0.30–0.64 s a lap (about 2.6 s per driver). The real Monza 2024 laps have 0.15 such laps per driver with the same pace model, 2.5 per car with the battle data's clean-air pace (the race fit on laps > 3 s; pooled over 43 races 4.1 per car, sd 2.1, range 0.7–9.1). So the simulator's count is inside the real races' range and Monza 2024 is on its low side. Equal-pace followers (−0.5 to +0.3 s/lap) at 1–3 s: sim +0.08 / +0.19 s a lap, real −0.12 / +0.01 (about 1.5 s per driver).
+
+So the bias is traffic: about 2.5 s from faster followers held within 3 s (the state behind the known gaps of front close laps and early passes), about 1.5 s from Monza's cheaper following at equal pace (the circuit effect V8 §7 rejected: it does not repeat between seasons) and about 1 s from the field running closer at < 1 s.
+
+## 2. Candidates tested and rejected
+
+| Candidate | Test | Result |
+|---|---|---|
+| The pace model's level holds traffic that the simulator adds again (it is fitted on all non-pit laps; the follow model's losses are relative to a clean-air fit on laps > 3 s) | fit on laps > 3 s behind (or alone) only, as `overtake_data.clean_air_laps` | drivers −0.041 s a lap on average (sd 0.115) but rates Medium 0.045 → 0.054, Hard 0.052 → 0.054, Medium offset 0.289 → 0.248; scorecard bias **4.53 → 5.53 s** (fails 5 s), MAE 7.57 → 9.16 s, passes 33.9, first stop 19 |
+| — the same with gap dummies, all laps kept | dummies 1–3 s; or 1–2 / 2–3 / 3–4.25 s (with the existing < 1 s) | 1–3 s coefficient −0.003 s, drivers +0.001 s: Monza's 1–3 s laps are not slower, so there is no traffic in the level to remove. Three bands: −0.06 / +0.12 / 0.00 s; bias 5.28 s (fails) |
+| The 3 laps after the out-lap in the level (real Monza laps there: +0.196 s in clean air, se 0.072, n 34; +0.420 in traffic, se 0.140, n 26; sim +0.03–0.06 / +0.46–0.51) | a dummy for them in the pace fit (not used by the simulator, which makes its own rejoin traffic); with and without the three gap bands | drivers −0.05 s a lap but rates up to 0.048 / 0.054 s/lap (the dummy is collinear with young tyres); bias 4.92 s, with the bands 4.20 s. The pooled fresh-tyre measurement has no slow warm-up (`fresh_tyre_analysis.md`: laps 2–5 on a new set −0.13 to +0.07 s), so a Monza-only warm-up term is not added |
+| Degradation that depends on the fuel load (a heavier car wears its tyres faster; would change the cost of a long first stint) | pooled per-race fits (`clean_air_laps`, 46 races) with tyre life × (1 + k (fuel fraction − 0.5)), k shared, scored as `degradation_shape` | k = 0.062 pooled, −0.017 to 0.135 by fold, **−0.196 / +0.204** by season; held-out MAE worse in all three: 5-fold 0.36340 → 0.36357, 2023 → 2024 0.37959 → 0.38042, 2024 → 2023 0.34472 → 0.34533 |
+
+**Reading.** Every one of these specifications is defensible, and the bias moves between 4.2 and 5.5 s across them, so its distance to the 5 s tolerance (0.5 s) is inside the spread of the pace fit itself. The fit's residuals sum to zero over its laps, so a lower clean-air level comes back as faster degradation. None of the candidates moves the first stop (19 in every run) or the traffic rows.
+
+## 3. The first stop against the real rivals
+
+LEC on a fixed M → H plan, stop lap 14–28, 200 green races each (common seeds 0–199), the other cars either on the pit model or forced onto their real Monza 2024 strategies (`backtest.real_strategies`). Race time relative to the best stop lap, and mean position:
+
+| Stop lap | 15 | 18 | 20 | 22 | 24 | 25 | 26 | 28 |
+|---|---|---|---|---|---|---|---|---|
+| pit-model rivals: time, s | +5.01 | +1.96 | +1.43 | +0.81 | +0.18 | 0 | +0.34 | +0.73 |
+| real rivals: time, s | +4.70 | +2.37 | +1.10 | +0.72 | +0.18 | +0.17 | +0.09 | 0 |
+| pit-model rivals: mean position | 2.13 | 1.95 | **1.92** | 1.95 | 2.02 | 2.00 | 2.06 | 2.10 |
+| real rivals: mean position | 1.40 | 1.30 | 1.20 | 1.23 | 1.19 | 1.25 | 1.22 | 1.19 |
+
+Paired SEs of the time gaps 0.2–0.4 s; of the position gaps 0.04–0.06.
+
+- **The rivals' stops are not the cause.** With the real rivals (first stops at a median of lap 15, three quarters by lap 19; NOR, PIA, HAM and RUS on two stops) the time optimum is no earlier (flat from 24 to 28), and lap 15 still costs 4.7 s, the tyre curve's +4.8 s (`degradation_shape_analysis.md`).
+- **The objective moves it a little.** Against the pit-model rivals the mean position is best at laps 18–22: lap 20 is 0.14 places (se 0.06) better than lap 26 and 0.09 (se 0.04) better than lap 24, and lap 15 is 0.07 (se 0.07) worse than 26. Against the real rivals the position is flat from lap 20 on (20 against 26: −0.01, se 0.04), and lap 15 is 0.18 places worse (se 0.04). The `--objective position` score would bring the plan forward by a few laps, not to lap 15.
+- **Monza 2023's Medium beyond 21 laps** (the only same-circuit data past Monza 2024's longest Medium stint): residuals against that race's clean-air fit +0.017 s at tyre life 20–24 (12 laps) and +0.187 s at 24–28 (4 laps). Too few laps to say whether the Medium falls off by lap 26; it does not contradict the linear rate.
+
+## 4. What is left
+
+- **Race-time bias** (+4.5 s, tolerance 5): traffic only (§1). Its parts are the two known traffic gaps and Monza's tow; each has been tested for a fix that holds out of sample (V6 §4, V8 §2–7) and none has been found. Not changed.
+- **Late first stop:** the tyre curve, not the rivals, the traffic cost or the objective (§3). The teams' lap 15 is 4.7–5.0 s slower in the model whatever the rivals do. What would move it needs data the race laps do not hold (a fall-off beyond lap 21 that the teams expected, practice long runs). Not changed.
+
+## 5. Which terms can move a one-stop's stop lap
+
+In a one-stop M → H race of N = 53 laps, fuel burn, track evolution and the pit loss are the same whatever the stop lap: they depend on the lap number or on the number of stops, not on the tyre. Only the tyre terms move the optimum. With linear rates it is p* = (N·r_H − o_M) / (r_M + r_H): with Monza 2024's fit (0.045 / 0.052 s/lap, o_M +0.29 s) that is lap 25.4. For the teams' lap 15 the Medium would need **r_M ≈ 0.11 s/lap**, twice the fit, with the Hard unchanged. Or the Hard would need to wear less on a long second stint. The Monza 2024 Hard residuals against the race's clean-air fit give +0.09 / −0.08 / −0.05 / +0.12 / −0.07 s at tyre life 0–5 / 5–10 / 10–20 / 20–30 / 30–40 (58–122 laps per bin; −0.46 s at 40+ on 3 laps). That is linear to tyre life 40, with no flattening that would make a 38-lap Hard stint cheaper. The pooled shapes agree (`degradation_shape_analysis.md`: Hard log τ = 2484, i.e. linear). The pit-window curve's slope (about 1 s per lap from lap 12 to 22) is this tyre term: (r_M + r_H)·(p* − p) ≈ 0.097 s per lap of distance from p*, summed. No data in the race laps support the factor of two.
+
+## 6. Why faster followers stay behind while the pass count matches (measured; no model change)
+
+The V9 §1 finding was that the simulator has more laps with a car 0.3–1.0 s/lap faster than the car ahead and within 3 s of it, and more laps at < 1 s, while its passes per race match Monza 2024. Four candidate mechanisms were tested against the data. To compare like with like, the simulated races (40, seed 0, green) are written out in the `pit_laps` format and passed through `overtake_data.build_battles`. That function refits the clean-air race pace on the simulator's own laps, so the simulated pace advantage is measured with the same estimator as the real one. Real numbers come from the battle dataset (Monza 2024, Monza 2023, the pooled 45 races). Scratch scripts were one-off and are not in the repo.
+
+| Per race (battle definition) | Sim | Monza 2024 | Monza 2023 | Pooled |
+|---|---|---|---|---|
+| passes between battle laps | 27.2 | 32 | 21 | 24.0 |
+| battle laps < 3 s | 439 | 413 | 343 | 361 |
+| laps 0.3–1.0 s/lap faster within 3 s, per car | **5.20** | 2.50 | 3.10 | 4.06 |
+| laps < 1 s, per car | 9.25 | 8.60 | 7.85 | 7.06 |
+
+**(1) Pass rate against pace advantage: not too flat (rejected).** Pass rate within 1 s by measured pace advantage:
+
+| s/lap | < −0.3 | −0.3–0 | 0–0.3 | 0.3–0.6 | 0.6–1.0 | > 1.0 |
+|---|---|---|---|---|---|---|
+| sim, realised | 0.038 | 0.068 | 0.087 | 0.121 | 0.196 | 0.477 |
+| pooled real, observed | 0.024 | 0.037 | 0.070 | 0.161 | 0.237 | 0.457 |
+| pooled real states, model with the Monza factor | 0.016 | 0.034 | 0.067 | **0.121** | **0.195** | 0.479 |
+
+At 0.3–1 s/lap the simulator passes exactly as often as the pass model says for the pooled states at Monza's overtake factor (0.867). The difference from the pooled observed rate is the circuit factor, not the slope. At equal pace the simulator passes more than the model (0.068 against 0.049 for its own states): this is the lap-rank persistence of V8 §7. The pace estimator does attenuate. In the simulator, where the true pace is known, the measured advantage has an error sd of 0.265 s (λ = 0.90, or 0.74 given the tyre-age difference), and the simulator applies the coefficient fitted on the noisy real advantage to the true one. A regression-calibrated refit corrects for this (error variance from the per-race OLS covariance with an AR(1) inflation, scaled to the error the simulator measures; σ_e 0.33 s pooled): pace 1.366 → 1.690, tyre age 0.661 → 0.436, Monza 0.867 → 0.874. But it moves the simulated pass rates only to 0.128 / 0.194 and the faster-follower laps to 5.17 per car. Rejected: no gain (numbers in §8).
+
+**(2) Pace spread between cars: not wider (rejected).** Measured pace advantage over all battle laps within 5 s: sd 0.80 s in the simulator, 0.94 at Monza 2024, 0.76 at Monza 2023, 0.84 pooled. The share of pairs more than 0.3 s/lap apart is 0.65 / 0.61 / 0.60 / 0.64, with quantiles p10–p90 −0.91 … 0.96 against −1.11 … 1.16 (Monza 2024) and −0.95 … 1.00 (pooled). Running the real strategies (`backtest.real_strategies`) leaves the faster-follower laps at 5.10 per car.
+
+**(3) Followers who stay too close after a failed attempt: the other way round (rejected).** After a lap within 1 s without a pass, a follower 0.3–1 s/lap faster starts the next lap behind the same car within 1 s in 83% of cases in the simulator, against 90% at Monza 2024, 95% at Monza 2023 and 89% pooled. The gap opens by 0.068 s, against 0.061 / 0.019 / 0.027 s. Simulated followers drop back slightly more than real ones, and V8 §4 found no give-up in the follow residual.
+
+**(4) The start: part of it.** On lap 2, pairs where the follower is 0.3–1 s/lap faster and within 3 s number 3.25 per race in the simulator, against 2.0 at both Monza races and 2.22 pooled. Pairs more than 1 s/lap apart number 0.30 against 0.80 pooled, so the total above 0.3 s/lap (3.55 against 3.26) still passes the lap-1 order test (`tests/test_start_order.py`). With every car's real lap-1 time forced, the faster-follower laps fall from 5.20 to **4.29** per car, and the episodes that start on laps 2–3 fall from 23.6 to 13.6 laps per race. The start model is calibrated on 27 races (V6 §3), and Monza 2024's lap 1 is one draw, so it is not changed.
+
+## 7. Where the extra laps come from: more encounters, and later passes
+
+An episode is a run of consecutive laps behind the same car within 3 s. Episodes where the follower is 0.3–1 s/lap faster on average:
+
+| Per race | Sim | Monza 2024 | Monza 2023 | Pooled |
+|---|---|---|---|---|
+| episodes | 20.9 | 18 | 12 | 18.8 |
+| laps | 104 | 50 | 62 | 81 |
+| mean length, laps | 4.99 | 2.78 | 5.17 | 4.31 |
+| episodes ended by a pass / their mean length | 8.15 / **4.68** | 7 / 2.57 | 5 / 4.8 | 8.64 / **3.29** |
+| episodes ended by a stop / mean length | 4.88 / 6.43 | 3 / 5.0 | 5 / 6.6 | 3.67 / 6.38 |
+
+By the episode's origin (laps per race; sim / Monza 2024 / pooled): caught up from more than 3 s back 31.1 / 31 / 31.0; after the follower's stop 19.6 / 3 / 10.5; on laps 2–3 (the start) 23.6 / 10 / 13.5; within 1.5 s after a change of the car ahead 26.3 / 4 / 25.3.
+
+- **The pass comes later in the battle.** In the real races the pass hazard is front-loaded. Within 1 s and 0.3–1 s/lap faster, by laps already spent behind the same car (0, 1, …, 6+): pooled 0.27, 0.31, 0.22, 0.22, 0.19, 0.13, 0.09; simulator 0.18, 0.11, 0.18, 0.17, 0.15, 0.13, 0.15. The pass model has no duration term. On the pooled race-grouped CV it predicts 338 first-lap passes against 400 observed and 161 passes after 6+ laps against 87. A simulated pass therefore takes longer to come (4.7 laps against 3.3), while the number of passes is right.
+- **The count matches by composition.** Passes per race by pace advantage, ≤ 0.3 / 0.3–1 / > 1 s/lap: simulator 7.1 / 8.2 / 12.0, Monza 2024 3.0 / 7.0 / 22.0, pooled 3.3 / 8.8 / 11.9. Monza 2024's passes came from large mismatches (58 battle laps per race more than 1 s/lap apart; the late two-stoppers). With the real strategies forced the simulator has 56 such laps and 17.0 passes from them. The simulator makes up the difference with passes at equal pace, about twice the real rate.
+- **Answer.** At the same pass count the simulator has about 11% more faster-follower encounters than the pooled races (start and post-stop rejoins). Its passes come about 1.4 laps later per encounter, because the pass probability does not fall with the time spent behind the same car as the real one does. Against Monza 2024 the encounters last 2.8 laps, and its passes came from large mismatches. About 0.9 of the 2.7 laps per car excess over Monza 2024 is the start (real lap 1 forced); the rest is the duration effect and Monza 2024's pass mix.
+
+## 8. Candidates tested and rejected
+
+Every scorecard number below is the mean of four 40-race scorecards (seeds 0, 1000, 2000, 3000) unless a seed is given. The **race-time bias has a seed-to-seed sd of 0.57 s** on the current model (4.53 / 4.56 / 3.67 / 3.46 s, mean 4.06), so a single 40-race scorecard does not resolve a change of 0.5 s.
+
+| Candidate | Out-of-sample test on real data | Simulator (bias s / passes / early passes / front-6 close laps; current model 4.06 / 32.3 / 11.5 / 72.7) | Result |
+|---|---|---|---|
+| Regression-calibrated pace advantage in the pass model (§6 (1); the simulator feeds the true advantage) | none possible: the refit is a reparametrisation on the observed data, so held-out log-loss cannot rank it; checked in the simulator against the same estimator | 4.11 / 32.9 / 11.9 / 71.5; faster-follower laps 5.17 per car; measured pass rates 0.128 / 0.194 at 0.3–0.6 / 0.6–1 s/lap | no measurable gain; it would also need the driver ratings and the pit model's rejoin terms refitted. Not adopted |
+| A battle-duration term in the pass model, `min(laps behind the same car within 3 s, 5) / 5` (prototype: `overtake_model.add_battle_laps`, `CarState.battle`) | **better out of sample**: race-grouped 5-fold log-loss 0.14079 → 0.13686, 2023 → 2024 0.13560 → 0.13169, 2024 → 2023 0.14432 → 0.14281; log1p form 0.13694 / 0.13163 / 0.14350. Coefficient −1.056 (odds × 0.35 after 5 laps), pace 1.308, tyre age 0.606, Monza factor 0.905 | **5.00** / 33.4 / 12.3 / 73.3 (seed 0: bias 6.26, fails); faster-follower laps 5.09 per car. The simulated hazard becomes 0.25, 0.16, 0.19, 0.13, 0.14, 0.09, 0.10: right on the first lap, too low on laps 1–3 | not adopted: the bias moves to the tolerance and early passes and front close laps go up. The simulator's AR-level lap rank already makes its own hazard fall with duration (0.163 → 0.093 within 1 s), so the pooled decline on top of it falls too fast. A pair-level frailty term would need the pass draw's selection modelled with it |
+| Calibrated pace + duration term together | as above | seed 0: 6.69 / 34.6 / 13.5 / 73.4 | fails the bias |
+| Pass draw from the lap's AR(1) innovation (a uniform draw, no selection in the simulator), alone and with the duration term | n/a (simulator consistency) | alone, seeds 0 / 1000: 5.51 / 5.46 bias, 30.1 / 31.2 passes, early 10.8, front close 74.1 / 76.8; with the term 5.40 / 6.63, early 11.9 / 11.4 | fails the bias (as in V8 §7) |
+| Real lap 1 forced | diagnostic | faster-follower laps 5.20 → 4.29 per car | the start's share (§6 (4)); lap 1 model is pooled-calibrated, not changed |
+
+**Reading.** The faster-follower excess is real and the mechanism is now located: more encounters from the start and the rejoins, and a pass hazard that does not fall with the time spent behind the same car. The duration term is the clearest out-of-sample improvement of the pass model found so far, larger than the race-phase terms of V8 §4. In the simulator it interacts with the pass draw's own selection and moves the bias to its tolerance. Adopting it needs the pass draw and the duration term fitted together, by matching the simulated hazard profile to the pooled one (indirect inference), not the pooled logistic alone. That is the lead for the next pass-model refit. The model, the golden hashes and the three known gaps are unchanged.
+
+## 9. The duration term calibrated together with the pass draw (round 3; not adopted)
+
+The §8 lead, tested by indirect inference. The auxiliary model is fitted the same way to real and simulated battles (the simulated ones through `overtake_data.build_battles` and `add_battle_laps`, as in §6). It is a logistic regression of `passed` with the current pass model's logit as an offset (its own circuit factor) and four free terms: a constant, the duration `min(L, 5) / 5` (L = laps already behind the same car within 3 s), the clipped measured pace advantage, and an equal-pace indicator `|pace| < 0.3 s/lap`. The real target comes from the pooled races without either Monza race, and Monza 2024 and 2023 are held out. Each simulated row pools 160 green races (seeds 0, 1000, 2000, 3000, 40 races each) unless stated. The candidate parameters are the duration coefficient β (pooled refit with the term), the pass draw's lap-rank weight w, an equal-pace term in the pass model, and the pass model's level. The draw is Φ(w·z + √(1 − w²)·ε), with z the lap rank of V8 §7: w = 1 is today's draw, w = 0 a uniform one.
+
+| Battles | const | duration (se) | pace | equal pace (se) | pass rate < 1 s, 0.3–1 s/lap, by L = 0, 1, …, 6+ | faster-follower laps per car* |
+|---|---|---|---|---|---|---|
+| real, pooled without Monza | +0.55 | **−0.95** (0.12) | −0.13 | **−0.43** (0.13) | 0.27 0.31 0.22 0.22 0.19 0.13 0.09 | 5.18 |
+| real, Monza 2024 (held out) | +0.19 | −0.12 (0.85) | −0.14 | −0.36 (0.91) | — | 2.63 |
+| real, Monza 2023 (held out) | +1.01 | −1.36 (0.75) | −0.49 | +0.03 (0.71) | — | 3.65 |
+| sim, current model | +0.34 | −0.20 (0.05) | −0.30 | −0.04 (0.05) | 0.19 0.15 0.15 0.14 0.14 0.12 0.13 | 5.20 |
+| sim, current, w = 0 (2 seeds) | −0.23 | +0.01 (0.08) | −0.07 | +0.06 (0.08) | 0.16 0.14 0.13 0.14 0.16 0.13 0.14 | 5.08 |
+| sim, duration β −1.056, w = 1 | +0.70 | **−1.02** (0.05) | −0.28 | +0.04 (0.05) | 0.24 0.18 0.16 0.13 0.12 0.11 0.10 | 5.19 |
+| sim, duration, w = 0.6 (2 seeds) | +0.53 | −0.96 (0.07) | −0.23 | +0.11 (0.07) | 0.23 0.17 0.17 0.12 0.13 0.10 0.10 | 5.44 |
+| sim, duration + equal-pace step (−0.41) | +0.79 | −1.06 (0.05) | −0.31 | −0.11 (0.05) | 0.26 0.18 0.18 0.11 0.13 0.11 0.10 | 5.11 |
+| sim, duration + Gaussian equal-pace term (−0.57), level −0.2 | +0.59 | −1.00 (0.05) | −0.33 | −0.12 (0.05) | 0.23 0.17 0.16 0.09 0.10 0.11 0.09 | 5.28 |
+
+\* Battle rows < 3 s with the follower 0.3–1.0 s/lap faster, per car with a battle row. The denominator is not the one used in §6, so compare within this column only.
+
+- **The pass draw needs no recalibration.** With w = 1 and the pooled β the simulated duration coefficient is −1.02 (se 0.05), against the real −0.95 (0.12) and both held-out Monza races (within 1.1 se). The simulator's own lap-rank selection adds only −0.20 (−0.14 to −0.20 by seed; +0.01 with w = 0). The over-correction §8 read from the raw hazard was composition: the current simulator's raw rate within 1 s falls from 0.163 to 0.098, but its states explain most of that fall. Lowering w barely changes the duration coefficient (−0.96 at w = 0.6), and it raises the bias steadily. Scorecard bias with the current pass model on seeds 0 / 1000: w = 1: 4.53 / 4.56 s; 0.8: 5.07 / 4.99; 0.6: 5.46 / 5.62; 0.4: 6.00 / 6.63; 0.2: 6.03 / 7.21; 0: 8.29 / 8.60. With β −0.5 or −1.056 the pattern is the same (4.96–9.42 s at w < 1, seed 1000 at β −0.5, w 0.8 the only one under 5 s).
+- **Equal pace is a misfit of the pass model itself.** Real pooled passes at |pace| < 0.3 s/lap are 0.43 logit below the linear pass model. As a pass-model term this is a small held-out gain, measured as race-grouped 5-fold log loss / 2023 → 2024 / 2024 → 2023. With the duration term alone: 0.13686 / 0.13169 / 0.14281. With a step term (coefficient −0.41): 0.13654 / 0.13163 / 0.14233. With a Gaussian `exp(−(pace/0.4)²)` term (−0.57): 0.13641 / 0.13120 / 0.14211. Fitted without Monza and scored on it, the result is mixed: Monza 2024 0.09696 → 0.09680 / 0.09779, Monza 2023 0.15344 → 0.15453 / 0.15464. The simulator blurs the term to −0.11 / −0.13 as measured, because it applies the term to the true pace and the measurement adds 0.27 s of noise (§6 (1)). Simulated equal-pace passes stay at 5.4–5.9 per race (real, battle definition: Monza 2024 3.0, Monza 2023 7.0, pooled 2.3).
+- **The shape of the real decline.** The real pass rate peaks on the second lap behind the car (0.31). A decline that starts there, `min(max(L − 1, 0), 4) / 4` (coefficient −0.996), fits equally well: 5-fold 0.13689, 2023 → 2024 0.13153, 2024 → 2023 0.14230, Monza 2024 held out 0.09636 against 0.09696. It gives the same simulator result (below).
+- **The faster-follower laps do not move** (5.20 → 5.11–5.28 per car) with any variant. They come from the number of encounters (§7: the start and the rejoins), not from the shape of the pass rate.
+
+Scorecard race-time bias, 40 races per seed (tolerance 5 s; every other row in tolerance unless the bias fails):
+
+| Model | 0 | 1000 | 2000 | 3000 | 4000 | 5000 | 6000 | 7000 | mean | seeds ≥ 5 s |
+|---|---|---|---|---|---|---|---|---|---|---|
+| current | 4.53 | 4.56 | 3.67 | 3.46 | 4.99 | 4.39 | 4.24 | **5.27** | **4.39** | 1 / 8 |
+| duration (β −1.056) | **6.26** | **5.11** | 4.30 | 4.31 | **5.36** | 4.59 | 4.69 | **5.31** | 4.99 | 4 / 8 |
+| duration from lap 2 (β −0.996) | **6.20** | 4.50 | 4.09 | 4.25 | **5.02** | 4.25 | **5.03** | **5.74** | 4.89 | 4 / 8 |
+| duration + Gaussian equal-pace term | **6.14** | 3.62 | 4.95 | 3.48 | **6.12** | 3.93 | **5.57** | **6.28** | 5.01 | 4 / 8 |
+| duration + equal-pace step | **6.45** | 3.47 | **5.12** | 3.26 | | | | | 4.58 | 2 / 4 |
+| duration + Gaussian term, level −0.2 (passes 29.2–31.5) | **5.62** | **5.37** | **5.26** | 4.12 | | | | | 5.09 | 3 / 4 |
+| current, level −0.2 / +0.2 | 4.80 / 4.92 | 4.95 / 4.37 | 4.36 / 4.14 | 3.52 / 3.97 | | | | | 4.41 / 4.35 | 0 / 4 |
+
+Early passes (laps 1–19, real 5) rise from 11.5 to 12.3 (seeds 0–3000) with the duration term, and front-6 close laps from 72.7 to 73.3. **Where the extra time goes** (the §1 decomposition, mean over drivers and races, seeds 0–4000): the total rises from 5.55 to 5.98 s (+0.43). Laps < 1 s behind add +0.29 s: 14.73 → 14.98 such laps per driver, and 0.329 → 0.343 s lost per lap. The rest is strategy noise (tyre time −0.15, out-laps +0.21).
+
+**Reading.** As fitted, the pooled duration term reproduces the real decline of the pass rate in the simulator, like for like and on the held-out Monza races. Recalibrating the pass draw jointly is neither needed nor helpful, since every w < 1 raises the bias. The term does not reduce the faster-follower laps, and it lengthens close battles, so the mean race time rises by about 0.4–0.6 s. Over 8 seeds the scorecard bias moves from 4.39 to 4.9–5.0 s, and seed 0 (the test seed) fails with every variant (6.1–6.5 s). The current model itself fails on seed 7000 (5.27 s), and its 8-seed mean is 4.39 s, not the 4.06 s of 4 seeds. The 5 s margin is therefore about one seed sd. The duration term should come after the encounter excess is fixed (the start spacing of §6 (4) and the rejoins of §7), which would remove the < 1 s laps that the term makes costlier. The equal-pace term is a real but small improvement of the pass model. It is not added on its own, because the simulator measures it at a quarter of its size and it does not change the equal-pace pass count. The model, the golden hashes and the three known gaps are unchanged.

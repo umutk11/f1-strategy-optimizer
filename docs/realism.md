@@ -49,7 +49,7 @@ stops per SC                   6.53  6.33       -0.20       2.50  True      Fals
 ## Reading it
 
 - **Lap level:** green, compound, best-lap, lap-1, in-lap and out-lap medians are all within 0.3 s of the real race.
-- **Race level:** the finishing order (Spearman 0.87) and the gaps (winner time −1.7 s, P10 gap +6.9 s) match the real race closely, as do the passes per race (32.1 against 32; 34.6 before V8). The lead-lap race time is +4.5 s (MAE 7.6 s per driver): +3.0 s (6.6 s) in V6 with more two-stoppers, and V8's follow model loses more time in traffic 1–2.5 s back.
+- **Race level:** the finishing order (Spearman 0.87) and the gaps (winner time −1.7 s, P10 gap +6.9 s) match the real race closely, as do the passes per race (32.1 against 32; 34.6 before V8). The lead-lap race time is +4.5 s (MAE 7.6 s per driver): +3.0 s (6.6 s) in V6 with more two-stoppers, and V8's follow model loses more time in traffic 1–2.5 s back. V9 split it by lap phase ([`realism_gaps.md`](realism_gaps.md), V9): all of it is on the racing laps behind other cars; strategy, pit laps and lap 1 add −0.7 s.
 - **Stops (V6):** with the race's own tyre life (`src/race_life.py`) the one-stop share is 46% against 47% and the mean stops 1.56 against 1.58. Before V6 it was 61%, and that was a known gap.
 - **V8** ([`realism_gaps.md`](realism_gaps.md), V8): the follow model the simulator ran had dropped a constant that its validation kept; a pooled slipstream level in its place is better out of sample. Front-runner close laps 81 → 71, passes 34.6 → 32.1.
 - **Known gaps** ([`realism_gaps.md`](realism_gaps.md) has the measurements and the rejected candidates):
