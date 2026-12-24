@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from src.models import FINISHED, OUTPUTS_DIR
-from src.race_simulator import build_setup, race_kind, simulate_race, strategy_text
+from src.race_simulator import build_setup, race_kind, simulate_group, simulate_race, strategy_text
 from src.strategy import as_stints, extrapolation_text, fitted_race_tyre_life, parse_strategy_text
 from src.strategy_generator import (
     PIT_LAP_STEP,
@@ -105,6 +105,11 @@ def run_strategy(setup, driver, strategy, seed, neutralisations=None):
     stints = strategy if reactive else as_stints(strategy.stints if isinstance(strategy, Candidate) else strategy)
     result = simulate_race(setup, np.random.default_rng(seed), forced_strategies={driver: stints},
                            scenario_id=f"opt_{seed}", neutralisations=neutralisations)
+    return row_of(result, driver, seed)
+
+
+def row_of(result, driver, seed):
+    # run_strategy's row of a simulated race
     classified = [car for car in result.race.cars if car.status == FINISHED]
     leader_lap = classified[0].total_time / result.race.total_laps
     times = {car.driver: race_time(car, leader_lap) for car in classified}
@@ -121,6 +126,26 @@ def run_strategy(setup, driver, strategy, seed, neutralisations=None):
         "kind": race_kind(result.neutralisations),
         "valid": driver not in result.invalid,
     }
+
+
+def evaluate_group(setup, driver, strategies, seed, neutralisations=None):
+    # run_strategy's row of every strategy on one seed, in order, with the
+    # laps before their first different decision simulated once per first
+    # stint (race_simulator.simulate_group); the same rows as run_strategy
+    by_first = {}
+    for index, strategy in enumerate(strategies):
+        first = as_stints(strategy.stints if isinstance(strategy, Candidate) else strategy)[0]
+        by_first.setdefault((first.compound, first.start_age), []).append(index)
+    rows = [None] * len(strategies)
+    for indices in by_first.values():
+        group = [strategies[i] for i in indices]
+        group = [g if isinstance(g, Candidate) and g.reaction is not None
+                 else as_stints(g.stints if isinstance(g, Candidate) else g) for g in group]
+        results = simulate_group(setup, seed, driver, group, scenario_id=f"opt_{seed}",
+                                 neutralisations=neutralisations)
+        for i, result in zip(indices, results):
+            rows[i] = row_of(result, driver, seed)
+    return rows
 
 
 def evaluate_strategy(setup, driver, strategy, scenarios, neutralisations=None):

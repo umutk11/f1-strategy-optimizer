@@ -34,6 +34,11 @@ CHUNK_RACES = 10
 # and 12; the 1000-scenario final run took 501 s at 8 workers against
 # 512-553 s at 12. More workers only add start-up and memory.
 MAX_DEFAULT_WORKERS = 8
+# The pool runs each seed's candidates of a batch together
+# (optimizer.evaluate_group): the laps before their first different decision
+# are simulated once. Same rows as one race per candidate; False = one race
+# per candidate and seed (the behaviour before V8).
+SHARE_PREFIXES = True
 # Races before the full count in the Monza/LEC quick run with reactive
 # policies (V2 reactions: 136 x 10, 47 x 20, refine 15 x 30, policies 42 x 30,
 # 23 x 60 = 5,390) and its finalists; used to project the race count of a
@@ -162,6 +167,34 @@ def chunks(jobs, size=CHUNK_RACES, workers=None):
             yield index, candidate, piece
 
 
+def seed_tasks(jobs, workers):
+    # (seed, [(job index, candidate), ...]) pieces for optimizer.evaluate_group:
+    # every candidate a seed is asked for in the batch, ordered so that plans
+    # that decide alike longest are together (first stint, pit laps, id), in
+    # pieces of at most the batch's pairs over 3 x workers, so the pool still
+    # has several tasks per worker
+    by_seed = {}
+    for index, (candidate, seeds) in enumerate(jobs):
+        for seed in seeds:
+            by_seed.setdefault(seed, []).append((index, candidate))
+    pairs = sum(len(seeds) for _, seeds in jobs)
+    size = max(1, math.ceil(pairs / (3 * max(workers, 1))))
+    for seed in sorted(by_seed):
+        members = sorted(by_seed[seed], key=lambda item: (item[1].stints[0].compound, item[1].stints[0].start_age,
+                                                          item[1].pit_laps, item[1].id))
+        for start in range(0, len(members), size):
+            yield seed, members[start:start + size]
+
+
+def group_tables(jobs, pieces, results):
+    # one table per job (its seeds in order) from the rows of seed_tasks' pieces
+    rows = [{} for _ in jobs]
+    for (seed, members), piece_rows in zip(pieces, results):
+        for (index, _), row in zip(members, piece_rows):
+            rows[index][seed] = row
+    return [pd.DataFrame([rows[index][seed] for seed in seeds]) for index, (_, seeds) in enumerate(jobs)]
+
+
 class SerialRunner:
     # in-process runner for optimizer.Evaluations, with per-chunk progress
     def __init__(self, setup, driver):
@@ -212,6 +245,10 @@ def worker_chunk(driver, candidate, seeds):
     return run_chunk(WORKER_SETUP, driver, candidate, seeds)
 
 
+def worker_group(driver, seed, candidates):
+    return optimizer.evaluate_group(WORKER_SETUP, driver, candidates, seed)
+
+
 # ProcessPoolExecutor refuses more than 61 workers on Windows (ValueError)
 WINDOWS_MAX_WORKERS = 61
 
@@ -238,14 +275,19 @@ class PoolRunner:
     # Process-pool runner: the batch is split into chunks of one candidate's
     # seeds, run in any order and put back in job and seed order. A race
     # depends only on (setup, candidate, seed), so the rows equal SerialRunner's.
-    def __init__(self, setup, driver, workers):
+    def __init__(self, setup, driver, workers, share=None):
+        # share: run each seed's candidates together (optimizer.evaluate_group;
+        # SHARE_PREFIXES when None) instead of chunks of one candidate's seeds
         self.driver, self.workers = driver, pool_workers(workers)
+        self.share = SHARE_PREFIXES if share is None else share
         self.pool, self.setup_path = start_pool(setup, self.workers, init_worker)
 
     def __call__(self, jobs, report):
         total, done = sum(len(seeds) for _, seeds in jobs), 0
         if report is not None:
             report(0, total)
+        if self.share:
+            return self.run_groups(jobs, report, total)
         pieces = list(chunks(jobs, workers=self.workers))
         futures = {self.pool.submit(worker_chunk, self.driver, candidate, seeds): number
                    for number, (_, candidate, seeds) in enumerate(pieces)}
@@ -260,6 +302,19 @@ class PoolRunner:
         for (index, _, _), table in zip(pieces, results):
             parts[index].append(table)
         return [join(p) for p in parts]
+
+    def run_groups(self, jobs, report, total):
+        pieces = list(seed_tasks(jobs, self.workers))
+        futures = {self.pool.submit(worker_group, self.driver, seed, [c for _, c in members]): number
+                   for number, (seed, members) in enumerate(pieces)}
+        results, done = [None] * len(pieces), 0
+        for future in as_completed(futures):
+            number = futures[future]
+            results[number] = future.result()
+            done += len(pieces[number][1])
+            if report is not None:
+                report(done, total)
+        return group_tables(jobs, pieces, results)
 
     def close(self):
         # after a worker error, drop the queued chunks instead of running them
