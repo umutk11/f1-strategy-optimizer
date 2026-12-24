@@ -574,13 +574,33 @@ def stop_loss_factor(params, periods, lap):
 PACE_WINDOW = np.ones(PACE_WINDOW_LAPS) / PACE_WINDOW_LAPS
 
 
+class StintTimes(list):
+    # A stint's fuel-corrected clean lap times (append only), with the
+    # rolling means pace_drop has computed so far and their minimum, so each
+    # window's mean is computed once (by the same np.convolve of its laps).
+    def __init__(self, times=(), means=(), best=np.inf):
+        super().__init__(times)
+        self.means, self.best = list(means), best
+
+    def copy(self):
+        return StintTimes(self, self.means, self.best)
+
+
 def pace_drop(stint_times):
     # as pit_data.add_pace_drop: rolling mean of the last clean laps minus its
     # best value so far in the stint, using laps before the current one
     if len(stint_times) < PACE_WINDOW_LAPS:
         return np.nan
-    recent = np.convolve(stint_times, PACE_WINDOW, mode="valid")
-    return recent[-1] - recent.min()
+    if not isinstance(stint_times, StintTimes):
+        recent = np.convolve(stint_times, PACE_WINDOW, mode="valid")
+        return recent[-1] - recent.min()
+    means = stint_times.means
+    while len(means) <= len(stint_times) - PACE_WINDOW_LAPS:
+        start = len(means)
+        means.append(np.convolve(stint_times[start:start + PACE_WINDOW_LAPS], PACE_WINDOW, mode="valid")[0])
+        # np.minimum, as recent.min(): a NaN mean propagates
+        stint_times.best = means[-1] if start == 0 else np.minimum(stint_times.best, means[-1])
+    return means[-1] - stint_times.best
 
 
 def flag_lap(race, car):
@@ -1187,8 +1207,8 @@ class RaceRun:
     threats: dict = field(default_factory=dict)
     new_set: set = field(default_factory=set)
     lapped_at_call: set = field(default_factory=set)
-    # the drivers whose timing rows go into the snapshots (None = every car)
-    timing_drivers: frozenset = None
+    # the drivers the result reports on (race_result; None = every car)
+    report_drivers: frozenset = None
 
 
 def start_race(setup, rng, forced_strategies=None, retirements=None, scenario_id="sim", neutralisations=None):
@@ -1248,7 +1268,7 @@ def start_race(setup, rng, forced_strategies=None, retirements=None, scenario_id
         traffic_rngs=traffic_rngs, life_factor=life_factor, gain_context=gain_context,
         used={car.driver: {car.compound} for car in cars},
         # fuel-corrected clean lap times of the current stint, for the pace drop
-        stint_times={car.driver: [] for car in cars},
+        stint_times={car.driver: StintTimes() for car in cars},
     )
     # (history, pitted, snapshots; threats: each lap's undercut threats for
     # the lag; new_set: the cars whose set was new when fitted at a stop
@@ -1359,7 +1379,7 @@ def lap_after_stops(run, lap_number, loss_factor, stops):
         by_driver[driver].pending_stop.update(track_status=race.track_status.lower(),
                                               neutral_lap_count=race.neutral_lap_count)
         run.used[driver].add(compound)
-        run.stint_times[driver] = []
+        run.stint_times[driver] = StintTimes()
         if tyre_age == 0:
             run.new_set.add(driver)
         else:
@@ -1367,16 +1387,19 @@ def lap_after_stops(run, lap_number, loss_factor, stops):
     run.pitted[lap_number] = set(stops)
 
     update_timing(race)
-    run.snapshots.extend(timing_rows(race, run.scenario_id, run.timing_drivers))
+    run.snapshots.extend(timing_rows(race, run.scenario_id, run.report_drivers))
 
 
 def race_result(run):
-    # the SimulatedRace of a run past its last lap
+    # the SimulatedRace of a run past its last lap; with run.report_drivers,
+    # its snapshots, logs and strategies are those drivers' only (the pit
+    # log's rows of their stops, the overtake log's battles they were in)
     race = run.race
+    keep = run.report_drivers
     max_stint = run.setup.pit_model["constraints"]["max_stint_laps"]
     strategies, invalid = {}, {}
     for car in race.cars:
-        if car.status != FINISHED:
+        if car.status != FINISHED or (keep is not None and car.driver not in keep):
             continue
         strategy = strategy_from_pit_log(
             car.driver, run.start_compounds[car.driver], car.lap, race.pit_log, run.start_tyre_age[car.driver]
@@ -1389,8 +1412,10 @@ def race_result(run):
     return SimulatedRace(
         race=race,
         snapshots=pd.DataFrame(run.snapshots, columns=SNAPSHOT_COLUMNS),
-        pit_log=pd.DataFrame(race.pit_log),
-        overtake_log=pd.DataFrame(race.overtake_log, columns=OVERTAKE_LOG_COLUMNS),
+        pit_log=pd.DataFrame(race.pit_log if keep is None else [r for r in race.pit_log if r["driver"] in keep]),
+        overtake_log=pd.DataFrame(race.overtake_log if keep is None else
+                                  [r for r in race.overtake_log if r["attacker"] in keep or r["defender"] in keep],
+                                  columns=OVERTAKE_LOG_COLUMNS),
         strategies=strategies,
         invalid=invalid,
         neutralisations=run.periods,
@@ -1441,7 +1466,7 @@ def copy_run(run):
     return dataclasses.replace(
         run, rng=copy_generator(run.rng), race=race, sc_rng=copy_generator(run.sc_rng), streams=streams,
         traffic_rngs={driver: s.traffic for driver, s in streams.items()},
-        used={d: set(v) for d, v in run.used.items()}, stint_times={d: list(v) for d, v in run.stint_times.items()},
+        used={d: set(v) for d, v in run.used.items()}, stint_times={d: v.copy() for d, v in run.stint_times.items()},
         history=dict(run.history), pitted=dict(run.pitted), snapshots=list(run.snapshots),
         threats=dict(run.threats), new_set=set(run.new_set), lapped_at_call=set(run.lapped_at_call),
         policies=dict(run.policies))
@@ -1494,7 +1519,7 @@ class Rider:
         return None
 
 
-def simulate_group(setup, seed, driver, strategies, scenario_id="sim", neutralisations=None, timing_drivers=None):
+def simulate_group(setup, seed, driver, strategies, scenario_id="sim", neutralisations=None, report_drivers=None):
     # simulate_race(setup, default_rng(seed), {driver: strategy}) for every
     # strategy (stints or a Candidate; all with the same first stint), one
     # result per strategy, with the laps before the strategies' first
@@ -1504,8 +1529,8 @@ def simulate_group(setup, seed, driver, strategies, scenario_id="sim", neutralis
     # strategies, depth first. Results of strategies that decided alike are
     # the same object. The rows equal simulate_race's: the other cars never
     # read the target's plan, its reactive features or its threats.
-    # timing_drivers: the drivers whose rows the results' snapshots keep
-    # (None = every car; the optimiser reads only the target's).
+    # report_drivers: the drivers the results report on (race_result; None
+    # = every car; the optimiser reads only the target's).
     strategies = list(strategies)
     firsts = {(as_stints(getattr(s, "stints", s))[0].compound, as_stints(getattr(s, "stints", s))[0].start_age)
               for s in strategies}
@@ -1515,7 +1540,7 @@ def simulate_group(setup, seed, driver, strategies, scenario_id="sim", neutralis
     # the shared race: the target forced onto its first stint with no stop planned
     run = start_race(setup, np.random.default_rng(seed), {driver: first}, None, scenario_id, neutralisations)
     next(car for car in run.race.cars if car.driver == driver).pit_laps = []
-    run.timing_drivers = None if timing_drivers is None else frozenset(timing_drivers)
+    run.report_drivers = None if report_drivers is None else frozenset(report_drivers)
     bounds = setup_bounds(setup)
     riders = []
     for index, strategy in enumerate(strategies):

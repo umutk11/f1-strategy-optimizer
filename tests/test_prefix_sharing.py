@@ -107,13 +107,21 @@ def test_copy_generator_continues_like_a_deep_copy():
         assert (copy.deepcopy(generator).spawn(1)[0].random(5) == copy_generator(generator).spawn(1)[0].random(5)).all()
 
 
-def test_group_snapshots_keep_only_the_timing_drivers(setup):
+def test_group_results_report_only_the_report_drivers(setup):
     total = setup.circuit["total_laps"]
     one = make_candidate(("MEDIUM", "HARD"), (24,), total, setup.start_tyre_age[DRIVER])
 
     full, = simulate_group(setup, 7, DRIVER, [one])
-    light, = simulate_group(setup, 7, DRIVER, [one], timing_drivers={DRIVER})
+    light, = simulate_group(setup, 7, DRIVER, [one], report_drivers={DRIVER})
 
-    target = full.snapshots[full.snapshots["driver"].eq(DRIVER)].reset_index(drop=True)
-    assert light.snapshots.equals(target)
+    def only(table, mask):
+        return table[mask].reset_index(drop=True)
+
+    assert light.snapshots.equals(only(full.snapshots, full.snapshots["driver"].eq(DRIVER)))
+    assert light.pit_log.equals(only(full.pit_log, full.pit_log["driver"].eq(DRIVER)))
+    log = full.overtake_log
+    assert len(light.overtake_log) > 0
+    assert light.overtake_log.equals(only(log, log["attacker"].eq(DRIVER) | log["defender"].eq(DRIVER)))
+    assert light.strategies == {DRIVER: full.strategies[DRIVER]}
+    assert light.invalid == {k: v for k, v in full.invalid.items() if k == DRIVER}
     assert optimizer.row_of(full, DRIVER, 7) == optimizer.row_of(light, DRIVER, 7)
