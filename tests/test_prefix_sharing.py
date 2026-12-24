@@ -1,8 +1,11 @@
+import copy
+
+import numpy as np
 import pytest
 
 from src import monte_carlo, optimizer
 from src.monte_carlo import PoolRunner, SerialRunner, group_tables, seed_tasks
-from src.race_simulator import build_setup, simulate_group
+from src.race_simulator import build_setup, copy_generator, simulate_group
 from src.safety_car import Neutralisation
 from src.strategy_generator import POLICY_GRID, Candidate, generate_policies, make_candidate, neighbours, setup_bounds
 
@@ -86,3 +89,31 @@ def test_pool_with_shared_prefixes_gives_the_serial_tables(setup):
         for a, b in zip(serial, pooled):
             assert a.equals(b) and list(a.dtypes) == list(b.dtypes)
     assert monte_carlo.SHARE_PREFIXES
+
+
+def test_copy_generator_continues_like_a_deep_copy():
+    parent = np.random.default_rng(11).spawn(1)[0]
+    parent.standard_normal(3)
+    parent.spawn(2)
+    for make in (lambda g: g, lambda g: g.spawn(1)[0]):
+        generator = make(parent)
+        before = generator.bit_generator.state
+        deep, fast = copy.deepcopy(generator), copy_generator(generator)
+        assert (deep.random(50) == fast.random(50)).all()
+        assert (deep.standard_normal(7) == fast.standard_normal(7)).all()
+        assert (deep.spawn(1)[0].random(5) == fast.spawn(1)[0].random(5)).all()
+        # the original neither advanced nor spawned
+        assert generator.bit_generator.state == before
+        assert (copy.deepcopy(generator).spawn(1)[0].random(5) == copy_generator(generator).spawn(1)[0].random(5)).all()
+
+
+def test_group_snapshots_keep_only_the_timing_drivers(setup):
+    total = setup.circuit["total_laps"]
+    one = make_candidate(("MEDIUM", "HARD"), (24,), total, setup.start_tyre_age[DRIVER])
+
+    full, = simulate_group(setup, 7, DRIVER, [one])
+    light, = simulate_group(setup, 7, DRIVER, [one], timing_drivers={DRIVER})
+
+    target = full.snapshots[full.snapshots["driver"].eq(DRIVER)].reset_index(drop=True)
+    assert light.snapshots.equals(target)
+    assert optimizer.row_of(full, DRIVER, 7) == optimizer.row_of(light, DRIVER, 7)

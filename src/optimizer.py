@@ -142,7 +142,7 @@ def evaluate_group(setup, driver, strategies, seed, neutralisations=None):
         group = [g if isinstance(g, Candidate) and g.reaction is not None
                  else as_stints(g.stints if isinstance(g, Candidate) else g) for g in group]
         results = simulate_group(setup, seed, driver, group, scenario_id=f"opt_{seed}",
-                                 neutralisations=neutralisations)
+                                 neutralisations=neutralisations, timing_drivers={driver})
         for i, result in zip(indices, results):
             rows[i] = row_of(result, driver, seed)
     return rows

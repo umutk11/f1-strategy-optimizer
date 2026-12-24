@@ -255,15 +255,15 @@ def format_gap(gap, laps_down, status=RUNNING):
     return f"+{gap:.3f}"
 
 
-def timing_rows(race, scenario_id):
+def timing_rows(race, scenario_id, drivers=None):
     # one tuple per car in SNAPSHOT_COLUMNS order (cheaper than dicts for a
-    # DataFrame with those columns)
+    # DataFrame with those columns); drivers: only those cars' rows (None = all)
     return [
         (scenario_id, race.current_lap, car.sector, car.driver, car.position, round(car.total_time, 3),
          round(car.gap_to_leader, 3), round(car.interval_to_ahead, 3), car.laps_down, car.compound, car.tyre_age,
          car.status, race.safety_car, car.pit_in, car.pit_out, round(car.traffic_penalty, 3), race.track_status,
          race.neutral_lap_count)
-        for car in race.cars
+        for car in race.cars if drivers is None or car.driver in drivers
     ]
 
 

@@ -1187,6 +1187,8 @@ class RaceRun:
     threats: dict = field(default_factory=dict)
     new_set: set = field(default_factory=set)
     lapped_at_call: set = field(default_factory=set)
+    # the drivers whose timing rows go into the snapshots (None = every car)
+    timing_drivers: frozenset = None
 
 
 def start_race(setup, rng, forced_strategies=None, retirements=None, scenario_id="sim", neutralisations=None):
@@ -1365,7 +1367,7 @@ def lap_after_stops(run, lap_number, loss_factor, stops):
     run.pitted[lap_number] = set(stops)
 
     update_timing(race)
-    run.snapshots.extend(timing_rows(race, run.scenario_id))
+    run.snapshots.extend(timing_rows(race, run.scenario_id, run.timing_drivers))
 
 
 def race_result(run):
@@ -1412,6 +1414,17 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
 
 # ---------------------------------------------------------------- shared prefixes
 
+def copy_generator(generator):
+    # copy.deepcopy(generator) at about half the cost: the bit generator's
+    # state and a copy of its seed sequence (spawn reads its child count)
+    bits = generator.bit_generator
+    seeds = bits.seed_seq
+    twin = type(bits)(np.random.SeedSequence(seeds.entropy, spawn_key=seeds.spawn_key, pool_size=seeds.pool_size,
+                                             n_children_spawned=seeds.n_children_spawned))
+    twin.state = bits.state
+    return np.random.Generator(twin)
+
+
 def copy_run(run):
     # an independent copy of a race in progress; the read-only parts are shared
     race = copy.copy(run.race)
@@ -1422,11 +1435,11 @@ def copy_run(run):
         twin.pending_stop = None if car.pending_stop is None else dict(car.pending_stop)
         race.cars.append(twin)
     race.pit_log, race.overtake_log = list(run.race.pit_log), list(run.race.overtake_log)
-    streams = {driver: CarStreams(s.pit_draws, copy.deepcopy(s.traffic), copy.deepcopy(s.stops),
-                                  {k: copy.deepcopy(v) for k, v in s._stop_streams.items()})
+    streams = {driver: CarStreams(s.pit_draws, copy_generator(s.traffic), copy_generator(s.stops),
+                                  {k: copy_generator(v) for k, v in s._stop_streams.items()})
                for driver, s in run.streams.items()}
     return dataclasses.replace(
-        run, rng=copy.deepcopy(run.rng), race=race, sc_rng=copy.deepcopy(run.sc_rng), streams=streams,
+        run, rng=copy_generator(run.rng), race=race, sc_rng=copy_generator(run.sc_rng), streams=streams,
         traffic_rngs={driver: s.traffic for driver, s in streams.items()},
         used={d: set(v) for d, v in run.used.items()}, stint_times={d: list(v) for d, v in run.stint_times.items()},
         history=dict(run.history), pitted=dict(run.pitted), snapshots=list(run.snapshots),
@@ -1481,7 +1494,7 @@ class Rider:
         return None
 
 
-def simulate_group(setup, seed, driver, strategies, scenario_id="sim", neutralisations=None):
+def simulate_group(setup, seed, driver, strategies, scenario_id="sim", neutralisations=None, timing_drivers=None):
     # simulate_race(setup, default_rng(seed), {driver: strategy}) for every
     # strategy (stints or a Candidate; all with the same first stint), one
     # result per strategy, with the laps before the strategies' first
@@ -1491,6 +1504,8 @@ def simulate_group(setup, seed, driver, strategies, scenario_id="sim", neutralis
     # strategies, depth first. Results of strategies that decided alike are
     # the same object. The rows equal simulate_race's: the other cars never
     # read the target's plan, its reactive features or its threats.
+    # timing_drivers: the drivers whose rows the results' snapshots keep
+    # (None = every car; the optimiser reads only the target's).
     strategies = list(strategies)
     firsts = {(as_stints(getattr(s, "stints", s))[0].compound, as_stints(getattr(s, "stints", s))[0].start_age)
               for s in strategies}
@@ -1500,6 +1515,7 @@ def simulate_group(setup, seed, driver, strategies, scenario_id="sim", neutralis
     # the shared race: the target forced onto its first stint with no stop planned
     run = start_race(setup, np.random.default_rng(seed), {driver: first}, None, scenario_id, neutralisations)
     next(car for car in run.race.cars if car.driver == driver).pit_laps = []
+    run.timing_drivers = None if timing_drivers is None else frozenset(timing_drivers)
     bounds = setup_bounds(setup)
     riders = []
     for index, strategy in enumerate(strategies):
