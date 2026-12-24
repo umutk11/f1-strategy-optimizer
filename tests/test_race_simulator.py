@@ -21,6 +21,7 @@ from src.race_simulator import (
     RESTART_PASS_MULTIPLIER,
     RaceSetup,
     StartModel,
+    StintTimes,
     battle_probability,
     build_setup,
     pace_drop,
@@ -189,6 +190,21 @@ def test_pace_drop_matches_rolling_mean_definition():
     assert np.isnan(pace_drop([80.0, 80.0]))
     # rolling means 80, 80.333, 81 -> latest minus best so far
     assert pace_drop([80.0, 80.0, 80.0, 81.0, 82.0]) == pytest.approx(1.0)
+
+
+def test_pace_drop_of_stint_times_equals_the_convolution_bit_for_bit():
+    rng = np.random.default_rng(3)
+    for scale in (0.05, 1.0, 5.0):
+        times = StintTimes()
+        for k, lap in enumerate(80 + rng.normal(0, scale, 30)):
+            times.append(float(lap))
+            if k % 7 == 3:
+                times = times.copy()
+            expected = pace_drop(list(times))
+            assert np.isnan(expected) if len(times) < 3 else pace_drop(times) == expected
+    # a NaN window mean stays the best, as recent.min()
+    times = StintTimes([80.0, float("nan"), 80.0, 81.0, 82.0, 83.0])
+    assert np.isnan(pace_drop(times)) and np.isnan(pace_drop(list(times)))
 
 
 DEVIATION = {"lap_std": 0.5, "lap_autocorrelation": 0.5, "driver_slope_std": 0.05}

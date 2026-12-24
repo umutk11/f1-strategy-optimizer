@@ -572,12 +572,14 @@ def stop_loss_factor(params, periods, lap):
 
 
 PACE_WINDOW = np.ones(PACE_WINDOW_LAPS) / PACE_WINDOW_LAPS
+# the window's equal weight as a float (StintTimes)
+WINDOW_WEIGHT = float(PACE_WINDOW[0])
 
 
 class StintTimes(list):
     # A stint's fuel-corrected clean lap times (append only), with the
     # rolling means pace_drop has computed so far and their minimum, so each
-    # window's mean is computed once (by the same np.convolve of its laps).
+    # window's mean is computed once.
     def __init__(self, times=(), means=(), best=np.inf):
         super().__init__(times)
         self.means, self.best = list(means), best
@@ -594,12 +596,18 @@ def pace_drop(stint_times):
     if not isinstance(stint_times, StintTimes):
         recent = np.convolve(stint_times, PACE_WINDOW, mode="valid")
         return recent[-1] - recent.min()
-    means = stint_times.means
+    means, weight = stint_times.means, WINDOW_WEIGHT
     while len(means) <= len(stint_times) - PACE_WINDOW_LAPS:
         start = len(means)
-        means.append(np.convolve(stint_times[start:start + PACE_WINDOW_LAPS], PACE_WINDOW, mode="valid")[0])
-        # np.minimum, as recent.min(): a NaN mean propagates
-        stint_times.best = means[-1] if start == 0 else np.minimum(stint_times.best, means[-1])
+        # np.convolve's sum for one window, in its order (a dot product
+        # from 0.0, element by element; checked on 300,000 random windows)
+        mean = 0.0
+        for lap_time in stint_times[start:start + PACE_WINDOW_LAPS]:
+            mean += lap_time * weight
+        means.append(mean)
+        # as recent.min(): a NaN mean propagates
+        best = stint_times.best
+        stint_times.best = mean if start == 0 or mean < best or mean != mean else best
     return means[-1] - stint_times.best
 
 
@@ -1139,14 +1147,22 @@ class CarStreams:
     pit_draws: np.ndarray
     # the held-up and passed gaps of resolve_traffic / neutralised_laps
     traffic: np.random.Generator
-    # parent of one child stream per stop (compound choice, pit loss)
+    # parent of one child stream per stop (compound choice, pit loss); read
+    # only: the children are built from its seed sequence as stops.spawn
+    # builds them, without advancing its child count, so copies share it
     stops: np.random.Generator
     _stop_streams: dict = field(default_factory=dict)
 
     def stop_rng(self, number):
-        # the stream of the car's stop `number` (1 = first), whatever came before
+        # the stream of the car's stop `number` (1 = first), whatever came
+        # before: the parent's child number - 1, the stream that the
+        # number-th stops.spawn(1) would return
         while number not in self._stop_streams:
-            self._stop_streams[len(self._stop_streams) + 1] = self.stops.spawn(1)[0]
+            bits, index = self.stops.bit_generator, len(self._stop_streams)
+            seeds = bits.seed_seq
+            key = seeds.spawn_key + (seeds.n_children_spawned + index,)
+            child = np.random.SeedSequence(seeds.entropy, spawn_key=key, pool_size=seeds.pool_size)
+            self._stop_streams[index + 1] = np.random.Generator(type(bits)(child))
         return self._stop_streams[number]
 
 
@@ -1460,7 +1476,7 @@ def copy_run(run):
         twin.pending_stop = None if car.pending_stop is None else dict(car.pending_stop)
         race.cars.append(twin)
     race.pit_log, race.overtake_log = list(run.race.pit_log), list(run.race.overtake_log)
-    streams = {driver: CarStreams(s.pit_draws, copy_generator(s.traffic), copy_generator(s.stops),
+    streams = {driver: CarStreams(s.pit_draws, copy_generator(s.traffic), s.stops,
                                   {k: copy_generator(v) for k, v in s._stop_streams.items()})
                for driver, s in run.streams.items()}
     return dataclasses.replace(

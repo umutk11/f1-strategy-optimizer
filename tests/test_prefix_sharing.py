@@ -5,7 +5,7 @@ import pytest
 
 from src import monte_carlo, optimizer
 from src.monte_carlo import PoolRunner, SerialRunner, group_tables, seed_tasks
-from src.race_simulator import build_setup, copy_generator, simulate_group
+from src.race_simulator import build_setup, car_streams, copy_generator, simulate_group
 from src.safety_car import Neutralisation
 from src.strategy_generator import POLICY_GRID, Candidate, generate_policies, make_candidate, neighbours, setup_bounds
 
@@ -125,3 +125,15 @@ def test_group_results_report_only_the_report_drivers(setup):
     assert light.strategies == {DRIVER: full.strategies[DRIVER]}
     assert light.invalid == {k: v for k, v in full.invalid.items() if k == DRIVER}
     assert optimizer.row_of(full, DRIVER, 7) == optimizer.row_of(light, DRIVER, 7)
+
+
+def test_stop_streams_are_the_parents_children_in_order():
+    streams = car_streams(np.random.default_rng(4), ["AAA", "BBB"], 10)
+    reference = copy.deepcopy(streams["BBB"].stops)
+    # asked out of order, each stop gets the stream stops.spawn would give it
+    third, first = streams["BBB"].stop_rng(3), streams["BBB"].stop_rng(1)
+    children = reference.spawn(3)
+    assert (first.random(5) == children[0].random(5)).all()
+    assert (third.random(5) == children[2].random(5)).all()
+    # the shared parent is not advanced
+    assert streams["BBB"].stops.bit_generator.seed_seq.n_children_spawned == 0
