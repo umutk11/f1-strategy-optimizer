@@ -1001,3 +1001,80 @@ def test_optimise_with_a_filter_that_keeps_nothing_raises(stub_optimise):
         stub_optimise(candidate_filter=lambda candidate: False)
     with pytest.raises(ValueError):
         stub_optimise(candidate_filter=dashboard.candidate_filter("SOFT"))
+
+
+# ---------------------------------------------------------------- pit window
+
+def window_frame():
+    # a small src.pit_window table: M-H on laps 20-24 both rules, best SC-rule lap 23
+    rows = []
+    for series, rules, saving in (("M-H", "fixed", 0.0), ("M-H + SC rule", "w0n0", 2.0)):
+        for lap in range(20, 25):
+            delta = 0.5 * (lap - 23) ** 2 + 2.0 - saving
+            rows.append({"driver": "LEC", "series": series, "compounds": "M-H", "rules": rules,
+                         "id": f"M-H_p{lap}" + ("~w0n0" if rules != "fixed" else ""), "pit_lap": lap,
+                         "scenarios": 200, "first_seed": 12000, "mean_race_time": 4590.0 + delta, "delta_s": delta,
+                         "delta_se_s": 0.0 if delta == 0 else 0.3, "within_noise": delta <= 0.6,
+                         "extrapolated": lap > 21, "mean_position": 2.0, "sc_share": 0.5})
+    return pd.DataFrame(rows)
+
+
+def test_stored_window_only_at_1x(tmp_path):
+    assert dashboard.stored_window("LEC", 1.0, tmp_path) is None
+    window_frame().to_csv(tmp_path / "pit_window_LEC.csv", index=False)
+    assert len(dashboard.stored_window("LEC", 1.0, tmp_path)) == 10
+    assert dashboard.stored_window("LEC", 2.0, tmp_path) is None
+
+
+def test_lap_runs():
+    assert dashboard.lap_runs([14, 12, 13, 20]) == [(12, 14), (20, 20)]
+    assert dashboard.lap_runs([]) == []
+
+
+def test_window_rules_follow_the_recommendation():
+    table = window_frame()
+    assert dashboard.window_rules(table, "M-H_p26~w0n0") == "w0n0"
+    assert dashboard.window_rules(table, "M-H_p24") == "fixed"
+    # a plan with other rules: the best lap's
+    assert dashboard.window_rules(table, "M-H_p25~w2c0u0.5n0") == "w0n0"
+
+
+def test_pit_window_figure_band_lines_markers_and_shade():
+    figure = dashboard.pit_window_figure(window_frame(), "M-H_p23~w0n0", real=(20, "Ferrari stopped"))
+    lines = [t for t in figure.data if t.mode == "lines"]
+    assert [t.name for t in lines] == ["M-H", "M-H + SC rule"]
+    assert lines[1].line.color == dashboard.ACCENT and lines[0].line.color == dashboard.PIT_WINDOW_MUTED
+    # one soft band, for the accent curve only
+    bands = [t for t in figure.data if t.fill == "toself"]
+    assert len(bands) == 1 and len(bands[0].x) == 10
+    shapes = figure.layout.shapes
+    vlines = sorted(s.x0 for s in shapes if s.type == "line")
+    assert vlines == [20, 23]
+    shades = [(s.x0, s.x1) for s in shapes if s.type == "rect"]
+    assert shades == [(21.5, 24.5)]
+    texts = [a.text for a in figure.layout.annotations]
+    assert "recommended, lap 23" in texts and "Ferrari stopped, lap 20" in texts
+
+
+def test_pit_window_lines():
+    headline, details = dashboard.pit_window_lines(window_frame(), "M-H_p23~w0n0", real=(20, "M-H"))
+    assert headline.startswith("With M-H + SC rule, stopping on any of laps 22-24 costs at most 1 s")
+    assert details.startswith("Best first stop: lap 23 (M-H + SC rule)")
+    # the real stop on the accent curve only
+    assert "lap 20 on M-H + SC rule: +4.5 s (SE 0.3)" in details and "on M-H:" not in details
+
+
+def test_pit_window_races_counts_plans_and_scenarios(monza_setup):
+    from src import pit_window
+    plans = pit_window.plan_count(monza_setup, "LEC")
+    assert dashboard.pit_window_races(monza_setup, "LEC") == plans * dashboard.PIT_WINDOW_SCENARIOS
+    assert dashboard.pit_window_races(monza_setup, "LEC", 10) == plans * 10
+
+
+def test_pit_window_headline_is_of_the_recommended_plan_type():
+    table = window_frame()
+    # a fixed M-H plan: the fixed curve, whose laps are all over 1 s from the best
+    headline, details = dashboard.pit_window_lines(table, "M-H_p24", real=(20, "M-H"))
+    assert headline.startswith("Best first stop: lap 23 (M-H + SC rule)")
+    # not repeated below the chart
+    assert details.startswith("The real stop, lap 20 on M-H:")

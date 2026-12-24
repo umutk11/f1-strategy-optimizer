@@ -708,6 +708,123 @@ def robustness_races(setup, driver, table, n_scenarios=None, perturbations=None)
     return plans * len(perturbations or sensitivity.PERTURBATIONS) * (n_scenarios or ROBUSTNESS_SCENARIOS)
 
 
+# ---------------------------------------------------------------- pit window
+
+# races per plan when the app computes the window (src.pit_window): ~60 plans,
+# so 50 races is ~3,000 races; the stored CLI run uses 200
+PIT_WINDOW_SCENARIOS = 50
+PIT_WINDOW_MUTED = "#9A9DA6"
+PIT_WINDOW_BAND = "rgba(91,60,196,0.12)"   # ACCENT, light
+PIT_WINDOW_SHADE = "rgba(28,30,36,0.045)"
+
+
+def stored_window(driver, sc_factor=1.0, directory=OUTPUTS_DIR):
+    # the stored src.pit_window table of a driver, only at the 1x SC setting it was run at
+    from src import pit_window
+    if float(sc_factor) != 1.0:
+        return None
+    return pit_window.load_window(driver, directory)
+
+
+def run_pit_window(setup, driver, seed=0, n_scenarios=None, workers=1, progress=None):
+    # src.pit_window on fresh races the search (from `seed`) did not use
+    from src import pit_window
+    return pit_window.pit_window(setup, driver, n_scenarios=n_scenarios or PIT_WINDOW_SCENARIOS, seed=seed,
+                                 workers=workers, log=lambda message: None, progress=progress)
+
+
+def pit_window_races(setup, driver, n_scenarios=None):
+    from src import pit_window
+    return pit_window.plan_count(setup, driver) * (n_scenarios or PIT_WINDOW_SCENARIOS)
+
+
+def window_rules(table, plan_id):
+    # the rules ("fixed" or a reaction id) whose curve is drawn in the accent:
+    # the recommended plan's when the window has them, else the best lap's
+    from src import pit_window
+    name = pit_window.series_of_plan(plan_id)
+    rules = table.loc[table["series"].eq(name), "rules"]
+    return rules.iloc[0] if len(rules) else pit_window.best_row(table)["rules"]
+
+
+def lap_runs(laps):
+    # consecutive runs of sorted laps: [12, 13, 14, 20] -> [(12, 14), (20, 20)]
+    runs = []
+    for lap in sorted(laps):
+        if runs and lap == runs[-1][1] + 1:
+            runs[-1] = (runs[-1][0], lap)
+        else:
+            runs.append((lap, lap))
+    return runs
+
+
+def pit_window_figure(table, plan_id=None, real=None, noise_se=2.0):
+    # Gap to the best lap against the first stop lap. The plan types with the
+    # recommendation's rules: an accent line with a soft band of noise_se
+    # paired SEs; the other rules: a thin muted line. Grey bands: laps whose
+    # stints run past the race data's tyre life. real = (lap, label).
+    rules = window_rules(table, plan_id) if plan_id else table["rules"].iloc[0]
+    figure = go.Figure()
+    for (name, own_rules), group in table.groupby(["series", "rules"], sort=False):
+        group = group.sort_values("pit_lap")
+        lead = own_rules == rules
+        if lead:
+            band = noise_se * group["delta_se_s"]
+            figure.add_trace(go.Scatter(
+                x=pd.concat([group["pit_lap"], group["pit_lap"][::-1]]),
+                y=pd.concat([group["delta_s"] + band, (group["delta_s"] - band)[::-1]]),
+                fill="toself", fillcolor=PIT_WINDOW_BAND, line={"width": 0}, hoverinfo="skip", showlegend=False))
+        figure.add_trace(go.Scatter(
+            x=group["pit_lap"], y=group["delta_s"], mode="lines", name=name,
+            line={"color": ACCENT if lead else PIT_WINDOW_MUTED, "width": 2.2 if lead else 1.2,
+                  "dash": "solid" if lead else "dot"},
+            customdata=group["delta_se_s"],
+            hovertemplate=f"{name}, stop on lap %{{x}}: %{{y:+.1f}} s (SE %{{customdata:.1f}})<extra></extra>",
+            showlegend=False))
+        if lead:
+            # the series name, small, above its first lap
+            figure.add_annotation(x=group["pit_lap"].iloc[0], y=group["delta_s"].iloc[0], text=name.split(" ")[0],
+                                  showarrow=False, yshift=14, xanchor="left", font={"size": 11, "color": ACCENT})
+    for first, last in lap_runs(table.loc[table["extrapolated"] & table["rules"].eq(rules), "pit_lap"].unique()):
+        figure.add_vrect(x0=first - 0.5, x1=last + 0.5, fillcolor=PIT_WINDOW_SHADE, line_width=0, layer="below")
+    shaded = table["extrapolated"] & table["rules"].eq(rules)
+    if shaded.any():
+        figure.add_annotation(x=float(table.loc[shaded, "pit_lap"].min()) - 0.4, y=1, yref="paper", yanchor="bottom",
+                              xanchor="left", showarrow=False, text="past the race data's tyre life",
+                              font={"size": 10, "color": "#8A8D93"})
+    if plan_id:
+        from src.sensitivity import first_pit
+        figure.add_vline(x=first_pit(plan_id), line_color=ACCENT, line_width=1, line_dash="dash",
+                         annotation_text=f"recommended, lap {first_pit(plan_id)}", annotation_position="bottom right",
+                         annotation_font_size=10, annotation_font_color=ACCENT)
+    if real is not None:
+        lap, label = real
+        figure.add_vline(x=lap, line_color="#6B6F78", line_width=1, line_dash="dot",
+                         annotation_text=f"{label}, lap {lap}", annotation_position="bottom right",
+                         annotation_font_size=10, annotation_font_color="#6B6F78")
+    base_layout(figure, "", "Race time vs the best lap (s)", height=320)
+    figure.update_layout(hovermode="closest", margin={"l": 60, "r": 20, "t": 24, "b": 46})
+    figure.update_xaxes(title_text="First stop (end of lap)", dtick=2, showline=True, linecolor="#D5D7DC",
+                        ticks="outside", ticklen=4, tickcolor="#D5D7DC")
+    figure.update_yaxes(gridcolor="#F0F1F3", rangemode="tozero", ticksuffix=" ")
+    return figure
+
+
+def pit_window_lines(table, plan_id=None, real=None):
+    # (headline, details) in words: how flat the recommendation's plan type
+    # is (else the accent curve's best), then the best lap and the real stop
+    # on the accent curve's plan types
+    from src import pit_window
+    rules = window_rules(table, plan_id) if plan_id else pit_window.best_row(table)["rules"]
+    lead = table.loc[table["rules"].eq(rules)]
+    own = pit_window.series_of_plan(plan_id) if plan_id else None
+    best = own if own in set(lead["series"]) else lead.loc[lead["delta_s"].idxmin(), "series"]
+    headline = pit_window.flat_text(table, best) or pit_window.best_text(table)
+    details = ([] if headline == pit_window.best_text(table) else [pit_window.best_text(table)]) \
+        + pit_window.real_text(table, real, set(lead["series"]))
+    return headline, " ".join(details)
+
+
 # ---------------------------------------------------------------- downloads
 
 def results_csv(result, kind="table"):

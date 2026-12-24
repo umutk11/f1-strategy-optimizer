@@ -4,7 +4,7 @@ import time
 
 import streamlit as st
 
-from src import dashboard
+from src import dashboard, pit_window
 from src.race_simulator import build_setup
 from src.strategy_generator import setup_bounds
 
@@ -32,6 +32,12 @@ def load_bounds(circuit):
 @st.cache_data(show_spinner=False, max_entries=64)
 def sc_chances(circuit, factor):
     return dashboard.sc_probability(dashboard.with_sc_scale(load_setup(circuit), factor))
+
+
+@st.cache_data(show_spinner=False)
+def real_stop(driver):
+    # (first stop lap, compound order) of the driver's real race, or None
+    return pit_window.real_first_stop(driver)
 
 
 def duration_text(seconds):
@@ -260,6 +266,48 @@ def main():
                 status.update(label=f"Done: {check_races:,} races in {time.perf_counter() - started:.0f} s",
                               state="complete", expanded=False)
             st.rerun()
+
+    # ---------------------------------------------------------------- pit window
+
+    st.subheader("When to stop")
+    window = run.get("pit_window")
+    if window is None:
+        window = dashboard.stored_window(result.driver, run_sc)
+    if window is not None and window["driver"].iloc[0] != result.driver:
+        window = None
+    real = real_stop(result.driver)
+    if window is None:
+        st.caption("How much the first stop lap matters: every one-stop plan at every allowed lap, raced on the "
+                   "same fresh races, so the differences between laps are measured precisely.")
+        window_races = dashboard.pit_window_races(run["setup"], result.driver)
+        with st.container(horizontal=True, vertical_alignment="center"):
+            window_clicked = st.button("Compute the pit window", icon=":material/timeline:")
+            st.caption(f"{window_races:,} races, "
+                       f"{duration_text(dashboard.estimated_runtime(window_races, workers))}.")
+        if window_clicked:
+            with st.status(f"Racing every first-stop lap for {result.driver}…", expanded=True) as status:
+                bar = st.progress(0.0, text="Starting…")
+                started = time.perf_counter()
+
+                def window_progress(done, total):
+                    bar.progress(min(done / max(total, 1), 1.0), text=f"{done:,} of {total:,} races")
+
+                run["pit_window"] = dashboard.run_pit_window(run["setup"], result.driver, seed=run["settings"][5],
+                                                             workers=int(workers), progress=window_progress)
+                bar.empty()
+                status.update(label=f"Done: {window_races:,} races in {time.perf_counter() - started:.0f} s",
+                              state="complete", expanded=False)
+            st.rerun()
+    else:
+        headline, details = dashboard.pit_window_lines(window, card["id"], real)
+        st.markdown(headline)
+        marker = None if real is None else (real[0], f"{teams[result.driver]} stopped")
+        st.plotly_chart(dashboard.pit_window_figure(window, card["id"], marker), theme=None)
+        source = "this run" if run.get("pit_window") is not None else "a stored run"
+        st.caption(f"Average race time against the best first-stop lap, {int(window['scenarios'].iloc[0])} fresh "
+                   f"races per lap from {source}, every lap on the same races. Band: two standard errors of the "
+                   f"paired gap. Dotted grey: the same plans with the other pit rules. Shaded: a stint longer "
+                   f"than any on that tyre in the race data, where the tyre model is extrapolated. {details}")
 
     # ---------------------------------------------------------------- one race
 

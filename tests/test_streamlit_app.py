@@ -10,6 +10,8 @@ from src.strategy_generator import generate_strategies
 
 APP = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
 TIMEOUT = 120
+# outputs/pit_window_LEC.csv is shown under a 1x run of LEC
+STORED_WINDOW = int(dashboard.stored_window("LEC") is not None)
 
 
 def even_candidate(candidates, stops, total):
@@ -108,8 +110,10 @@ def test_run_shows_card_tables_charts_and_downloads(app):
     assert any(b.label == "Test this run's plan" for b in at.button)
     assert 1 <= len(top) <= 4
     assert len(timing) == 19 and "Gap to leader" in timing.columns
-    # gap, interval, positions, stints
-    assert len(at.get("plotly_chart")) == 4
+    # gap, interval, positions, stints, and the stored LEC pit window when there is one
+    assert "When to stop" in subheaders
+    assert len(at.get("plotly_chart")) == 4 + STORED_WINDOW
+    assert any(b.label == "Compute the pit window" for b in at.button) == (not STORED_WINDOW)
     assert len(at.get("download_button")) == 3
 
 
@@ -141,8 +145,28 @@ def test_robustness_check_of_the_run(app):
     assert any("This run's plan" in c.value and "fresh races not used in the search" in c.value for c in at.caption)
     # the check's chart and rows, and the button is gone
     assert not any(b.label == "Test this run's plan" for b in at.button)
-    assert len(at.get("plotly_chart")) == 5
+    assert len(at.get("plotly_chart")) == 5 + STORED_WINDOW
     assert len(at.dataframe) == 3
+
+
+def test_pit_window_of_the_run(app):
+    # without a stored window the button races every first-stop lap (1 race each here)
+    _, at = app
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(dashboard, "stored_window", lambda driver, sc_factor=1.0: None)
+        patch.setattr(dashboard, "PIT_WINDOW_SCENARIOS", 1)
+        at.run()
+        charts = len(at.get("plotly_chart"))
+        next(b for b in at.button if b.label == "Compute the pit window").click().run()
+
+        assert not at.exception, [e.message for e in at.exception]
+        window = at.session_state["run"]["pit_window"]
+        from src import pit_window
+        assert window["scenarios"].eq(1).all() and window["first_seed"].eq(pit_window.fresh_start(0)).all()
+        assert set(window["series"]) == {s.name for s in pit_window.SERIES}
+        assert len(at.get("plotly_chart")) == charts + 1
+        assert not any(b.label == "Compute the pit window" for b in at.button)
+        assert any("fresh races per lap from this run" in c.value for c in at.caption)
 
 
 def test_changed_settings_after_a_run_show_a_warning(app):
