@@ -5,7 +5,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import src.optimizer as optimizer
-from src import dashboard
+from src import brief, dashboard
 from src.strategy_generator import generate_strategies
 
 APP = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
@@ -114,7 +114,19 @@ def test_run_shows_card_tables_charts_and_downloads(app):
     assert "When to stop" in subheaders
     assert len(at.get("plotly_chart")) == 4 + STORED_WINDOW
     assert any(b.label == "Compute the pit window" for b in at.button) == (not STORED_WINDOW)
-    assert len(at.get("download_button")) == 3
+    # the brief next to the card, and the three CSVs
+    assert len(at.get("download_button")) == 4
+
+
+def test_brief_download_after_a_run(app):
+    _, at = app
+    labels = [b.proto.label for b in at.get("download_button")]
+
+    assert labels[0] == "Download brief"
+    run = at.session_state["run"]
+    text = brief.brief_markdown(run["result"], dashboard.CIRCUITS["monza"], team="Ferrari")
+    assert text.startswith("# Strategy brief: LEC (Ferrari), Monza 2024")
+    assert dashboard.arrow_text(run["result"].table.iloc[0]["strategy"]) in text
 
 
 def test_run_result_is_kept_in_session_state(app):

@@ -4,7 +4,7 @@ import time
 
 import streamlit as st
 
-from src import dashboard, pit_window
+from src import brief, dashboard, pit_window
 from src.race_simulator import build_setup
 from src.strategy_generator import setup_bounds
 
@@ -152,6 +152,16 @@ def main():
 
     card = dashboard.best_strategy_card(result)
     best = result.table.iloc[0]
+    own = run.get("robustness")
+    run_sc = run["settings"][3]
+    # a stored check only when it is of this very plan at the setting it was run at
+    summary = own if own is not None else dashboard.stored_check(result.driver, card["id"], run_sc)
+    window = run.get("pit_window")
+    if window is None:
+        window = dashboard.stored_window(result.driver, run_sc)
+    if window is not None and window["driver"].iloc[0] != result.driver:
+        window = None
+    real = real_stop(result.driver)
     with st.container(border=True):
         st.subheader(f"Recommended plan for {result.driver}: {dashboard.arrow_text(card['strategy'])}")
         st.html(dashboard.stint_bar_html(dashboard.strategy_stints(run["setup"], result.driver, card["id"]),
@@ -178,6 +188,13 @@ def main():
                            "Lower means a more predictable result.")
         st.markdown(card["explanation"])
         st.caption(f"Plan {card['id']}, based on {result.n_scenarios} simulated races. {rules}")
+        st.download_button(
+            "Download brief",
+            brief.brief_markdown(result, dashboard.CIRCUITS[run["settings"][0]], team=teams[result.driver],
+                                 sc_factor=run_sc, sc_chance=sc_chances(run["settings"][0], run_sc),
+                                 robustness=summary, window=window, real=real),
+            f"brief_{result.driver}_{result.n_scenarios}.md", "text/markdown", type="tertiary",
+            icon=":material/description:", help="A one-page Markdown summary of this run to hand over.")
 
     # ---------------------------------------------------------------- top 5
 
@@ -214,10 +231,6 @@ def main():
     # ---------------------------------------------------------------- robustness
 
     st.subheader("How robust is this plan?")
-    own = run.get("robustness")
-    run_sc = run["settings"][3]
-    # a stored check only when it is of this very plan at the setting it was run at
-    summary = own if own is not None else dashboard.stored_check(result.driver, card["id"], run_sc)
     if summary is None:
         st.caption("Test this run's plan: it and the plans near the top are raced again on fresh races the "
                    "search did not use, with one assumption changed at a time.")
@@ -270,12 +283,6 @@ def main():
     # ---------------------------------------------------------------- pit window
 
     st.subheader("When to stop")
-    window = run.get("pit_window")
-    if window is None:
-        window = dashboard.stored_window(result.driver, run_sc)
-    if window is not None and window["driver"].iloc[0] != result.driver:
-        window = None
-    real = real_stop(result.driver)
     if window is None:
         st.caption("How much the first stop lap matters: every one-stop plan at every allowed lap, raced on the "
                    "same fresh races, so the differences between laps are measured precisely.")
