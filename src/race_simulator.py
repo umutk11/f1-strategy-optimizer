@@ -11,6 +11,8 @@ import pandas as pd
 
 from src.circuit_features import load_circuit_features
 from src.driver_profiles import battle_ratings, load_driver_profiles
+from src import driver_traits as traits_module
+from src.driver_traits import error_draws, error_loss, load_driver_traits, trait, trait_scales, with_trait_profiles
 from src.fresh_tyre import load_fresh_tyre
 from src.models import (
     FINISHED,
@@ -160,6 +162,8 @@ class RaceSetup:
     # from its stops), drawn once per race; None draws it from the pit
     # model's prior, as for a race that has not been run
     race_life: dict = None
+    # per-driver traits (src.driver_traits.load_driver_traits); None = off
+    driver_traits: dict = None
 
 
 @dataclass
@@ -232,6 +236,8 @@ def build_setup(circuit_key="monza", laps=None, results=None, race_life="replay"
     pit_model = with_max_stint_limits(load_model(), circuit["pit_model_circuit"])
     pit_model = restrict_compound_choice(pit_model, pace_model.compound_offset)
     strategist = load_strategist()
+    traits = load_driver_traits() if traits_module.DRIVER_TRAITS else None
+    scales = {d: driver_scale(variability, d) for d in grid["Abbreviation"]}
     return RaceSetup(
         circuit=circuit,
         pace_model=pace_model,
@@ -242,11 +248,13 @@ def build_setup(circuit_key="monza", laps=None, results=None, race_life="replay"
         grid=grid,
         start_compounds={d: start_compounds[d] for d in grid["Abbreviation"]},
         start_tyre_age={d: start_tyre_age[d] for d in grid["Abbreviation"]},
-        driver_scale={d: driver_scale(variability, d) for d in grid["Abbreviation"]},
+        driver_profiles=with_trait_profiles(load_driver_profiles(), traits),
+        driver_scale=trait_scales(scales, traits),
         safety_car=circuit_sc_params(load_safety_car_model(), circuit_key),
         fresh_tyre=load_fresh_tyre(),
         strategist=strategist if is_on(strategist) else None,
         race_life=race_life_of(circuit) if race_life == "replay" else None,
+        driver_traits=traits,
     )
 
 
@@ -309,9 +317,16 @@ def raw_lap_time(setup, car, lap_number, deviation, grid_slot, rng, on_set=None,
     compound, tyre_life = lap_tyre(car)
     if pace is None:
         pace = clean_pace(setup, car, lap_number, on_set)
+    traits = setup.driver_traits
     if lap_number == 1:
         start = setup.start_model
-        return pace + start.loss_s + start.grid_slot_s * grid_slot + rng.normal(0.0, start.noise_std)
+        return (pace + start.loss_s + start.grid_slot_s * grid_slot + rng.normal(0.0, start.noise_std)
+                + trait(traits, car.driver, "start_s"))
+    if traits is not None:
+        # the driver's own degradation, centred so its race pace level stays
+        multiplier = trait(traits, car.driver, "degradation_multiplier")
+        pace += float((multiplier - 1) * setup.pace_model.degradation_rate[compound]
+                      * (tyre_life - setup.mean_tyre_life))
     return pace + deviation.at(lap_number, tyre_life)
 
 
@@ -480,6 +495,8 @@ def resolve_traffic(setup, race, lap_times, rng, on_set=None, pace=None):
                 lap_time = (expected[attacker.driver]
                             + follow_loss(gap, pace_advantage, defender_loss, follow, rejoining(attacker, lap))
                             + math.sqrt(1 - weight**2) * lap_noise[attacker.driver])
+                if setup.driver_traits is not None and gap <= setup.driver_traits["held_up_gap_s"]:
+                    lap_time += trait(setup.driver_traits, attacker.driver, "follow_loss_s")
                 end[attacker.driver] = behind(attacker.total_time + lap_time, max(ceiling, end[defender.driver]),
                                               FOLLOW_GAP_QUANTILES_S, attacker_rng)
             ceiling = max(ceiling, end[defender.driver])
@@ -1214,6 +1231,8 @@ class RaceRun:
     streams: dict
     traffic_rngs: dict
     life_factor: float
+    # driver -> driver_traits.error_draws (read only; {} = traits off)
+    errors: dict
     gain_context: dict
     used: dict
     stint_times: dict
@@ -1269,6 +1288,9 @@ def start_race(setup, rng, forced_strategies=None, retirements=None, scenario_id
     # a fixed number of draws per seed.
     streams = car_streams(rng, [car.driver for car in cars], total)
     traffic_rngs = {driver: s.traffic for driver, s in streams.items()}
+    # mistakes (driver traits): child streams spawned after the cars', so the
+    # cars' streams and rng's own draws are those of a race without traits
+    errors = error_draws(setup.driver_traits, rng, [car.driver for car in cars], total)
     # the race's tyre life for model-driven cars; a race of forced strategies
     # draws nothing, so its other draws match runs without the pit model
     if len(forced) == len(cars):
@@ -1281,7 +1303,7 @@ def start_race(setup, rng, forced_strategies=None, retirements=None, scenario_id
         setup=setup, rng=rng, scenario_id=scenario_id, forced=forced, policies=policies, retirements=retirements,
         start_compounds=start_compounds, start_tyre_age=start_tyre_age, race=race, grid_slot=grid_slot,
         deviation=deviation, sc_rng=sc_rng, periods=periods, sc_params=sc_params, streams=streams,
-        traffic_rngs=traffic_rngs, life_factor=life_factor, gain_context=gain_context,
+        traffic_rngs=traffic_rngs, life_factor=life_factor, errors=errors, gain_context=gain_context,
         used={car.driver: {car.compound} for car in cars},
         # fuel-corrected clean lap times of the current stint, for the pace drop
         stint_times={car.driver: StintTimes() for car in cars},
@@ -1316,6 +1338,12 @@ def lap_before_stops(run, lap_number):
                                  run.rng, on_set[car.driver], pace[car.driver])
         for car in running
     }
+    if run.errors and not neutral and racing_lap_index(race) > 1:
+        # a driver's mistake on a green racing lap (not on an out-lap)
+        for car in running:
+            if car.pending_stop is None:
+                clean_air[car.driver] += error_loss(setup.driver_traits, car.driver, run.errors[car.driver],
+                                                    lap_number)
     # The period's factor is on the car's own green pace; the lap noise
     # (and on lap 1 the start) stays on top. On a restart lap it is added
     # after the traffic, so the following model sees green-pace laps.

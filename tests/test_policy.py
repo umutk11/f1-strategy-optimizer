@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 import src.race_simulator as race_simulator
+from src import driver_traits
 from src.race_simulator import build_setup, simulate_race
 from src.safety_car import Neutralisation, pit_loss_factor
 from src.stop_gain_data import STOP_GAIN_COLUMNS, THREAT_LAG_COLUMN
@@ -32,8 +33,12 @@ ALL_OFF = Reaction(window=4)
 def monza():
     # the scenarios below (a rival stopping on a given lap of a given seed)
     # were found with the race tyre life drawn from the prior; the rules they
-    # test do not depend on it
-    setup = build_setup("monza", race_life="prior")
+    # test do not depend on it. They were also found before the V12 driver
+    # traits, which move every race; the rules do not depend on the traits,
+    # so the scenarios run with them off (DRIVER_TRAITS = False)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(driver_traits, "DRIVER_TRAITS", False)
+        setup = build_setup("monza", race_life="prior")
     return setup, setup_bounds(setup)
 
 

@@ -1,0 +1,798 @@
+{
+  "description": "V12 per-driver traits beyond the car for the Monza 2024 replay (src.driver_traits). Each value = data estimate (where docs/driver_traits_audit.md finds a supported or weak signal) + a research step (docs/driver_research_2024.md), clipped to the audit's range. Research step = rating (strong +1, average-strong +0.5, average 0, weak-average -0.5, weak -1) x confidence (H 1, M 0.5, L 0.25) x half the range on that side.",
+  "units": {
+    "start_s": "s added to the lap-1 time (negative = gains places); data_places = audit (c) shrunk places per start, x -0.61 s per place (start_order calibration: 1 s of lap-1 time = 1.63 places under the Monza start model); range +-0.4 s",
+    "degradation_multiplier": "factor on the compound's degradation slope, centred on the race's mean tyre life; range 0.92-1.08",
+    "attack": "driver's own attack part, logit; range +-0.15",
+    "defence": "driver's own defence part, logit; data at half weight; range +-0.2",
+    "consistency_multiplier": "factor on driver_scale (car+driver lap noise); data already in driver_scale, so research only; range 0.9-1.1",
+    "follow_loss_s": "s added to a held-up lap (<= 1.5 s behind, not passed); range +-0.03",
+    "error_multiplier": "factor on the base big-loss rate; range 0.7-1.5"
+  },
+  "errors": {
+    "base_per_lap": 0.0015,
+    "note": "green racing laps 5-20 s slower than expected, 2023-24 dry races: 51 of 34,220 laps (0.15 per 100; with the laps above 20 s, penalties / damage, 0.22 per 100); loss sizes = deciles of those 51 laps. The field's mean cost per lap is taken off every eligible lap (Monza 2024 itself had no big-loss lap)",
+    "loss_quantiles_s": [
+      5.07,
+      5.41,
+      5.57,
+      6.01,
+      6.16,
+      6.43,
+      7.17,
+      7.93,
+      9.31,
+      10.56,
+      18.82
+    ]
+  },
+  "held_up_gap_s": 1.5,
+  "drivers": {
+    "VER": {
+      "start_s": {
+        "value": -0.3418,
+        "basis": "both",
+        "data_places": 0.396,
+        "research": "strong M"
+      },
+      "degradation_multiplier": {
+        "value": 0.98,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "attack": {
+        "value": 0.075,
+        "basis": "research",
+        "research": "strong H"
+      },
+      "defence": {
+        "value": 0.2,
+        "basis": "both",
+        "data_logit": 0.21,
+        "research": "strong H"
+      },
+      "consistency_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "follow_loss_s": {
+        "value": -0.015,
+        "basis": "research",
+        "research": "strong H"
+      },
+      "error_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      }
+    },
+    "PER": {
+      "start_s": {
+        "value": 0.3418,
+        "basis": "both",
+        "data_places": -0.396,
+        "research": "weak M"
+      },
+      "degradation_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "attack": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average L"
+      },
+      "defence": {
+        "value": 0.11,
+        "basis": "both",
+        "data_logit": 0.22,
+        "research": "average L"
+      },
+      "consistency_multiplier": {
+        "value": 1.05,
+        "basis": "research",
+        "research": "weak H"
+      },
+      "follow_loss_s": {
+        "value": 0.0075,
+        "basis": "research",
+        "research": "weak M"
+      },
+      "error_multiplier": {
+        "value": 1.25,
+        "basis": "research",
+        "research": "weak H"
+      }
+    },
+    "NOR": {
+      "start_s": {
+        "value": 0.4,
+        "basis": "both",
+        "data_places": -0.343,
+        "research": "weak H"
+      },
+      "degradation_multiplier": {
+        "value": 0.98,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "attack": {
+        "value": 0.0375,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "defence": {
+        "value": -0.185,
+        "basis": "both",
+        "data_logit": -0.27,
+        "research": "weak M"
+      },
+      "consistency_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "follow_loss_s": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "error_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      }
+    },
+    "PIA": {
+      "start_s": {
+        "value": -0.3094,
+        "basis": "both",
+        "data_places": 0.343,
+        "research": "strong M"
+      },
+      "degradation_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "attack": {
+        "value": 0.0375,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "defence": {
+        "value": 0.185,
+        "basis": "both",
+        "data_logit": 0.27,
+        "research": "strong M"
+      },
+      "consistency_multiplier": {
+        "value": 0.975,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "follow_loss_s": {
+        "value": -0.0075,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "error_multiplier": {
+        "value": 0.925,
+        "basis": "research",
+        "research": "strong M"
+      }
+    },
+    "LEC": {
+      "start_s": {
+        "value": -0.1278,
+        "basis": "both",
+        "data_places": 0.046,
+        "research": "strong M"
+      },
+      "degradation_multiplier": {
+        "value": 0.98,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "attack": {
+        "value": 0.0375,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "defence": {
+        "value": 0.05,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "consistency_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "follow_loss_s": {
+        "value": -0.0075,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "error_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      }
+    },
+    "SAI": {
+      "start_s": {
+        "value": 0.0185,
+        "basis": "both",
+        "data_places": -0.03,
+        "research": "average L"
+      },
+      "degradation_multiplier": {
+        "value": 0.98,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "attack": {
+        "value": 0.0375,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "defence": {
+        "value": 0.05,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "consistency_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "follow_loss_s": {
+        "value": -0.0075,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "error_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      }
+    },
+    "HAM": {
+      "start_s": {
+        "value": 0.1337,
+        "basis": "both",
+        "data_places": -0.26,
+        "research": "average-strong L"
+      },
+      "degradation_multiplier": {
+        "value": 0.96,
+        "basis": "research",
+        "research": "strong H"
+      },
+      "attack": {
+        "value": 0.075,
+        "basis": "research",
+        "research": "strong H"
+      },
+      "defence": {
+        "value": 0.1,
+        "basis": "research",
+        "research": "strong H"
+      },
+      "consistency_multiplier": {
+        "value": 0.975,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "follow_loss_s": {
+        "value": -0.0075,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "error_multiplier": {
+        "value": 0.925,
+        "basis": "research",
+        "research": "strong M"
+      }
+    },
+    "RUS": {
+      "start_s": {
+        "value": -0.1587,
+        "basis": "both",
+        "data_places": 0.26,
+        "research": "average M"
+      },
+      "degradation_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "attack": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "defence": {
+        "value": 0.185,
+        "basis": "both",
+        "data_logit": 0.37,
+        "research": "average M"
+      },
+      "consistency_multiplier": {
+        "value": 0.975,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "follow_loss_s": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "error_multiplier": {
+        "value": 0.925,
+        "basis": "research",
+        "research": "strong M"
+      }
+    },
+    "ALO": {
+      "start_s": {
+        "value": -0.2075,
+        "basis": "both",
+        "data_places": 0.176,
+        "research": "strong M"
+      },
+      "degradation_multiplier": {
+        "value": 0.98,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "attack": {
+        "value": 0.075,
+        "basis": "research",
+        "research": "strong H"
+      },
+      "defence": {
+        "value": 0.1,
+        "basis": "research",
+        "research": "strong H"
+      },
+      "consistency_multiplier": {
+        "value": 0.975,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "follow_loss_s": {
+        "value": -0.0075,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "error_multiplier": {
+        "value": 0.925,
+        "basis": "research",
+        "research": "strong M"
+      }
+    },
+    "STR": {
+      "start_s": {
+        "value": 0.1075,
+        "basis": "both",
+        "data_places": -0.176,
+        "research": "average L"
+      },
+      "degradation_multiplier": {
+        "value": 1.02,
+        "basis": "research",
+        "research": "weak M"
+      },
+      "attack": {
+        "value": -0.0187,
+        "basis": "research",
+        "research": "weak L"
+      },
+      "defence": {
+        "value": -0.025,
+        "basis": "research",
+        "research": "weak L"
+      },
+      "consistency_multiplier": {
+        "value": 1.05,
+        "basis": "research",
+        "research": "weak H"
+      },
+      "follow_loss_s": {
+        "value": 0.0075,
+        "basis": "research",
+        "research": "weak M"
+      },
+      "error_multiplier": {
+        "value": 1.25,
+        "basis": "research",
+        "research": "weak H"
+      }
+    },
+    "GAS": {
+      "start_s": {
+        "value": 0.1666,
+        "basis": "both",
+        "data_places": -0.314,
+        "research": "average-strong L"
+      },
+      "degradation_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "attack": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average L"
+      },
+      "defence": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average L"
+      },
+      "consistency_multiplier": {
+        "value": 0.975,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "follow_loss_s": {
+        "value": -0.0075,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "error_multiplier": {
+        "value": 0.925,
+        "basis": "research",
+        "research": "strong M"
+      }
+    },
+    "OCO": {
+      "start_s": {
+        "value": -0.0916,
+        "basis": "both",
+        "data_places": 0.314,
+        "research": "weak M"
+      },
+      "degradation_multiplier": {
+        "value": 0.98,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "attack": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "defence": {
+        "value": 0.05,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "consistency_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "follow_loss_s": {
+        "value": -0.0075,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "error_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      }
+    },
+    "ALB": {
+      "start_s": {
+        "value": -0.04,
+        "basis": "both",
+        "data_places": 0.23,
+        "research": "weak M"
+      },
+      "degradation_multiplier": {
+        "value": 0.96,
+        "basis": "research",
+        "research": "strong H"
+      },
+      "attack": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "defence": {
+        "value": 0.1,
+        "basis": "research",
+        "research": "strong H"
+      },
+      "consistency_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "follow_loss_s": {
+        "value": -0.015,
+        "basis": "research",
+        "research": "strong H"
+      },
+      "error_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      }
+    },
+    "COL": {
+      "start_s": {
+        "value": 0.0131,
+        "basis": "both",
+        "data_places": -0.021,
+        "research": "average L"
+      },
+      "degradation_multiplier": {
+        "value": 0.98,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "attack": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average L"
+      },
+      "defence": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average L"
+      },
+      "consistency_multiplier": {
+        "value": 1.05,
+        "basis": "research",
+        "research": "weak H"
+      },
+      "follow_loss_s": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average L"
+      },
+      "error_multiplier": {
+        "value": 1.25,
+        "basis": "research",
+        "research": "weak H"
+      }
+    },
+    "TSU": {
+      "start_s": {
+        "value": -0.4,
+        "basis": "both",
+        "data_places": 0.846,
+        "research": "weak L"
+      },
+      "degradation_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average L"
+      },
+      "attack": {
+        "value": 0.0375,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "defence": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "consistency_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "follow_loss_s": {
+        "value": 0.0037,
+        "basis": "research",
+        "research": "weak-average M"
+      },
+      "error_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      }
+    },
+    "RIC": {
+      "start_s": {
+        "value": 0.4,
+        "basis": "both",
+        "data_places": -0.941,
+        "research": "average L"
+      },
+      "degradation_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average L"
+      },
+      "attack": {
+        "value": 0.0094,
+        "basis": "research",
+        "research": "average-strong L"
+      },
+      "defence": {
+        "value": 0.025,
+        "basis": "research",
+        "research": "strong L"
+      },
+      "consistency_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "follow_loss_s": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average L"
+      },
+      "error_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average M"
+      }
+    },
+    "HUL": {
+      "start_s": {
+        "value": -0.0522,
+        "basis": "both",
+        "data_places": 0.168,
+        "research": "weak-average M"
+      },
+      "degradation_multiplier": {
+        "value": 0.99,
+        "basis": "research",
+        "research": "average-strong M"
+      },
+      "attack": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "defence": {
+        "value": 0.05,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "consistency_multiplier": {
+        "value": 0.975,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "follow_loss_s": {
+        "value": -0.0075,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "error_multiplier": {
+        "value": 0.925,
+        "basis": "research",
+        "research": "strong M"
+      }
+    },
+    "MAG": {
+      "start_s": {
+        "value": 0.0263,
+        "basis": "both",
+        "data_places": -0.207,
+        "research": "strong M"
+      },
+      "degradation_multiplier": {
+        "value": 0.99,
+        "basis": "research",
+        "research": "average-strong M"
+      },
+      "attack": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "defence": {
+        "value": 0.1,
+        "basis": "research",
+        "research": "strong H"
+      },
+      "consistency_multiplier": {
+        "value": 1.05,
+        "basis": "research",
+        "research": "weak H"
+      },
+      "follow_loss_s": {
+        "value": -0.0075,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "error_multiplier": {
+        "value": 1.25,
+        "basis": "research",
+        "research": "weak H"
+      }
+    },
+    "BOT": {
+      "start_s": {
+        "value": -0.1714,
+        "basis": "both",
+        "data_places": 0.281,
+        "research": "average L"
+      },
+      "degradation_multiplier": {
+        "value": 0.99,
+        "basis": "research",
+        "research": "average-strong M"
+      },
+      "attack": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average L"
+      },
+      "defence": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average L"
+      },
+      "consistency_multiplier": {
+        "value": 0.975,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "follow_loss_s": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average L"
+      },
+      "error_multiplier": {
+        "value": 0.925,
+        "basis": "research",
+        "research": "strong M"
+      }
+    },
+    "ZHO": {
+      "start_s": {
+        "value": 0.1464,
+        "basis": "both",
+        "data_places": -0.281,
+        "research": "average-strong L"
+      },
+      "degradation_multiplier": {
+        "value": 1.0,
+        "basis": "research",
+        "research": "average L"
+      },
+      "attack": {
+        "value": -0.0094,
+        "basis": "research",
+        "research": "weak-average L"
+      },
+      "defence": {
+        "value": -0.1675,
+        "basis": "both",
+        "data_logit": -0.31,
+        "research": "weak-average L"
+      },
+      "consistency_multiplier": {
+        "value": 0.9875,
+        "basis": "research",
+        "research": "average-strong M"
+      },
+      "follow_loss_s": {
+        "value": 0.0,
+        "basis": "research",
+        "research": "average M"
+      },
+      "error_multiplier": {
+        "value": 0.9625,
+        "basis": "research",
+        "research": "average-strong M"
+      }
+    }
+  }
+}

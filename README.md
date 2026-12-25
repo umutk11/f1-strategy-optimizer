@@ -1111,7 +1111,7 @@ Run: `python -m src.overtake_data` (builds the dataset in about 2 s), then `pyth
 | + car + driver (sd 0.3, 0.025), stored | 0.13834 | 0.03996 |
 | ablation: car attack only / car defence only | 0.13987 / 0.13929 | 0.04057 / 0.04039 |
 
-The **car** effect is real and both of its sides help. A **driver-specific** effect beyond the car is not supported by CV: the drivers' own parts shrink to about ±0.01 logit. A driver's rating is therefore their latest car's rating plus a near-zero own part. With more seasons, CV will widen the driver prior on its own. Low-data drivers (BEA, DOO, COL, LAW) have own parts of about 0. A car rating fitted on 2023 does not predict 2024, which is why cars are kept per season.
+The **car** effect is real and both of its sides help. A **driver-specific** effect beyond the car is not supported by CV: the drivers' own parts shrink to about ±0.01 logit. A driver's rating is therefore their latest car's rating plus a near-zero own part. Since V12 the simulator replaces these near-zero own parts with research-based ones inside the range the data cannot rule out (±0.15 logit attack, ±0.2 defence; [Driver traits (V12)](#driver-traits-v12)); the stored file and its CV are unchanged. With more seasons, CV will widen the driver prior on its own. Low-data drivers (BEA, DOO, COL, LAW) have own parts of about 0. A car rating fitted on 2023 does not predict 2024, which is why cars are kept per season.
 
 **Profiles (2024 cars; logit ± posterior sd; battles / passes).**
 
@@ -1500,6 +1500,27 @@ V9 was again run by developer agents in parallel worktrees; each change was merg
 - **LEC:** the best lap is 25 with the SC rule; the recommended lap 26 is +0.12 s (SE 0.14) from it, laps 22–26 are within 1 s and laps 24–26 within noise. Hard → Medium on laps 27–29 is +0.9 s (SE 0.6), also within noise.
 - **The real stop is not in the near tie:** Ferrari's lap 15 costs +7.1 s (SE 0.5) with the SC rule (+7.4 s fixed). The curve falls about 1 s per lap up to lap 22, and every M-H lap from 22 on runs the Medium past its oldest set in the race (21 laps): the model's minimum sits where its tyre wear is extrapolated and stops only at the Medium stint bound. Read the gap as "tyre wear past lap 21 is unverified" more than as a 7 s mistake.
 - **Dashboard:** a "When to stop" section draws the curve (one accent line with a ±2 SE band for the recommendation's pit rules, the other rules dotted, the recommended and the real lap marked, the extrapolated laps shaded). It shows the stored CSV under a 1x Safety Car run of the same driver, otherwise **Compute the pit window** races it for the run (50 races per lap, 3,000 races).
+
+## Driver traits (V12)
+
+Every simulated driver of the Monza 2024 grid now carries seven traits beyond the car (`src/driver_traits.py`, `config/driver_traits.json`, one switch `DRIVER_TRAITS`, loaded once in `build_setup`). The data audit ([`docs/driver_traits_audit.md`](docs/driver_traits_audit.md)) gives each trait a plausible range in model units. The web research with sources ([`docs/driver_research_2024.md`](docs/driver_research_2024.md)) rates each driver strong / average / weak with a confidence. A value is the data estimate, where the audit finds a signal, plus a research step: rating × confidence (H 1, M ½, L ¼) × half the range. The sum is clipped to the range, and each value records its basis (data, research or both).
+
+| Trait | Applied in | Range | Basis | Examples |
+|---|---|---|---|---|
+| start offset | lap-1 time (`raw_lap_time`); 1 place ≈ 0.61 s under the Monza start model (calibrated on `start_order`) | ±0.4 s | data (audit c, the only supported lap-time trait) + research | TSU −0.40, VER −0.34, PIA −0.31; NOR +0.40, RIC +0.40, PER +0.34 |
+| degradation | × the compound slope, centred on the race's mean tyre life (race pace level unchanged) | ×0.92–1.08 | research | HAM, ALB ×0.96; STR ×1.02 |
+| attack / defence | own parts on top of the car ratings (`driver_profiles` path; team-mates use only these) | ±0.15 / ±0.2 logit | research; defence also data (half weight) | defence VER +0.20, PIA/RUS +0.19; NOR −0.19, ZHO −0.17 |
+| consistency | × `driver_scale` (which already holds the data) | ×0.9–1.1 | research | PER, STR, COL, MAG ×1.05 |
+| follow loss | + s on a held-up lap (≤ 1.5 s behind, not passed) | ±0.03 s | research | VER, ALB −0.015; PER, STR +0.0075 |
+| mistakes | a lap costing 5–19 s (deciles of the measured big-loss laps) at 0.15 per 100 green racing laps × the driver's factor; the field's mean cost is taken off every eligible lap, since Monza 2024 itself had none | ×0.7–1.5 | research | PER, STR, COL, MAG ×1.25; PIA, HAM, ALO ×0.93 |
+
+The mistake draws come from child streams spawned after the cars' own, drawn before lap 1, so they do not depend on how the race goes (prefix sharing and the optimiser's common random numbers are unchanged). With `DRIVER_TRAITS = False` the code reproduces every earlier golden hash.
+
+**Realism (4 seeds, `python -m src.realism`).** All 22 checks stay in tolerance. Before → after: race time bias 4.06 → 3.87 s, race time MAE 7.60 → 7.33 s, winner time −1.25 → −1.00 s, P10 gap +3.73 → +3.22 s, passes per race 32.24 → 32.74, best lap per driver −0.14 → −0.19 s, 1-stop share 47.2 → 48.1%. The lap-time and stop rows move by ≤ 0.03. The three known gaps are unchanged: first stop lap 18.25 → 18.50, early passes 11.51 → 11.66, front-six close laps 72.7 → 75.0. A first version that added mistakes without taking off the field's mean cost failed the race time bias (5.67 s against 5.00).
+
+**Team-mates (300 seeded Monza races, share with the first driver ahead, traits off → on).** VER>PER 76 → 82%, LEC>SAI 76 → 76%, NOR>PIA 51 → 41%, HAM>RUS 43 → 40%, ALO>STR 92 → 90%, HUL>MAG 27 → 31%, BOT>ZHO 57 → 58%. At Monza 2024 VER, LEC, PIA, HAM, ALO and MAG finished ahead; over the 2024 season the race H2H was VER clearly ahead, LEC 14–8, NOR 16–8, RUS 14–9, ALO 17–6, HUL 16–5. The race pace still comes from the Monza replay fit, so Monza's own order dominates and the traits shift the shares by a few points. NOR now loses 1.6 places on lap 1 on average (0.99 before; he lost two at Monza), and VER gains 1.3 (0.7).
+
+**Limits.** Only the start trait is supported by the data beyond the car. The others are research priors inside ranges the data cannot rule out. Ratings come from pundit and team sources for 2024, and drivers without a value (2023 or reserve drivers) are neutral.
 
 ## Dashboard (Phase 10)
 
