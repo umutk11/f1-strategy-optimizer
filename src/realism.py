@@ -5,11 +5,18 @@ periods) and every metric compares like with like. Each row has a
 tolerance; a row marked as a known gap is a documented limitation (README,
 Known limitations) that is outside its tolerance today.
 
-    python -m src.realism [--races N]
+Every row is the mean over several seeds (blocks of seeded races: seeds 0,
+1000, 2000 and 3000 by default, as in docs/realism_gaps.md V9 section 10), so
+one seed's noise does not decide a row near its tolerance; the tolerances are
+the single-seed ones, so averaging only makes a check stricter.
+
+    python -m src.realism [--races N] [--seeds 0 1000 2000 3000]
 """
 
 import argparse
+import os
 import time
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
@@ -34,6 +41,8 @@ from src.race_simulator import (
 
 REALISM_RACES = 40
 SEED = 0
+# seed blocks of the scorecard, far enough apart that their races do not overlap
+SEEDS = (0, 1000, 2000, 3000)
 EARLY_PASS_KEY = "passes, laps 1-19"
 
 
@@ -92,12 +101,17 @@ REAL_SC = {
 SC_RACES = 60
 
 
-def rows_of(checks, sim, observed):
+def rows_of(checks, sims, observed):
+    # sims: one metric dict per seed; a row scores the mean over the seeds,
+    # "seed sd" is the spread between them (0 for a single seed)
     rows = []
     for check in checks:
-        difference = sim[check.metric] - observed[check.metric]
+        values = np.array([sim[check.metric] for sim in sims], dtype=float)
+        sim = float(values.mean())
+        difference = sim - observed[check.metric]
         rows.append({
-            "metric": check.metric, "real": observed[check.metric], "sim": sim[check.metric],
+            "metric": check.metric, "real": observed[check.metric], "sim": sim,
+            "seed sd": float(values.std(ddof=1)) if len(values) > 1 else 0.0,
             "difference": difference, "tolerance": check.tolerance,
             "ok": bool(abs(difference) <= check.tolerance + 1e-9), "known_gap": check.known_gap,
         })
@@ -179,7 +193,32 @@ def simulate_green(setup, official, n_races=REALISM_RACES, seed=SEED):
     return records, pd.concat(snapshots, ignore_index=True)
 
 
-def scorecard(n_races=REALISM_RACES, seed=SEED, laps=None, results=None, setup=None):
+def seed_metrics(setup, official, real_times, n_races, seed):
+    # the simulated side of every green row for one seed block
+    records, snapshots = simulate_green(setup, official, n_races, seed)
+    summary, _ = summarise(records)
+    errors = time_errors(summary.pop("times"), real_times)
+    return {**lap_metrics(lap_table(snapshots)), **race_metrics(summary),
+            "race time bias, lead-lap drivers, s": float(errors.mean()),
+            "race time MAE, lead-lap drivers, s": float(np.abs(errors).mean())}
+
+
+def default_workers(seeds):
+    # one process per seed, at most half the logical CPUs (about the physical cores)
+    return max(1, min(len(seeds), (os.cpu_count() or 1) // 2))
+
+
+def map_seeds(function, seeds, *args, workers=None):
+    # function(*args, seed) for every seed, in order; the seeds are independent,
+    # so the result does not depend on the number of processes
+    workers = default_workers(seeds) if workers is None else workers
+    if workers <= 1 or len(seeds) <= 1:
+        return [function(*args, seed) for seed in seeds]
+    with ProcessPoolExecutor(max_workers=min(workers, len(seeds))) as pool:
+        return list(pool.map(function, *([arg] * len(seeds) for arg in args), seeds))
+
+
+def scorecard(n_races=REALISM_RACES, seeds=SEEDS, laps=None, results=None, setup=None, workers=None):
     laps = pd.read_csv(PROCESSED_LAPS_PATH) if laps is None else laps
     results = pd.read_csv(RESULTS_PATH) if results is None else results
     setup = build_setup("monza", laps, results) if setup is None else setup
@@ -187,40 +226,42 @@ def scorecard(n_races=REALISM_RACES, seed=SEED, laps=None, results=None, setup=N
     official_position = results.set_index("Abbreviation")["Position"].astype(int)
     official = {d: official_position[d] for d in drivers}
 
-    records, snapshots = simulate_green(setup, official, n_races, seed)
-    summary, _ = summarise(records)
-    sim_times = summary.pop("times")
     real = real_reference(laps, results, setup.circuit, drivers)
     real_times = real.pop("times")
-
-    errors = time_errors(sim_times, real_times)
-    sim = {**lap_metrics(lap_table(snapshots)), **race_metrics(summary),
-           "race time bias, lead-lap drivers, s": float(errors.mean()),
-           "race time MAE, lead-lap drivers, s": float(np.abs(errors).mean())}
+    sims = map_seeds(seed_metrics, seeds, setup, official, real_times, n_races, workers=workers)
     # the real race against itself: no race time error
     observed = {**lap_metrics(real_lap_table(laps[laps["Driver"].isin(drivers)])), **race_metrics(real),
                 "race time bias, lead-lap drivers, s": 0.0, "race time MAE, lead-lap drivers, s": 0.0}
-    return rows_of(CHECKS, sim, observed)
+    return rows_of(CHECKS, sims, observed)
 
 
-def sc_scorecard(n_races=SC_RACES, seed=SEED, setup=None):
+def sc_seed_summary(setup, official, n_races, seed):
+    return run_validation(setup, official, n_races, seed)["all"][0]
+
+
+def sc_scorecard(n_races=SC_RACES, seeds=SEEDS, setup=None, workers=None):
     results = pd.read_csv(RESULTS_PATH)
     setup = build_setup("monza", results=results) if setup is None else setup
     official_position = results.set_index("Abbreviation")["Position"].astype(int)
     official = {d: official_position[d] for d in setup.grid["Abbreviation"]}
-    summary, _ = run_validation(setup, official, n_races, seed)["all"]
-    return rows_of(SC_CHECKS, summary, REAL_SC)
+    sims = map_seeds(sc_seed_summary, seeds, setup, official, n_races, workers=workers)
+    return rows_of(SC_CHECKS, sims, REAL_SC)
 
 
 def main():
     parser = argparse.ArgumentParser(description="Realism scorecard against Monza 2024")
-    parser.add_argument("--races", type=int, default=REALISM_RACES)
+    parser.add_argument("--races", type=int, default=REALISM_RACES, help="green races per seed")
+    parser.add_argument("--seeds", type=int, nargs="+", default=list(SEEDS),
+                        help="seed blocks; each row is the mean over them")
+    parser.add_argument("--workers", type=int, default=None,
+                        help="processes, one seed each (default: one per seed, at most half the CPUs)")
     args = parser.parse_args()
     started = time.perf_counter()
-    card = scorecard(args.races)
-    sc_card = sc_scorecard()
-    print(f"Realism scorecard: {args.races} seeded green races vs Monza 2024, {SC_RACES} races with sampled "
-          f"SC/VSC vs the 2023-24 dry races ({time.perf_counter() - started:.1f} s)\n")
+    card = scorecard(args.races, args.seeds, workers=args.workers)
+    sc_card = sc_scorecard(seeds=args.seeds, workers=args.workers)
+    print(f"Realism scorecard, mean of {len(args.seeds)} seeds ({', '.join(map(str, args.seeds))}): "
+          f"{args.races} seeded green races per seed vs Monza 2024, {SC_RACES} races with sampled "
+          f"SC/VSC per seed vs the 2023-24 dry races ({time.perf_counter() - started:.1f} s)\n")
     with pd.option_context("display.width", 200, "display.float_format", "{:.2f}".format):
         print(card.to_string())
         print()

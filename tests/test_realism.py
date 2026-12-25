@@ -3,13 +3,18 @@
 A failing in-tolerance check means a change made the simulator less like the
 real race. The known gaps are strict xfails: when one comes inside its
 tolerance the test fails as XPASS, so the gap can be moved to the checks.
+Each row is the mean over the scorecard's seeds (src.realism.SEEDS), so one
+seed's noise does not decide a row near its tolerance.
 """
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from src.realism import CHECKS, SC_CHECKS, lap_metrics, lap_table, real_lap_table, sc_scorecard, scorecard
+from src.realism import (
+    CHECKS, SC_CHECKS, SEEDS, Check, lap_metrics, lap_table, map_seeds, real_lap_table, rows_of, sc_scorecard,
+    scorecard,
+)
 
 
 @pytest.fixture(scope="module")
@@ -44,7 +49,21 @@ def test_sc_and_vsc_stops_match_the_real_races(sc_card, metric):
 
 def test_scorecard_compares_every_check_once(card):
     assert list(card.index) == [c.metric for c in CHECKS]
-    assert card[["real", "sim"]].notna().all().all()
+    assert card[["real", "sim", "seed sd"]].notna().all().all()
+    assert len(SEEDS) > 1 and (card["seed sd"] > 0).any()
+
+
+def test_rows_score_the_mean_over_the_seeds_with_the_single_seed_tolerance():
+    card = rows_of((Check("x", 1.0),), [{"x": 0.5}, {"x": 1.9}], {"x": 0.0})
+    row = card.loc["x"]
+    assert row["sim"] == pytest.approx(1.2)
+    assert row["seed sd"] == pytest.approx(np.std([0.5, 1.9], ddof=1))
+    assert not row["ok"] and row["tolerance"] == 1.0
+    assert rows_of((Check("x", 1.0),), [{"x": 0.5}], {"x": 0.0}).loc["x", "seed sd"] == 0.0
+
+
+def test_map_seeds_keeps_the_seed_order_with_any_number_of_processes():
+    assert map_seeds(pow, [1, 2, 3], 2, workers=2) == map_seeds(pow, [1, 2, 3], 2, workers=1) == [2, 4, 8]
 
 
 def snapshots(rows):

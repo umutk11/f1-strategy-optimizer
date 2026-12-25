@@ -1,55 +1,61 @@
 # Realism scorecard
 
-`python -m src.realism` (≈ 18 s) runs the simulator and compares it with real data, metric by metric, each with a tolerance. `tests/test_realism.py` asserts the same rows, so a change that makes the simulator less like the real race fails the suite. `tests/test_race_invariants.py` adds the physical checks (valid classification on every lap, time only moves forward, lap times within the real race's bounds, tyres age one lap per lap, pit losses, two compounds).
+`python -m src.realism` (≈ 30–40 s, one process per seed) runs the simulator and compares it with real data, metric by metric, each with a tolerance. `tests/test_realism.py` asserts the same rows, so a change that makes the simulator less like the real race fails the suite. `tests/test_race_invariants.py` adds the physical checks (valid classification on every lap, time only moves forward, lap times within the real race's bounds, tyres age one lap per lap, pit losses, two compounds).
 
 **Two references.**
 
-- **Monza 2024** (`data/processed/monza_2024_laps.csv`): 40 seeded races, all green (no sampled SC/VSC), because the real race was green. The real values go through the same code as the simulated ones (`real_reference` replays the real lap times through the timing model). A single real race is one draw, so the tolerances also allow for its own noise.
-- **The 2023–24 dry races** of the pit model's simulation check: 60 seeded races with sampled SC/VSC periods, for the stops under SC and VSC. The SC share is reweighted to the real mix of races with 0 / 1 / 2+ SCs (`matched_sc_share`, [`sc_stop_share_diagnosis.md`](sc_stop_share_diagnosis.md)).
+- **Monza 2024** (`data/processed/monza_2024_laps.csv`): 40 seeded races per seed, all green (no sampled SC/VSC), because the real race was green. The real values go through the same code as the simulated ones (`real_reference` replays the real lap times through the timing model). A single real race is one draw, so the tolerances also allow for its own noise.
+- **The 2023–24 dry races** of the pit model's simulation check: 60 seeded races per seed with sampled SC/VSC periods, for the stops under SC and VSC. The SC share is reweighted to the real mix of races with 0 / 1 / 2+ SCs (`matched_sc_share`, [`sc_stop_share_diagnosis.md`](sc_stop_share_diagnosis.md)).
 
 **Known gaps** are the limitations in the README's Known limitations that are outside their tolerance today. V6 closed one of the original four (the one-stop share). Their tests are strict xfails: if a change brings one inside its tolerance, the test reports XPASS and fails, so the row can become a regular check.
 
-## Result (2026-12-23, seed 0, V8: the follow model's pooled slipstream level)
+## Seeds (V10)
+
+Every row is the mean over four seeds of 40 green races and 60 SC/VSC races each (seeds 0, 1000, 2000, 3000: 160 + 240 races; `--seeds` and `--workers` on the CLI, `SEEDS` in `src/realism.py`); `seed sd` is the spread between the four. The tolerances are the single-seed ones, so the mean makes each check stricter, not looser. Reason: one 40-race seed's race-time bias has an sd of 0.89 s and is ≥ 5 s (the tolerance) on 3 of 16 seeds ([`realism_gaps.md`](realism_gaps.md) V9 §10); the 4-seed mean has an sd of about 0.45 s. On the four disjoint blocks of seeds 0–15000 the 4-seed bias is 4.06 / 4.73 / 4.34 / 4.12 s and every block passes 22 of 22 with the three known gaps still outside (first stop 18.0–18.75 against 15, early passes 11.0–11.5 against 5, front-6 close laps 70.7–72.7 against 36). Seed 0 alone gives the V8 table exactly (`--seeds 0`).
+
+## Result (2026-12-25, mean of seeds 0, 1000, 2000, 3000; model as V8)
 
 ```
-real     sim  difference  tolerance     ok  known_gap
-metric                                                                                           
-green lap median, s                        84.85   84.91        0.06       0.30   True      False
-green lap p10, s                           83.27   83.32        0.05       0.50   True      False
-green lap p90, s                           86.36   86.58        0.23       0.50   True      False
-HARD lap median, s                         84.71   84.66       -0.04       0.30   True      False
-MEDIUM lap median, s                       85.21   85.27        0.05       0.30   True      False
-best lap per driver, median, s             83.23   83.08       -0.15       0.50   True      False
-lap 1 median, s                            92.41   92.65        0.24       1.50   True      False
-in-lap median, s                           90.06   90.27        0.21       1.00   True      False
-out-lap median, s                         105.53  105.43       -0.10       1.50   True      False
-race time bias, lead-lap drivers, s         0.00    4.53        4.53       5.00   True      False
-race time MAE, lead-lap drivers, s          0.00    7.57        7.57      10.00   True      False
-winner time, s                           4480.73 4479.07       -1.66      15.00   True      False
-P10 gap, s                                 67.46   74.37        6.92      15.00   True      False
-Spearman vs official order                  1.00    0.87       -0.13       0.15   True      False
-mean stops                                  1.58    1.56       -0.01       0.35   True      False
-passes per race                            32.00   32.08        0.08      10.00   True      False
-invalid strategies %                        0.00    0.00        0.00       0.00   True      False
-1-stop share %                             47.37   46.05       -1.32      10.00   True      False
-first stop lap median                      15.00   19.00        4.00       2.50  False       True
-passes, laps 1-19                           5.00   11.70        6.70       3.00  False       True
-front 6 laps within 1 s of the car ahead   36.00   71.35       35.35      20.00  False       True
+                                            real     sim  seed sd  difference  tolerance     ok  known_gap
+metric                                                                                                    
+green lap median, s                        84.85   84.90     0.02        0.05       0.30   True      False
+green lap p10, s                           83.27   83.33     0.01        0.07       0.50   True      False
+green lap p90, s                           86.36   86.59     0.01        0.23       0.50   True      False
+HARD lap median, s                         84.71   84.64     0.04       -0.07       0.30   True      False
+MEDIUM lap median, s                       85.21   85.28     0.02        0.06       0.30   True      False
+best lap per driver, median, s             83.23   83.08     0.03       -0.14       0.50   True      False
+lap 1 median, s                            92.41   92.65     0.04        0.24       1.50   True      False
+in-lap median, s                           90.06   90.30     0.04        0.24       1.00   True      False
+out-lap median, s                         105.53  105.45     0.05       -0.07       1.50   True      False
+race time bias, lead-lap drivers, s         0.00    4.06     0.57        4.06       5.00   True      False
+race time MAE, lead-lap drivers, s          0.00    7.60     0.64        7.60      10.00   True      False
+winner time, s                           4480.73 4479.48     0.84       -1.25      15.00   True      False
+P10 gap, s                                 67.46   71.18     2.59        3.73      15.00   True      False
+Spearman vs official order                  1.00    0.87     0.01       -0.13       0.15   True      False
+mean stops                                  1.58    1.55     0.02       -0.03       0.35   True      False
+passes per race                            32.00   32.24     0.30        0.24      10.00   True      False
+invalid strategies %                        0.00    0.00     0.00        0.00       0.00   True      False
+1-stop share %                             47.37   47.20     1.33       -0.16      10.00   True      False
+first stop lap median                      15.00   18.25     0.50        3.25       2.50  False       True
+passes, laps 1-19                           5.00   11.51     0.45        6.51       3.00  False       True
+front 6 laps within 1 s of the car ahead   36.00   72.70     1.75       36.70      20.00  False       True
 
-                               real   sim  difference  tolerance    ok  known_gap
-metric                                                                           
-stops under SC %, real SC mix 10.40  9.41       -0.99       3.00  True      False
-stops under VSC %              3.90  1.85       -2.05       3.00  True      False
-SC stops on the call lap %    73.70 79.35        5.65      10.00  True      False
-stops per SC                   6.53  6.33       -0.20       2.50  True      False
+                               real   sim  seed sd  difference  tolerance    ok  known_gap
+metric                                                                                    
+stops under SC %, real SC mix 10.40 10.11     1.03       -0.29       3.00  True      False
+stops under VSC %              3.90  2.59     0.51       -1.31       3.00  True      False
+SC stops on the call lap %    73.70 80.78     2.36        7.08      10.00  True      False
+stops per SC                   6.53  6.83     0.72        0.30       2.50  True      False
 
 22/22 checks in tolerance; known gaps in tolerance: 0/3
 ```
 
+Seed 0 alone (V8, 2026-12-23) had: race time bias 4.53 s, MAE 7.57 s, P10 gap +6.92 s, 1-stop share 46.05%, first stop lap 19, early passes 11.70, front-6 close laps 71.35, stops under SC 9.41%, under VSC 1.85%, SC call-lap 79.35%, stops per SC 6.33; the lap rows differ by at most 0.03 s.
+
 ## Reading it
 
 - **Lap level:** green, compound, best-lap, lap-1, in-lap and out-lap medians are all within 0.3 s of the real race.
-- **Race level:** the finishing order (Spearman 0.87) and the gaps (winner time −1.7 s, P10 gap +6.9 s) match the real race closely, as do the passes per race (32.1 against 32; 34.6 before V8). The lead-lap race time is +4.5 s (MAE 7.6 s per driver): +3.0 s (6.6 s) in V6 with more two-stoppers, and V8's follow model loses more time in traffic 1–2.5 s back. V9 split it by lap phase ([`realism_gaps.md`](realism_gaps.md), V9): all of it is on the racing laps behind other cars; strategy, pit laps and lap 1 add −0.7 s. The figure is for seed 0: over 16 seeds of 40 races the bias has a mean of 4.31 s and a between-seed sd of 0.89 s, and 3 of the 16 seeds are at or above the 5 s tolerance (V9 §10), so this one check is noisy near its edge.
+- **Race level:** the finishing order (Spearman 0.87) and the gaps (winner time −1.7 s, P10 gap +6.9 s) match the real race closely, as do the passes per race (32.1 against 32; 34.6 before V8). The lead-lap race time is +4.5 s (MAE 7.6 s per driver): +3.0 s (6.6 s) in V6 with more two-stoppers, and V8's follow model loses more time in traffic 1–2.5 s back. V9 split it by lap phase ([`realism_gaps.md`](realism_gaps.md), V9): all of it is on the racing laps behind other cars; strategy, pit laps and lap 1 add −0.7 s. Those figures are seed 0 (V8); the 4-seed mean is +4.1 s (MAE 7.6 s, seed sd 0.57 s). Over 16 seeds of 40 races the bias has a mean of 4.31 s and a between-seed sd of 0.89 s, and 3 of the 16 seeds are at or above the 5 s tolerance (V9 §10), which is why the scorecard now averages four seeds.
 - **Stops (V6):** with the race's own tyre life (`src/race_life.py`) the one-stop share is 46% against 47% and the mean stops 1.56 against 1.58. Before V6 it was 61%, and that was a known gap.
 - **V8** ([`realism_gaps.md`](realism_gaps.md), V8): the follow model the simulator ran had dropped a constant that its validation kept; a pooled slipstream level in its place is better out of sample. Front-runner close laps 81 → 71, passes 34.6 → 32.1.
 - **Known gaps** ([`realism_gaps.md`](realism_gaps.md) has the measurements and the rejected candidates):
