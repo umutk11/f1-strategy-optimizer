@@ -659,3 +659,28 @@ Variant (Monte Carlo only): place a clamped car uniformly in the two lowest held
 **Conclusion.** The simulated follower drops back after its first lap under 1 s mainly because of the held-up floor in `behind()`: a follower that would close inside 0.2 s is re-drawn at the median held-up gap, +0.03–0.08 s/lap on the mean gap change under 1 s and the extra pairs at 0.2–0.6 s. The follow / dirty-air loss fits the real gap change at every gap when fed real inputs, and the lap-noise process does not make the follower regress after a fast lap. The rest of the shortfall is input mix (slightly lower pace advantage and defender loss in close pairs, +0.04 s at 0.25–0.5 s) and more pairs that form under 0.5 s.
 
 **Recommendation.** Next round, change only the floor: when a non-passing car would cross within `FOLLOW_GAP_QUANTILES_S[0]` of the car ahead, place it at a gap drawn from the lower part of the held-up distribution (for example between the 5% and 15% levels, 0.20–0.34 s), or at `max(pre-floor gap, a draw conditional on being below the floor's quantile)`, so that a car that was already closing stays close. The full held-up distribution was measured on all held-up laps, most of which never needed the floor. Validate with the V10 §5 lap-1 closing (target 0.24 s, 23% opening), the `d1run` pass curve, the held-up gap quantiles at the line, and the golden hashes (they will change; rebaseline). Fit the `drs_laps` and `closing_s` terms of §5 only after this. No model change in this round; the golden hashes and the three known gaps are unchanged.
+
+# V11: the held-up floor and the pass rate at small gaps
+
+## 1. The lower floor (not adopted) and the pass rate by gap under 0.5 s (measured; no model change)
+
+**The floor change (rejected).** Following the V10 §6 recommendation, `behind()` was changed to place a floored follower uniformly at 0.20–0.34 s (the two lowest held-up quantiles) instead of redrawing it from the whole held-up distribution (branch `v11-floor`, commit 9a677ff, not merged). On the realism scorecard it made every traffic number worse: passes 32.2 → 35.5 per race, early passes 11.5 → 12.9, front-6 laps under 1 s 72.7 → 74.6, race-time bias 4.06 → 4.13 s. Closer followers pass more, so the old floor was partly hiding a pass draw that is too generous for cars that stay close.
+
+**Pass rate per row by start gap (real vs sim).** Same rows as V10 §6 (`v10drop/real.pkl`, 44 real races; `sim4.pkl`, first 4 seeds of the current model), green laps, follower 0.3–1.0 s/lap faster, gap at the start of the lap. Scratch script `v11pass2.py` (not in the repo).
+
+| battle laps | start gap | real n | real pass rate | sim n | sim pass rate |
+|---|---|---|---|---|---|
+| 0–1 | 0–0.2 s | 56 | 0.554 | 268 | 0.336 |
+| 0–1 | 0.2–0.35 s | 111 | 0.441 | 430 | 0.277 |
+| 0–1 | 0.35–0.5 s | 176 | 0.369 | 525 | 0.221 |
+| 0–1 | 0.5–1.0 s | 520 | 0.162 | 1598 | 0.100 |
+| 2+ | 0–0.2 s | 36 | 0.694 | 3 | — |
+| 2+ | 0.2–0.35 s | 115 | 0.322 | 446 | 0.430 |
+| 2+ | 0.35–0.5 s | 272 | 0.191 | 908 | 0.265 |
+| 2+ | 0.5–1.0 s | 910 | 0.086 | 4348 | 0.076 |
+
+Pooled over battle laps the sim pass rate is 0.33 / 0.36 / 0.25 at 0–0.2 / 0.2–0.35 / 0.35–0.5 s against 0.61 / 0.38 / 0.26 real.
+
+**Reading.** `src/overtake_model.py` does not over-predict passes at the smallest gaps in general. On the first two battle laps it under-predicts at every gap under 1 s (0.22–0.34 vs 0.37–0.55). The over-prediction is in sustained battles (battle lap 2 and later) at 0.2–0.5 s: 0.43 vs 0.32 at 0.2–0.35 s and 0.27 vs 0.19 at 0.35–0.5 s. Under the current floor almost no sim battle reaches lap 2+ under 0.2 s (3 rows), so the floored cars land in exactly the 0.2–0.5 s bins where the pass draw is too high. Moving the floor down filled those bins further, which is why passes went up. The real decline in pass rate from battle laps 0–1 to 2+ (0.44 → 0.32 at 0.2–0.35 s) is missing in the sim, which goes the other way (0.28 → 0.43). Caveat: the real n at 0–0.2 s is small (56 and 36 rows).
+
+**Next.** Fix the pass draw before the floor: let the pass probability fall with battle duration at small gaps (a gap × battle-lap interaction, or the V10 §4 duration term refitted on gaps under 0.5 s), and raise the lap 0–1 rate. Then retry the floor change. Validate with this table, the scorecard pass counts and the golden hashes. No model change in this round; the golden hashes and the three known gaps are unchanged.
