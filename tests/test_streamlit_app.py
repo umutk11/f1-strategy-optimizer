@@ -129,6 +129,17 @@ def test_brief_download_after_a_run(app):
     assert dashboard.arrow_text(run["result"].table.iloc[0]["strategy"]) in text
 
 
+def test_brief_preview_shows_the_downloaded_text(app):
+    _, at = app
+    # AppTest has no popover class: the block is found by its proto type
+    preview = next(b for b in at.get("popover") if b.proto.popover.label == "Preview brief")
+    shown = "".join(m.value for m in preview.markdown)
+    run = at.session_state["run"]
+
+    assert shown.startswith("# Strategy brief: LEC (Ferrari), Monza 2024")
+    assert dashboard.arrow_text(run["result"].table.iloc[0]["strategy"]) in shown
+
+
 def test_run_result_is_kept_in_session_state(app):
     _, at = app
     run = at.session_state["run"]

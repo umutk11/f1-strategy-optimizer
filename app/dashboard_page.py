@@ -188,13 +188,17 @@ def main():
                            "Lower means a more predictable result.")
         st.markdown(card["explanation"])
         st.caption(f"Plan {card['id']}, based on {result.n_scenarios} simulated races. {rules}")
-        st.download_button(
-            "Download brief",
-            brief.brief_markdown(result, dashboard.CIRCUITS[run["settings"][0]], team=teams[result.driver],
-                                 sc_factor=run_sc, sc_chance=sc_chances(run["settings"][0], run_sc),
-                                 robustness=summary, window=window, real=real),
-            f"brief_{result.driver}_{result.n_scenarios}.md", "text/markdown", type="tertiary",
-            icon=":material/description:", help="A one-page Markdown summary of this run to hand over.")
+        brief_text = brief.brief_markdown(result, dashboard.CIRCUITS[run["settings"][0]], team=teams[result.driver],
+                                          sc_factor=run_sc, sc_chance=sc_chances(run["settings"][0], run_sc),
+                                          robustness=summary, window=window, real=real)
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.download_button(
+                "Download brief", brief_text,
+                f"brief_{result.driver}_{result.n_scenarios}.md", "text/markdown", type="tertiary",
+                icon=":material/description:", help="A one-page Markdown summary of this run to hand over.")
+            with st.popover("Preview brief", type="tertiary", icon=":material/visibility:",
+                            help="Read the brief here before downloading it."):
+                st.markdown(brief_text)
 
     # ---------------------------------------------------------------- top 5
 

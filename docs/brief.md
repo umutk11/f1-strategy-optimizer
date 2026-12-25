@@ -1,7 +1,7 @@
 # Strategy brief
 
 `python -m src.brief --driver LEC` (from the stored outputs) or **Download brief** at the foot of the dashboard's
-recommendation card (from the run on screen).
+recommendation card (from the run on screen; **Preview brief** beside it shows it first).
 
 A one-page Markdown report a strategist can hand over. It says what the
 simulator recommends and how sure it is, in plain words and with the same

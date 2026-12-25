@@ -45,12 +45,15 @@ TEAM_COLOURS = {
 PERIOD_STYLE = {"sc": ("#F5B700", 0.30, "SC"), "vsc": ("#F5B700", 0.24, "VSC")}
 TARGET_COLOUR = ACCENT
 INK = "#1C1E24"   # the theme's text colour
-# wall time per race measured on the development machine (V8): one process
-# 0.147 s, a pool of 8 on a full run ~0.027 s; a pool costs ~5 s to start.
-# Throughput is flat from about 6 workers up (the hardware ceiling), so more
-# workers than that are no faster. A rough guide for the runtime hint only.
-SECONDS_PER_RACE = {1: 0.147, 8: 0.027}
-POOL_START_S = 5.0
+# wall time per race on the development machine since the V9 speed-ups
+# (V10 CLI runs of LEC, other jobs on the CPU): one process 0.087 s (10
+# scenarios); a pool of 8 ~0.0115 s, about flat with the scenario count
+# (0.012 s at 100, 0.011 s on the 1000-scenario run), plus ~3 s to start the
+# pool. Throughput is flat from about 6 workers up (the V8 hardware
+# ceiling), so more workers than that are no faster. A rough guide for the
+# runtime hint only.
+SECONDS_PER_RACE = {1: 0.087, 8: 0.0115}
+POOL_START_S = 3.0
 SATURATION_WORKERS = 6
 # near tie: a plan whose paired time gap to rank 1 is within NEAR_TIE_S
 # (practically the same race time) or within NEAR_TIE_SE paired standard
@@ -70,9 +73,14 @@ OPTIONAL_COLUMNS = {"time_gap_se": "± SE (s)", "scenarios": "Races", "reaction"
 # the robustness check (src.sensitivity): races per assumption when the app
 # runs it, short names for the chart, and the noise band (paired SEs)
 ROBUSTNESS_SCENARIOS = 30
-# reactive policies the V8 sweep adds at stage 2 (the SC/VSC rule on the best
-# base plan's other pit laps; 14 at Monza), for estimated_races
-SWEEP_POLICIES = 14
+# races of the Monza search's stages (136 candidates, V10 CLI runs), for
+# estimated_races: stage 1 136 x 10, stage 2 47 x 20, 15 refined plans x 30,
+# 60 reactive policies x 30 (42 + the V8 sweep's SC/VSC rule on the best
+# base plan's other pit laps), stage 3 34 x 60, then about 13 finalists on
+# every further seed (18 at 100 scenarios, 12.7 over the 1000-scenario run)
+STAGE_RACES_TO_30 = 1360 + 940 + 450 + 60 * 30
+STAGE_3_PLANS = 34
+FINALISTS = 13
 ROBUSTNESS_NOISE_SE = 2.0
 ASSUMPTION_NAMES = {
     "baseline": "As modelled", "sc_x0": "No Safety Car", "sc_x2": "Safety Car x2",
@@ -133,22 +141,20 @@ def candidate_count(setup, driver, start_compound=None, bounds=None):
 
 def estimated_races(n_candidates, n_scenarios):
     # Races of a staged search (optimizer.search), scaled from the Monza run
-    # of 136 candidates: 136 x 10, 47 x 20 (+15 refined, 42 reactive
-    # policies and ~14 more of the SC/VSC rule on the best plan's other pit
-    # laps (V8 sweep), all x 30), 23 x 60, then 10 finalists on the rest,
-    # plus the best policy and its base plan on up to 200 fresh seeds
-    # (optimizer.fresh_policy_gain). Policies run only past 30 scenarios.
-    # An approximate upper bound (the sequential stages drop some finalists
-    # early), for the runtime hint only.
+    # of 136 candidates (STAGE_RACES_TO_30 and below), plus the best policy
+    # and its base plan on up to 200 fresh seeds (optimizer.fresh_policy_gain).
+    # Refined plans and policies run only past 30 scenarios. Within ~1% of
+    # the measured 6,970 (100) and 18,570 (1000) races; for the runtime hint
+    # only (the sequential stages keep more or fewer finalists by the field).
     n = int(n_scenarios)
     if n <= 10:
         return n_candidates * n
     if n <= 30:
         races = 1360 + 47 * (n - 10)
     elif n <= 90:
-        races = 1360 + 940 + 450 + 1260 + SWEEP_POLICIES * 30 + 23 * (n - 30) + 2 * min(n, 200)
+        races = STAGE_RACES_TO_30 + STAGE_3_PLANS * (n - 30) + 2 * min(n, 200)
     else:
-        races = 5390 + SWEEP_POLICIES * 30 + 10 * (n - 90) + 2 * min(n, 200)
+        races = STAGE_RACES_TO_30 + STAGE_3_PLANS * 60 + FINALISTS * (n - 90) + 2 * min(n, 200)
     return int(round(races * n_candidates / 136))
 
 
