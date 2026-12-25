@@ -109,3 +109,12 @@ def test_real_lap_table_reads_the_processed_laps():
     table = real_lap_table(laps)
     assert table["lap_time"].tolist() == [92.0]
     assert table["green"].all()
+
+
+def test_geometric_traffic_rows_are_informational_only(card):
+    # V10 §2-3 counts sit beside the checks: no tolerance, never scored
+    from src.realism import GEOMETRY_METRICS
+    info = card.attrs["info"]
+    assert list(info.index) == list(GEOMETRY_METRICS.values())
+    assert info[["real", "sim", "seed sd"]].notna().all().all()
+    assert not set(info.index) & set(card.index)

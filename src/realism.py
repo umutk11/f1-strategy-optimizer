@@ -38,12 +38,21 @@ from src.race_simulator import (
     run_validation,
     summarise,
 )
+from src.overtake_data import add_expected_pace
+from src.pit_data import LAPS_PATH
+from src.traffic_geometry import geometric_pairs, race_summary
 
 REALISM_RACES = 40
 SEED = 0
 # seed blocks of the scorecard, far enough apart that their races do not overlap
 SEEDS = (0, 1000, 2000, 3000)
 EARLY_PASS_KEY = "passes, laps 1-19"
+MONZA_2024 = (2024, 16)
+# informational rows (V10 §2-3 geometric traffic counts): no tolerance, not checks
+GEOMETRY_METRICS = {
+    "close_laps_per_car": "laps within 1 s of the car ahead per car (geometric)",
+    "faster_follower_laps_per_car": "faster-follower laps within 3 s per car (geometric)",
+}
 
 
 @dataclass(frozen=True)
@@ -143,6 +152,42 @@ def real_lap_table(laps):
     })
 
 
+def sim_geometry_laps(snapshots):
+    # simulated races in the pit_data lap layout traffic_geometry counts on:
+    # the car ahead is the car one position up at the timing line on the same
+    # lap count (equal laps_down); one race per scenario
+    s = snapshots[snapshots["status"].eq("RUNNING")].sort_values(["scenario_id", "lap", "position"])
+    lap_time = snapshots.sort_values(["scenario_id", "driver", "lap"]).groupby(
+        ["scenario_id", "driver"])["total_time"].diff().reindex(s.index)
+    by_lap = s.groupby(["scenario_id", "lap"])
+    same_lap = by_lap["laps_down"].shift().eq(s["laps_down"])
+    return pd.DataFrame({
+        "season": 0, "round": pd.factorize(s["scenario_id"])[0], "driver": s["driver"], "team": s["driver"],
+        "lap_number": s["lap"], "position": s["position"], "compound": s["compound"],
+        "tyre_life": s["tyre_age"], "lap_time_s": lap_time.where(s["lap"].gt(1), s["total_time"]),
+        "pit_in_raw": s["pit_in"].astype(bool), "pit_out_lap": s["pit_out"].astype(bool), "wet_lap": False,
+        "track_status": s["track_status"].astype(str).str.lower(),
+        "car_ahead": by_lap["driver"].shift().where(same_lap),
+        "gap_ahead": s["interval_to_ahead"].where(same_lap),
+    }).reset_index(drop=True)
+
+
+def geometry_metrics(laps):
+    pairs = geometric_pairs(add_expected_pace(laps))
+    summary = race_summary(pairs)
+    return {label: summary[key] for key, label in GEOMETRY_METRICS.items()}
+
+
+def real_geometry_metrics():
+    laps = pd.read_csv(LAPS_PATH)
+    return geometry_metrics(laps[laps["season"].eq(MONZA_2024[0]) & laps["round"].eq(MONZA_2024[1])])
+
+
+def info_rows(sims, observed):
+    rows = rows_of([Check(m, np.nan) for m in GEOMETRY_METRICS.values()], sims, observed)
+    return rows.drop(columns=["tolerance", "ok", "known_gap"])
+
+
 def lap_metrics(table):
     racing = table[table["green"] & (table["lap"] > 1)]
     clean = racing[~racing["pit_in"] & ~racing["pit_out"]]["lap_time"]
@@ -199,6 +244,7 @@ def seed_metrics(setup, official, real_times, n_races, seed):
     summary, _ = summarise(records)
     errors = time_errors(summary.pop("times"), real_times)
     return {**lap_metrics(lap_table(snapshots)), **race_metrics(summary),
+            **geometry_metrics(sim_geometry_laps(snapshots)),
             "race time bias, lead-lap drivers, s": float(errors.mean()),
             "race time MAE, lead-lap drivers, s": float(np.abs(errors).mean())}
 
@@ -232,7 +278,10 @@ def scorecard(n_races=REALISM_RACES, seeds=SEEDS, laps=None, results=None, setup
     # the real race against itself: no race time error
     observed = {**lap_metrics(real_lap_table(laps[laps["Driver"].isin(drivers)])), **race_metrics(real),
                 "race time bias, lead-lap drivers, s": 0.0, "race time MAE, lead-lap drivers, s": 0.0}
-    return rows_of(CHECKS, sims, observed)
+    card = rows_of(CHECKS, sims, observed)
+    # informational only: kept beside the checks, never scored
+    card.attrs["info"] = info_rows(sims, real_geometry_metrics())
+    return card
 
 
 def sc_seed_summary(setup, official, n_races, seed):
@@ -264,6 +313,8 @@ def main():
           f"SC/VSC per seed vs the 2023-24 dry races ({time.perf_counter() - started:.1f} s)\n")
     with pd.option_context("display.width", 200, "display.float_format", "{:.2f}".format):
         print(card.to_string())
+        print("\nInformational (no tolerance):")
+        print(card.attrs["info"].to_string())
         print()
         print(sc_card.to_string())
     card = pd.concat([card, sc_card])
