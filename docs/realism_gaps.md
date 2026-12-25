@@ -406,3 +406,256 @@ The ramp is the largest out-of-sample gain of the pass model found so far, bigge
 - **Race-time bias:** traffic only (§1). The clearest mechanisms are more encounters after the stops (§7, §10) and a pass chance that does not fall with the time behind the same car (§7, §9).
 - **Late first stop:** the linear tyre curve (§3, §5). Only data on the Medium past 21 laps could move it; the race laps do not hold them.
 - **Next step:** one pass-model refit with the rejoin term (§10) and the duration term (§9) together, the rejoin term also in the rejoin projection, the pit model's rejoin terms refitted, judged on the 16-seed mean (se ≈ 0.22 s). The realism test should average several seeds, since one 40-race seed has a 0.89 s sd.
+
+# V10: the next pass-model refit
+
+## 1. Rejoin ramp and battle duration together (not adopted)
+
+The V9 §11 next step: one pass-model refit with both terms of V9 §8–10, the attacker's rejoin ramp `max(0, 1 − (laps since its out-lap − 1) / 5)` (within `REJOIN_FOLLOW_LAPS`) and the battle duration `min(laps already behind the same car within 3 s, 5) / 5`, fitted on the pooled battles (`python -m src.overtake_model`, circuit prior sd 0.5). The simulator counts the duration per attacker in `resolve_traffic`, as the battle data does. The rejoin projection (`rejoin.passes`) gets the stopping car's ramp on horizon lap k and k − 1 laps behind its holder, and the field cars' ramps. The pit decision model is refitted on the new rejoin state with its own fitting code. Scratch scripts again; the prototype is kept on the local branch `v10-combined-terms-proto`.
+
+**Pass model, held-out log loss** (race-grouped 5-fold / 2023 → 2024 / 2024 → 2023 / fitted without Monza, scored on Monza 2024 / 2023):
+
+| Pass model | 5-fold | 2023 → 2024 | 2024 → 2023 | Monza 2024 | Monza 2023 |
+|---|---|---|---|---|---|
+| current | 0.14079 | 0.13560 | 0.14432 | 0.09522 | 0.15839 |
+| rejoin ramp | 0.13567 | 0.13055 | 0.14036 | **0.09140** | 0.15544 |
+| duration | 0.13686 | 0.13169 | 0.14281 | 0.09696 | 0.15344 |
+| **both** | **0.13407** | **0.12904** | **0.14015** | 0.09324 | **0.15273** |
+
+Both terms together are the best pass model so far, in every split but Monza 2024 (where the ramp alone is better, and both still beat the current model). Refit on all races: rejoin +1.307 (se 0.16), duration −0.728 (se 0.13; −1.056 alone), intercept 0.586, pace 1.292, tyre age 0.537, Monza factor 0.893. The terms share the post-stop laps, so each is smaller than alone.
+
+**Pit decision model, held-out race log-likelihood** (minus, per lap, race tyre life integrated out; 5-fold / 2023 → 2024 / 2024 → 2023; the current model 0.091419 / 0.090962 / 0.092396):
+
+| Rejoin projection | pass model | 5-fold | 2023 → 2024 | 2024 → 2023 |
+|---|---|---|---|---|
+| A: ramp and duration in the projection | both | 0.091478 | 0.090990 | **0.092260** |
+| — duration left at 0 | both | 0.091563 | 0.090980 | 0.092278 |
+| B: duration only (no ramp in the projection) | both | **0.091374** | **0.090913** | 0.092383 |
+| C: ramp in the projection | ramp | 0.091599 | 0.090975 | 0.092479 |
+| D: no ramp in the projection | ramp | 0.091418 | 0.091100 | 0.092431 |
+
+The differences are about 1e-4 per lap, at the noise of the fit. Only B is better in all three splits. With the ramp in the projection (A, C) the 5-fold fit gets slightly worse: the projection then predicts more post-stop passes than the stop decisions reflect. The refitted rejoin coefficients move little (A: positions lost −0.045, traffic cost −0.181, clear air +0.140; current −0.045 / −0.160 / +0.098).
+
+**Scorecard, 16 seeds × 40 green races** (seeds 0–15000; mean ± se over seeds; the bias also as the paired difference to the current model on the same seeds):
+
+| Model | bias, s | paired Δ bias (se) | seeds ≥ 5 s | MAE, s | passes | early passes | front-6 close laps | first stop | 1-stop % | faster-follower laps per car* |
+|---|---|---|---|---|---|---|---|---|---|---|
+| current | **4.31** ± 0.22 | — | 3 | 7.67 ± 0.17 | 31.5 ± 0.2 | 11.4 ± 0.1 | 72.0 ± 0.5 | 18.4 ± 0.1 | 46.2 | 5.20 |
+| A (both, full projection) | 4.68 ± 0.21 | **+0.37 (0.17)** | 7 | 8.05 ± 0.18 | 32.4 ± 0.3 | 11.9 ± 0.2 | 72.4 ± 0.8 | 18.6 ± 0.2 | 46.6 | 5.08 |
+| B (both, projection without the ramp) | 4.63 ± 0.18 | +0.32 (0.17) | 6 | 7.89 ± 0.17 | 32.2 ± 0.3 | 11.8 ± 0.2 | 72.6 ± 0.6 | 18.5 ± 0.1 | 46.4 | 5.16 |
+| C (ramp only, full projection) | 4.41 ± 0.21 | +0.10 (0.17) | 4 | 7.90 ± 0.20 | 32.0 ± 0.3 | 11.4 ± 0.1 | 72.4 ± 0.5 | 18.5 ± 0.1 | 46.9 | — |
+| D (ramp only, projection without it) | 4.37 ± 0.23 | +0.06 (0.14) | 5 | 7.69 ± 0.17 | 32.0 ± 0.2 | 11.4 ± 0.1 | 73.0 ± 0.4 | 18.5 ± 0.1 | 46.0 | — |
+
+\* As in V9 §9 (battle rows < 3 s with the follower 0.3–1.0 s/lap faster, per car with a battle row, simulated battles through `build_battles`), seeds 0–3000 only. On the scorecard's four seeds (0–3000, `realism.SEEDS`) the bias is 4.06 (current), 4.53 (A), 4.13 (B), 4.45 (C), 4.42 (D).
+
+- **The bias gets worse with the duration term, as in V9 §9.** With both terms the 16-seed bias rises by 0.37 s (2.2 paired se), and 7 of 16 seeds reach 5 s. Passes rise by about 1 per race and early passes by 0.5, while the faster-follower laps fall only from 5.20 to 5.08 per car. The ramp does not offset what the duration term adds to close battles.
+- **The ramp alone stays neutral.** Refitting the pit model with the ramp in the projection (C) or not (D) leaves the bias within one paired se of the current model (+0.10 / +0.06 s). That is no gain, and the pit model's held-out fit gets slightly worse in C and is mixed in D.
+- **Not adopted.** No variant meets the rule: held-out pass and pit fits not worse, and the 16-seed mean bias no worse than 4.31 s. The pass model with both terms is the better model of the real battles. Its simulator cost again comes from the duration term lengthening close battles in a field that already runs too close (V9 §1, §9). The order stays as V9 §9 put it: the encounter excess (the closer field) has to be fixed first. The model, the golden hashes and the three known gaps are unchanged.
+
+## 2. Why the simulated rejoin looked closer to the car ahead (diagnosed: a measurement artefact)
+
+V9 §10 and V10 §1 rest on one finding: after a stop the simulated car rejoins within 3 s of the car ahead 32.4% of the time, against 18.6% pooled (Monza 2024 23.3%, Monza 2023 4.0%). Five causes were tested (pit-loss spread, a more bunched field, out-lap spread, clustered stop laps, the pit model choosing traffic more often than real teams). None holds, because the gap itself is not there. Sim: 16 seeds (0–15000) × 40 green races unless stated otherwise. Real: the lap data, Monza 2024, Monza 2023 and the pooled races. Scratch scripts again (not in the repo).
+
+**The old number was a filtered count.** It counted battle rows with tyre life 2 after lap 3, per green out-lap. Two filters act on the real data only, or much more on it:
+
+- **Tyre life 2 means a new set.** Real tyre life counts earlier use, so a stop onto a used set has tyre life 3 or more on its first racing lap. 22% of the pooled green out-laps are onto used sets (Monza 2024 23%, Monza 2023 **64%**). Simulated stops are always onto new sets. Counting by laps since the out-lap instead gives pooled 0.231, Monza 2024 0.300, Monza 2023 0.240, sim seed 0 0.324.
+- **Battle rows cover fewer real close pairs.** Of the rejoins that end the out-lap within 3 s of the car ahead, the battle filters drop the real rows more often. Expected pace unknown: pooled 28.1%, sim 8–11%. Incident lap: 11.6% vs 5.7–6.8%. Opponent on an in-lap or out-lap: 13.0% vs 6.8–9.1%. Wet lap or compound: 9.1% vs 0. Over all green racing pairs < 3 s, battle rows cover **78%** of the pooled pairs (Monza 2024 98%, Monza 2023 66%) and **91%** of the simulated ones (seed 0). The gap is mostly expected pace unknown (pooled 23.8%, sim 9.0%).
+
+**The rejoin geometry, same definition on both.** Race time rebuilt from the lap times (a missing lap filled from the next lap's gap to the car ahead). The gap is the stopping car's time at the end of its out-lap minus the time of the car directly ahead on the same lap count. Stops with green or yellow on laps L−3…L+3 and at least 5 laps left. Real: 41 dry races, 996 stops. Sim: 640 races, 18,075 stops. The sim column is the mean over the 16 seeds (se over seeds in brackets).
+
+| | sim (se) | Monza 2024 | Monza 2023 | pooled |
+|---|---|---|---|---|
+| rejoin within 3 s of the car ahead | **0.386** (0.002) | 0.345 | 0.400 | **0.382** (race-clustered se 0.022) |
+| — within 1 s | 0.157 | 0.207 | 0.120 | 0.161 |
+| median rejoin gap, s | 4.38 | 5.45 | 5.41 | 4.42 |
+| all green out-laps, end of out-lap within 3 s (no window filter; sim seeds 0–3000) | 0.368–0.396 | 0.300 | 0.400 | 0.384 |
+
+The simulated rejoin is not closer than the real one. The five candidates, measured anyway:
+
+| Candidate | measure | sim | Monza 2024 | Monza 2023 | pooled |
+|---|---|---|---|---|---|
+| (1) pit loss too narrow | in-lap + out-lap − 2 × own clean lap, robust sd (IQR / 1.349) around the race median, s | 1.11 | 1.12 | 0.87 | 1.34 |
+| (2) field more bunched | share of neighbour gaps < 1 s / < 3 s, end of laps 15–35 | 0.196 / 0.530 | 0.172 / 0.495 | 0.222 / 0.619 | 0.205 / 0.584 |
+| | cars per second 21–27 s behind each car (where a stop rejoins) | 0.197 | 0.203 | 0.218 | 0.183 |
+| (3) out-lap too uniform | out-lap − own clean lap, robust sd, s | 0.70 | 0.84 | 0.68 | 0.99 |
+| (4) stops clustered | other cars stopping within ±1 lap of a stop | 2.84 | 2.76 | 2.64 | 3.19 |
+| | share of < 3 s rejoins behind a car on a set ≤ 3 laps old | 0.254 | 0.200 | 0.200 | 0.305 |
+| (5) real teams avoid traffic more | actual minus the share with the rejoin time moved by −5…+5 s on the same lap | −0.003 (0.003) | — | — | −0.029 (0.015) |
+| | actual minus the share stopping 1–3 laps earlier or later, field as it ran | −0.007 (0.003) | −0.040 | +0.007 | +0.017 (0.019) |
+
+- **(1) and (3) rejected.** The pit-loss and out-lap spreads match Monza 2024 (the pooled spreads are 0.2–0.3 s wider, measured on other pit lanes). The raw pit-loss sd is larger in the real data (6.26 s pooled, 4.02 s Monza 2024, sim 3.33 s), but that is outliers (slow stops, damage). The robust spreads match, and the landing share does not depend on them unless stops are chosen for a gap (5).
+- **(2) rejected.** The simulated field is not more bunched mid-race. Close neighbours are as common or rarer than in the pooled races, and the car density where a stop rejoins (0.197 cars/s) lies between Monza 2024 and Monza 2023.
+- **(4) rejected.** Simulated stops cluster slightly less than real ones, and a smaller share of the close rejoins are behind another car that has just stopped.
+- **(5) not supported.** The two selection measures for the real stops point opposite ways (−0.029 ± 0.015 by moving the rejoin time, +0.017 ± 0.019 by moving the stop lap), and both are within two se of zero. Real stops do not avoid traffic measurably more than the simulated ones. The pit model's rejoin projection weight is not shown to be too weak.
+
+**The other post-stop counts.** Measured by laps since the out-lap (1–5) instead of tyre life, battle rows < 3 s with the follower 0.3–1.0 s/lap faster are 0.48 per green out-lap in the sim (seeds 0–3000: 0.513 / 0.475 / 0.470 / 0.479) and 0.44 pooled (Monza 2024 0.17, Monza 2023 0.40). That excess is about 10%, inside the 91% / 78% coverage difference, not the 19.6 vs 10.5 of V9 §10. The pass rate within 1 s on those laps is 0.35 in the sim (0.346–0.360) and 0.37 pooled (Monza 2024 0.385, Monza 2023 0.375).
+
+**Reading.**
+
+- **There is no encounter excess after the stops.** The 32.4% against 18.6% came from counting real rejoins through tyre life 2, which misses the stops onto used sets, and through battle rows, which cover 78% of the real close pairs and 91% of the simulated ones. With one definition on both sides the sim rejoins in traffic as often as the real field (0.386 vs 0.382).
+- **The same coverage gap affects every per-race battle-row count against the pooled races.** These include the faster-follower laps per car (V9 §6: 5.20 vs 4.06) and the laps < 1 s per car. Monza 2024, the target race, is covered at 98% and is not affected.
+- **What this changes.** V9 §9–10 and V10 §1 explained the bias cost of the duration term as "close battles lengthened in a field that already runs too close". The too-close field at the rejoin was an artefact, so that explanation no longer holds. The rejoin ramp's out-of-sample gain is still real: it is fitted on real battle rows only, so no comparison with the sim enters it. It is not a reason to change the rejoin model.
+- **Recommended next step.** Fix the measurement before any model change. Count post-stop states by laps since the out-lap, never by tyre life. Compare sim and real counts only on matched coverage: rebuild the real counts from laps (as here), or apply each real race's expected-pace coverage to the simulated battle rows. With that done, rerun the V10 §1 diagnosis of the duration term: where the extra simulated time comes from in close battles, on Monza 2024 and on coverage-matched pooled counts. No model change in this round; the golden hashes and the three known gaps are unchanged.
+
+## 3. The V9 §6–7 comparisons on matched coverage (measured; no model change)
+
+V10 §2 found that battle rows cover 78% of the pooled green pairs within 3 s and 91% of the simulated ones. This section reruns the headline numbers of V9 §6–7 on one geometric definition for both sides. **Geometric pairs:** every lap a car starts within 3 s of the car directly ahead on the same lap, lap index > 1, both cars green, no in-lap or out-lap for either car, both laps dry and timed. Unlike battle rows, there is no expected-pace filter and no incident filter. **Pace advantage:** the same per-race clean-air fit (`add_expected_pace`). Where it has no pace for a driver or compound, the same fit is used on every racing lap with no minimum lap counts. **Duration:** consecutive geometric laps behind the same car. Sim: 16 seeds (0–15000) × 40 green races, `v10rj/laps_<seed>`; mean (se over seeds). Real: pooled (44 races with geometric pairs), Monza 2024, Monza 2023. Per car = per race / 20, as in V9 §6. Scratch scripts again (not in the repo).
+
+| Per car per race | sim, battle rows | sim, geometric | Monza 2024 battle / geometric | Monza 2023 battle / geometric | pooled battle / geometric |
+|---|---|---|---|---|---|
+| coverage (battle rows < 3 s / geometric pairs) | 0.908 | — | 0.979 | 0.675 | 0.782 |
+| (a) laps 0.3–1.0 s/lap faster within 3 s | 4.88 (0.06) | **5.27** (0.06) | 2.50 / **2.65** | 3.10 / 4.05 | 4.15 / **5.05** |
+| — the battle-row share × the geometric pair count | — | 5.38 | 2.55 | 4.59 | 5.31 |
+| (b) laps < 1 s | 9.30 (0.04) | **10.32** (0.04) | 8.60 / **9.00** | 7.85 / 13.90 | 7.22 / **9.85** |
+| faster-follower episodes per race / mean length | — | 20.9 / 5.03 | 20 / 2.65 | 15 / 5.33 | 24.6 / 4.14 |
+| — those ended by a pass, mean length | — | **4.51** | 2.38 | 5.43 | **3.12** |
+
+V9 §6 used seed 0 only (5.20 laps per car on battle rows). The 16-seed mean is 4.88, so seed 0 sits high. With the pace fit on traffic laps for every row (no clean-air fit at all), (a) becomes sim 3.66, pooled 4.26 and Monza 2024 2.30. The level of (a) depends on the estimator, but the sim-versus-pooled order does not favour an excess under either estimator.
+
+**(c) Pass rate within 1 s, follower 0.3–1.0 s/lap faster, by laps already behind the same car** (geometric duration; 0, 1, …, 6+):
+
+| | 0 | 1 | 2 | 3 | 4 | 5 | 6+ |
+|---|---|---|---|---|---|---|---|
+| sim (16 seeds; n 6115 … 9092) | 0.191 | 0.146 | 0.148 | 0.138 | 0.134 | 0.122 | 0.128 |
+| pooled (n 488 … 490) | **0.258** | **0.280** | 0.203 | 0.200 | 0.136 | 0.116 | 0.094 |
+| pooled, race-clustered bootstrap se | 0.021 | 0.027 | 0.025 | 0.034 | 0.022 | 0.028 | 0.017 |
+| V9 §7, battle rows (pooled / sim seed 0) | 0.27 / 0.18 | 0.31 / 0.11 | 0.22 / 0.18 | 0.22 / 0.17 | 0.19 / 0.15 | 0.13 / 0.13 | 0.09 / 0.15 |
+
+Monza 2024 alone has 2–13 laps per cell and cannot rank the curve. On the first two laps the pass rate is 0.17 in the sim and 0.27 pooled. After 4+ laps it is 0.128 against 0.107. The duration of real battles is hardly touched by the coverage: on the real battle rows < 3 s, the V9 battle-row run differs from the geometric run on 5.5% of rows, and `min(run, 5)` (the duration term) on 3.1%.
+
+**Which V9 gaps survive.**
+
+- **(a) Faster-follower laps against pooled: gone.** The excess was 5.20 vs 4.06 (+28%) in V9. On matched coverage it is 5.27 vs 5.05 (+4%), within one seed sd. The same holds for the coverage-scaled count (5.38 vs 5.31). The pooled races lose 18% of these laps through the battle-row filters, and the sim loses 7%.
+- **(b) Laps < 1 s against pooled: mostly gone.** It was 9.25 vs 7.06 (+31%) in V9 and is now 10.32 vs 9.85 (+5%).
+- **Against Monza 2024: both survive, nearly unchanged.** Monza 2024 is covered at 98%. On geometric pairs the sim has 5.27 vs 2.65 faster-follower laps per car (2.0×) and 10.32 vs 9.00 laps < 1 s (+15%). Monza 2023, covered at 67%, now sits above the sim on laps < 1 s (13.9) and closer on (a) (4.05). The two Monza races bracket the sim, and Monza 2024 is the short-battle race of the pair (episodes 2.65 laps, against 5.33 at Monza 2023).
+- **(c) The duration curve: survives in full.** The real pass hazard is front-loaded (0.26–0.28 on the first two laps, 0.09 after 6+) on the geometric definition too. The simulated hazard is flatter (0.19 → 0.13). A pass ends a faster-follower episode after 4.51 laps in the sim, against 3.12 pooled (V9: 4.68 vs 3.29). This gap never depended on coverage.
+
+**The duration term's bias cost (V10 §1).** V9 §9 and V10 §1 explained it as the term lengthening close battles in a field that already runs too close. After V10 §2 (rejoin) and this section (whole race), the sim field is not too close against the pooled races: +4% faster-follower laps and +5% laps < 1 s. That explanation is gone. Only the Monza 2024 comparison still shows a closer field, and it is one race whose battles were unusually short. One explanation still stands, and it does not depend on coverage: V9 §8's selection effect. The sim's AR-level lap rank already makes its own hazard fall with duration (0.19 → 0.13 here). A duration coefficient fitted on the real rows on top of that makes the simulated hazard fall too fast after the first lap, which V9 §8 measured (0.25, 0.16, 0.19, 0.13, …). Pairs stay together longer, so close-battle time loss and passes per race both go up. The real battle-row duration is not a coverage artefact (3.1% of rows change), so the term's out-of-sample gain is real.
+
+**Next step.** Fit the duration term against the simulated hazard instead of on top of it: choose the coefficient so that the simulated curve (geometric definition, 16 seeds) matches the pooled curve above, which is indirect inference, as V9 §8 proposed. The target is the first-two-laps level (0.27) and the 6+ level (0.09). Then rerun the 16-seed bias with the paired difference. Use the geometric definition, not battle rows, for all future sim-versus-real per-race counts. Report Monza 2024 next to pooled, because the two can now disagree on field closeness. No model change in this round. The golden hashes and the three known gaps are unchanged.
+
+## 4. The duration coefficient by indirect inference (measured on the V10 §1 prototype; not adopted)
+
+V10 §3 proposed choosing the duration coefficient so that the *simulated* geometric duration curve matches the pooled curve, instead of fitting it on the real rows on top of the sim's own selection effect. This round runs that on a grid over the prototype of §1 (rejoin ramp and duration term, pass and pit models refitted, `PROJECTION_REJOIN_TERM` on). The grid is the `battle_laps` coefficient (0, −0.25, −0.5, −0.728 = the pooled fit, −1.0, −1.5) times a shift of the pass-model intercept (−0.1, 0, +0.1, +0.2), with no refit of the other coefficients or of the pit model. Each point runs 40 green races for each of the realism seeds 0, 1000, 2000 and 3000. The same races give the scorecard's race-time bias and the geometric curve of §3(c) (pass rate within 1 s, follower 0.3–1.0 s/lap faster, by laps behind the same car). The bias is a paired difference against the main model on the same seeds. The best points and the two references were rerun on 16 seeds (0 … 15000). The 16-seed runs reproduce §1: main 4.31 s and the pooled-fit prototype 4.68 s.
+
+Distance: χ² of sim minus pooled over the 7 bins, with the pooled race-clustered bootstrap se of §3 (the sim's own se is ≤ 0.006 at 16 seeds).
+
+**16 seeds** (paired bias se in brackets; real passes per race 32):
+
+| point | 0 | 1 | 2 | 3 | 4 | 5 | 6+ | χ² | χ² without lap 1 | passes/race | race time bias, s | vs main |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| main | 0.191 | 0.146 | 0.148 | 0.138 | 0.134 | 0.122 | 0.128 | 47.0 | 22.4 | 31.5 | 4.31 | — |
+| −0.728, +0 (§1) | 0.258 | 0.156 | 0.148 | 0.122 | 0.107 | 0.104 | 0.104 | 33.5 | 12.4 | 32.4 | 4.68 | +0.37 (0.17) |
+| −0.728, +0.2 | 0.262 | 0.168 | 0.167 | 0.143 | 0.122 | 0.108 | 0.115 | 24.1 | 6.9 | 35.0 | 4.57 | +0.26 (0.20) |
+| **−0.5, +0.2** | 0.257 | 0.172 | 0.175 | 0.152 | 0.139 | 0.120 | 0.131 | **24.0** | 8.0 | 36.2 | **4.13** | **−0.18 (0.16)** |
+| −0.25, +0 | 0.246 | 0.175 | 0.164 | 0.149 | 0.125 | 0.120 | 0.132 | 25.4 | 10.3 | 35.0 | 4.44 | +0.12 (0.17) |
+| 0, +0 | 0.242 | 0.174 | 0.170 | 0.158 | 0.154 | 0.150 | 0.150 | 32.3 | 16.8 | 36.2 | 4.15 | −0.16 (0.16) |
+| pooled | 0.258 | 0.280 | 0.203 | 0.200 | 0.136 | 0.116 | 0.094 | | | | | |
+
+On the 4-seed grid (24 points) the χ² ranks the same way. The best binomial-χ² points are −0.728/+0.2 (22.2), −0.25/+0 (23.0), −0.5/+0 and −0.728/+0.1 (25.0). The weakest are main (47.9) and −1.5 (52–72). The 4-seed paired bias of −0.5/+0.2 is +0.07 (0.30) and that of 0/+0 is −0.04 (0.19). No point lowers the 4-seed bias below main by more than its se.
+
+**Findings.**
+
+- **The prototype's lap-0 level is right in every variant.** All variants put the lap-0 rate at 0.24–0.26, against pooled 0.258 and main 0.191. The rejoin and refit already fix the level of a battle's first lap.
+- **The lap-1 bin cannot be fitted by any point.** The sim gives 0.15–0.18 against pooled 0.280 (z ≈ −4 everywhere). It is the largest χ² term at every point. In the sim the rate drops from lap 0 to lap 1, while the real rate rises. A monotone duration term cannot make that bump. The next candidate is something that differs on a battle's second lap. One option is DRS: a follower that closed within 1 s on lap 0 starts lap 1 inside the detection window.
+- **The coefficient is weakly identified once lap 1 is set aside.** Between −0.25 and −0.728 (with the intercept shifted to hold the level) the χ² changes by less than its noise (√14 ≈ 3.7). Coefficients −1.0 and −1.5 overshoot at 4+ laps. At 0 the tail is too flat (6+ at 0.150 vs 0.094).
+- **The pooled fit over-corrects, as V9 §8 predicted, but only slightly.** At −0.728 the 3–6+ bins sit at or below pooled. The bias cost comes mostly from the lower intercept: at the same −0.728, shifting the intercept +0.2 lowers the bias by 0.11 s.
+- **Best point: coefficient −0.5, intercept +0.2.** It has the best χ² (24.0 vs main 47.0) and a race-time bias of 4.13 s (paired −0.18, se 0.16, 16 seeds). It costs passes: 36.2 per race against real 32 and main 31.5 (tolerance 10).
+
+**Not adopted in this time-box.** The point is a hand shift of the intercept, not a refit, and the pit model was refitted with the pooled coefficients. The bias gain is about one se.
+
+**Next steps.**
+1. Refit the pass model with `battle_laps` fixed at −0.5 (offset). Let the intercept, pace and tyre terms absorb it, then refit the pit model. Check that the intercept lands near +0.2 by itself.
+2. Look for the lap-1 bump in the real battle rows (DRS detection on the second lap, lap-0 gap closing). If it has a mechanism, add it as its own term before any further duration tuning.
+3. Rerun 16 seeds, then the full realism scorecard and tests, then regenerate the golden hashes. Adopt only if the paired bias is ≤ 0 and passes per race stays within tolerance.
+
+## 5. The lap-1 bump in the real pass hazard (measured on real data; no model change)
+
+V10 §3 (c) found that the pooled real pass rate rises from battle lap 0 to lap 1 (0.258 → 0.280) while every simulated variant falls. This section asks which state explains it. Sample: the V10 §3 geometric rows, real pooled, start-of-lap gap < 1 s, follower 0.3–1.0 s/lap faster (2199 rows, 44 races). Sim: the same rows from the 16 seeds (34 004 rows). The previous-line gap comes from the processed laps (same car ahead at the previous line). Closing = previous-line gap − this line's gap (> 0 = the follower gained over the last lap). Scratch scripts `v10lap1/bump.py` and `v10lap1/sim.py` (not in the repo).
+
+**The bump is small and not significant on its own.** Lap 1 − lap 0 = +0.023 (race-clustered bootstrap se 0.027). It has the same sign and size in both seasons (2023: 0.278 → 0.302; 2024: 0.233 → 0.256). Monza 2024 (6–8 rows per cell) and Monza 2023 (6–7) cannot show or reject it. What is significant is the sim-versus-real gap at lap 1 (0.146 vs 0.280). The question is why real lap 1 stays high.
+
+**(1) Lap 1 mixes two cohorts.** Split by the gap at the start of the battle's lap 0:
+
+| pass rate (n) by laps behind the same car | 0 | 1 | 2 | 3 | 4 | 5 | 6+ |
+|---|---|---|---|---|---|---|---|
+| real, lap 0 started < 1 s | 0.258 (488) | 0.219 (279) | 0.122 | 0.109 | 0.056 | 0.075 | 0.058 |
+| real, lap 0 started 1–3 s (first lap under 1 s at lap 1 or later) | — | **0.455** (99) | 0.336 | 0.317 | 0.221 | 0.167 | 0.148 |
+| sim, lap 0 started < 1 s | 0.191 | 0.109 | 0.093 | 0.100 | 0.094 | 0.101 | 0.111 |
+| sim, lap 0 started 1–3 s | — | 0.258 | 0.228 | 0.181 | 0.173 | 0.143 | 0.145 |
+
+Each cohort's own curve falls. The pooled curve bumps because lap 1 adds the cars that have just closed under 1 s, the first DRS lap after a lap of closing, and they pass at 0.46. The same cohort share is in the sim (26% of the lap-1 rows real, 24% sim), so the composition is not what the sim misses. On lap 1 the previous line is the same car 1–3 s back in 25% of the rows, passing at 0.473, against 0.218 for those already < 1 s. On lap 0, 80% of the rows had another car ahead (or none) at the previous line (pass rate 0.290). Those are new pairs after a pass or a pit stop, already inside 1 s.
+
+**Laps already within 1 s of the same car** (`d1run`: consecutive geometric laps under 1 s, 0 = first lap under 1 s) has no bump:
+
+| | 0 | 1 | 2 | 3 | 4 | 5+ |
+|---|---|---|---|---|---|---|
+| real | 0.257 (849) | 0.242 (463) | 0.139 | 0.123 | 0.096 | 0.072 |
+| sim (16 seeds) | 0.186 | 0.149 | 0.116 | 0.108 | 0.106 | 0.104 |
+
+It falls in both seasons (2023: 0.290, 0.258, 0.123 for 0, 1, 2+; 2024: 0.217, 0.226, 0.092). The sim is short by 0.07–0.09 on the first two DRS laps and by 0.02–0.03 after.
+
+**(2) Gap and closing.** By the start-of-lap gap: 0.525 (≤ 0.3 s), 0.264 (0.3–0.5), 0.148 (0.5–0.7), 0.085 (0.7–1.0). The real mean gap hardly moves with duration (0.56 at lap 0, 0.59 at lap 1, 0.62 at 6+), so the gap alone does not carry the curve. Closing over the previous lap does:
+
+| closing over the previous lap | opening (< −0.1 s) | steady | 0.1–0.5 s | 0.5–1 s | > 1 s |
+|---|---|---|---|---|---|
+| real, all laps | 0.055 | 0.099 | 0.225 | 0.402 | 0.418 |
+| sim, all laps | 0.031 | 0.090 | 0.187 | 0.306 | 0.411 |
+| real, lap 1 (n 87 / 91 / 120 / 47 / 33) | 0.103 | 0.198 | 0.275 | 0.489 | 0.697 |
+| sim, lap 1 (share opening 39%) | 0.044 | 0.120 | 0.184 | 0.294 | 0.399 |
+
+The pass rate at a given closing is close to real on all laps. On lap 1 two things differ. (i) **Real pairs are still closing on lap 1:** mean closing 0.24 s (23% opening), against 0.12 s in the sim (39% opening). The real closing falls slowly with duration (0.24, 0.21, 0.16, 0.14, 0.10, 0.09 for laps 1–6+). The sim's falls at once (0.12, 0.16, 0.13, 0.10, …). After a lap-0 encounter the simulated follower falls back more often. (ii) Real lap-1 pass rates are higher within each closing bin too (0.49 vs 0.29 at 0.5–1 s). This is the same first-DRS-laps deficit as in `d1run`.
+
+**Real-data logit on these rows** (gap + pace advantage + the term; 10-fold race-grouped CV log-likelihood, higher is better):
+
+| term(s) added | in-sample ll | CV ll | coefficient |
+|---|---|---|---|
+| none | −945.2 | −955.3 | — |
+| laps within 3 s (`min(blaps, 5)`, the V9/V10 `battle_laps`) | −923.2 | −934.0 | −0.202 |
+| laps within 1 s (`min(d1run, 5)`) | −899.6 | **−909.5** | −0.348 |
+| `battle_laps` + first lap under 1 s | −917.7 | −929.2 | −0.123, +0.498 |
+| closing (clipped −1…2 s) only | −906.5 | −916.4 | +1.272 |
+| `d1run` + closing | −889.5 | **−900.4** | −0.272, +0.778 |
+
+No fitted model reproduces lap 1 > lap 0 by `blaps` (the `d1run` fit gives 0.301, 0.237, 0.194, …). This fits a bump that is within its se.
+
+**Conclusion.** The state behind the bump is **the first DRS laps of a pair**: the laps since the follower first got under 1 s of this car, not the laps since it got within 3 s. A battle that starts 1–3 s back spends lap 0 closing, and its first lap under 1 s is battle lap 1, where it passes at 0.46. Counted from the first lap under 1 s, the real hazard falls in both seasons with no bump. As a duration term this count beats `battle_laps` by 24.5 CV log-likelihood units. Closing over the last lap is a second, partly separate signal (+9 more). The current pass model has neither. `drs_available` is a per-lap state with no memory, and the V10 §1 prototype's `battle_laps` counts laps within 3 s, which mixes the two cohorts. The sim's lap-1 deficit has a second cause outside the pass model: simulated gaps open again after lap 0 (39% vs 23%), so the lap-time and dirty-air model loses the follower's momentum.
+
+**Recommended model term.** Replace `battle_laps` with `drs_laps = min(laps already under 1 s of the same defender, 5)` (−0.35 on these rows), and calibrate it by indirect inference against the real `d1run` curve above (0.257, 0.242, 0.139, 0.123, 0.096, 0.072), not the `blaps` curve. The simulator needs a per-pair counter that resets when the defender changes or the gap goes ≥ 1 s. Optional: `closing_s` (previous-line gap − gap, clipped −1…2 s; +0.78 with `drs_laps`). The sim already produces the previous-line gap. Fit it only after the lap-time model's lap-1 reopening (39% vs 23%) is diagnosed, because the term would otherwise absorb that gap. No model change in this round. The golden hashes and the three known gaps are unchanged.
+
+## 6. Why the simulated follower drops back after its first lap under 1 s (measured; no model change)
+
+V10 §5 found that on battle lap 1 real followers are still closing (mean closing over lap 0: 0.24 s, gap opens by > 0.1 s on 23% of rows) while simulated ones fall back (0.13 s, 39%). The pass rate at a given closing is close to real, so the cause is in the lap-time side. This section splits the simulated follower's lap on lap 0 into its parts. Sample: the V10 §3 geometric rows (real pooled, 44 races; sim the first 4 of the 16 seeds), follower 0.3–1.0 s/lap faster, green laps with no pit lap for either car, same car ahead at the next line. A row's `lap_time_s` is the lap that starts at its gap (corr. of the gap change with the two lap times 0.97 real, 1.00 sim). Scratch scripts `v10drop/a.py`–`e.py` (not in the repo).
+
+**Where the difference sits.** The lap-1 rows of §5 split by the gap at the start of lap 0:
+
+| lap-0 start gap | real share | sim share | real closing (opens) | sim closing (opens) |
+|---|---|---|---|---|
+| ≤ 0.5 s | 0.270 | 0.386 | −0.131 (0.56) | −0.266 (0.80) |
+| 0.5–1 s | 0.484 | 0.369 | 0.125 (0.16) | 0.103 (0.21) |
+| 1–1.5 s | 0.146 | 0.145 | 0.539 | 0.495 |
+| 1.5–2 s | 0.071 | 0.066 | 1.154 | 0.998 |
+| 2–3 s | 0.029 | 0.034 | 1.847 | 1.610 |
+
+With the real mix and the sim's closing per row the mean is 0.168 (sim 0.128, real 0.240): about two thirds of the shortfall is within the bins, one third is that the sim has more pairs born under 0.5 s (39% vs 27%; on all battle laps 0–1 under 1 s, 10.7% of the sim rows start ≤ 0.25 s against 4.6% real). The within-bin part is almost all in the ≤ 0.5 s bin, where the simulated follower gives back twice as much.
+
+**(1) The follow / dirty-air loss is not the cause.** At Monza `circuit_follow_params` gives dirty air 0.379 s nose to tail (fading to 0 at 1 s), slipstream 0.043 s (to 2.5 s) and follow share 0.941. For a car 0.6 s faster with a clean defender that is a gap change of +0.23 s/lap at 0.3 s, +0.12 at 0.5, −0.01 at 0.75 and −0.14 at 1.0: the model has a balance point near 0.7 s. Applied to the real rows' own inputs (gap, pace advantage, defender's actual loss), the same `follow_loss` predicts the real gap change well (battle laps 0–1, not passed):
+
+| start gap | real n | real gap change | `follow_loss` on real inputs | sim gap change | `follow_loss` on sim inputs (noise-free) |
+|---|---|---|---|---|---|
+| ≤ 0.25 | 25 | +0.324 | +0.241 | +0.364 | +0.271 |
+| 0.25–0.5 | 142 | +0.124 | +0.108 | +0.203 | +0.147 |
+| 0.5–0.75 | 208 | +0.030 | +0.054 | +0.077 | +0.039 |
+| 0.75–1.0 | 172 | −0.059 | −0.090 | −0.053 | −0.096 |
+
+The real residual has no sign pattern from 0.25 s up (+0.02, −0.04, +0.03). Lowering dirty air would not help: it fits the real rows. The sim's inputs differ a little (pace advantage 0.56 vs 0.62, defender loss at ≤ 0.5 s 0.30–0.54 vs 0.44–0.68: real defenders lose more when the attacker is close), worth +0.04 s at 0.25–0.5 and −0.01 at 0.5–0.75.
+
+**(2) The lap-noise persistence is not the cause.** The lag-1 correlation of the follower's lap residual (lap minus expected, battle rows < 3 s, same car) is 0.69 real and 0.61 sim, so the sim is somewhat less persistent, but there is no regression to the mean after a closing lap. On rows under 1 s whose previous lap closed by > 0.3 s the next gap change is +0.040 real and −0.037 sim (opens 52% vs 46%); after a steady or opening lap +0.007 real and +0.077 sim (47% vs 62%). The sim keeps closing after a fast lap at least as well as real; it falls back after the slow ones.
+
+**(3) The held-up floor is the main sim-side cause.** `behind()` puts a car that would cross the line less than 0.2 s (the lowest held-up quantile) behind the car ahead at a gap drawn from the whole held-up distribution (`FOLLOW_GAP_QUANTILES_S`, mean 0.597 s). A Monte Carlo of one lap on the sim rows (noise-free `follow_loss` plus Normal noise with sd 0.346 s at 1–1.5 s, scaled by `sqrt(1 − w²)` as the simulator does) reproduces the simulated gap change: +0.348, +0.204, +0.075, −0.065 for the four bins (observed +0.364, +0.203, +0.077, −0.053). The floor binds on 15.5%, 10.8%, 6.6% and 5.2% of these laps and adds +0.078, +0.058, +0.035 and +0.030 s/lap to the mean gap change; it raises the share that opens from 0.71 to 0.80 at 0.25–0.5 s. No real row can be clamped this way. Real next-line gaps under 0.2 s occur on 6.7% of the lap-0 rows that start ≤ 0.5 s; the sim has none. A car that the floor catches was by construction about to be within 0.2 s, closing fast, and is sent back to 0.6 s on average, which is the "drop back" seen on lap 1. The floor also explains part of the composition: it fills 0.2–0.6 s with cars that would have been closer, which is where the next lap's drop back is biggest.
+
+Variant (Monte Carlo only): place a clamped car uniformly in the two lowest held-up quantiles (0.20–0.34 s) instead of drawing from all of them. The gap change becomes +0.298, +0.168, +0.053, −0.082 (real +0.324, +0.124, +0.030, −0.059), about half of the sim-minus-real gap at 0.25–0.75 s, and the opening share at 0.25–0.5 s falls from 0.80 to 0.73.
+
+**Conclusion.** The simulated follower drops back after its first lap under 1 s mainly because of the held-up floor in `behind()`: a follower that would close inside 0.2 s is re-drawn at the median held-up gap, +0.03–0.08 s/lap on the mean gap change under 1 s and the extra pairs at 0.2–0.6 s. The follow / dirty-air loss fits the real gap change at every gap when fed real inputs, and the lap-noise process does not make the follower regress after a fast lap. The rest of the shortfall is input mix (slightly lower pace advantage and defender loss in close pairs, +0.04 s at 0.25–0.5 s) and more pairs that form under 0.5 s.
+
+**Recommendation.** Next round, change only the floor: when a non-passing car would cross within `FOLLOW_GAP_QUANTILES_S[0]` of the car ahead, place it at a gap drawn from the lower part of the held-up distribution (for example between the 5% and 15% levels, 0.20–0.34 s), or at `max(pre-floor gap, a draw conditional on being below the floor's quantile)`, so that a car that was already closing stays close. The full held-up distribution was measured on all held-up laps, most of which never needed the floor. Validate with the V10 §5 lap-1 closing (target 0.24 s, 23% opening), the `d1run` pass curve, the held-up gap quantiles at the line, and the golden hashes (they will change; rebaseline). Fit the `drs_laps` and `closing_s` terms of §5 only after this. No model change in this round; the golden hashes and the three known gaps are unchanged.

@@ -373,7 +373,7 @@ Grounded in the limitations above. Status after the V2 reactions work (spec `doc
 - **Wet races:** intermediate and wet tyres, crossover timing and weather.
 - **Red flags** with the free tyre change and the standing restart.
 - **Incidents:** crashes, DNFs, damage and SCs caused by simulated incidents; time penalties.
-- **Pass model refit (V9 lead):** add the rejoin pass term and the battle-duration term together, put the rejoin term in the rejoin projection, refit the pit model's rejoin terms, and judge it on many seeds ([`docs/realism_gaps.md`](docs/realism_gaps.md), V9 §9–10).
+- **Pass model refit (tested in V10, not adopted):** the rejoin pass term and the battle-duration term together are the best pass model out of sample, but in the simulator the 16-seed race-time bias rises from 4.31 to 4.68 s (paired +0.37 s, se 0.17), and the rejoin term alone is neutral. The closer field after the stops has to be fixed first ([`docs/realism_gaps.md`](docs/realism_gaps.md), V10 §1).
 - **Tyre model:** the out-lap warm-up (still inside the pit loss), less wear on SC laps, and a degradation model that is not linear (the Monza 2024 fit is 0.045–0.052 s/lap, which makes a late stop cheap).
 - **Soft tyres and more seasons** for the pace, driver-rating and SC models; more backtest races, including races with an SC.
 
