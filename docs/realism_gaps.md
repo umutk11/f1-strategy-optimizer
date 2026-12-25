@@ -399,3 +399,10 @@ The ramp is the largest out-of-sample gain of the pass model found so far, bigge
 - **Not adopted.** Seed 0 fails (5.36 s), and there is no bias gain to offset it. A complete version also needs the term in the rejoin projection and the pit model's rejoin terms refitted. That belongs with the next pass-model refit, together with the duration term of §9.
 
 **Reading.** The lap-1 excess of mismatched pairs is the Monza grid, not the start model. On 24 real grids the model matches the real starts within noise. Real starts sort less by pace than a full lap of it, and Monza 2024's lap 1 was a favourable draw. The rejoin excess has two parts: the closer field, which is the same state as the bias, and a pass-model misfit after the stop, now measured and fixed out of sample. Neither changes the race-time bias. **The bias criterion itself is noisy.** Over 16 seeds the current model's 40-race bias has sd 0.89 s, not 0.57, and it is ≥ 5 s on 3 of 16 seeds. So "< 5 s on each of 4 seeds" rejects a neutral change about half the time (1 − 0.81⁴ ≈ 0.57). A 16-seed mean (se about 0.22 s) would rank candidates. The model, the golden hashes and the three known gaps are unchanged.
+
+## 11. Where V9 leaves it
+
+- **Nothing in V9 changed the model.** Each candidate was better on one measure and worse or flat on the race-time bias, or failed the out-of-sample rule (§2, §8, §9, §10).
+- **Race-time bias:** traffic only (§1). The clearest mechanisms are more encounters after the stops (§7, §10) and a pass chance that does not fall with the time behind the same car (§7, §9).
+- **Late first stop:** the linear tyre curve (§3, §5). Only data on the Medium past 21 laps could move it; the race laps do not hold them.
+- **Next step:** one pass-model refit with the rejoin term (§10) and the duration term (§9) together, the rejoin term also in the rejoin projection, the pit model's rejoin terms refitted, judged on the 16-seed mean (se ≈ 0.22 s). The realism test should average several seeds, since one 40-race seed has a 0.89 s sd.
