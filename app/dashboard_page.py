@@ -403,8 +403,8 @@ def drivers_section(setup, driver, workers):
     teams = dict(zip(setup.grid["Abbreviation"], setup.grid["TeamName"]))
     options = dashboard.drivers(setup)
     table = dashboard.load_character()
-    st.markdown("Every driver carries seven traits beyond the car: start, tyre wear, attack, defence, consistency, "
-                "pace in traffic and mistakes. Each value comes from the 2023-24 data where it shows a signal and "
+    st.markdown("Every driver carries eight traits beyond the car: start, tyre wear, attack, defence, consistency, "
+                "pace in traffic, mistakes and stint length. Each value comes from the 2023-24 data where it shows a signal and "
                 "from web research on the 2024 season, inside the range the data allows. Below, what each driver "
                 "is known for, and what the traits do when the race is simulated.", width=760)
     if table is None:

@@ -854,6 +854,7 @@ CHARACTER_TRAITS = {
     "consistency_multiplier": ("Consistency", "lap_sd"),
     "follow_loss_s": ("In traffic", "traffic_loss"),
     "error_multiplier": ("Mistakes", "mistakes"),
+    "stint_length_multiplier": ("Stint length", "stop_tyre_life"),
 }
 # metric -> (comparison label, format, scale): the traits-on signature side by side
 COMPARE_METRICS = {
@@ -864,6 +865,8 @@ COMPARE_METRICS = {
     "pass_rate": ("Passes made per close battle (%)", "{:.1f}", 100.0),
     "concede_rate": ("Passes conceded per close battle (%)", "{:.1f}", 100.0),
     "traffic_loss": ("Time lost per held-up lap (s)", "{:.2f}", 1.0),
+    "first_stop_lap": ("Lap of the first stop", "{:.1f}", 1.0),
+    "stop_tyre_life": ("Tyre age at a stop (laps)", "{:.1f}", 1.0),
 }
 BASIS_TEXT = {"both": "data + research", "data": "data", "research": "research"}
 COMPARE_COLOURS = (ACCENT, INK)
@@ -902,7 +905,8 @@ def effect_text(row):
     if row["metric"] in ("pass_lift", "concede_lift"):
         return f"{100 * row['effect']:+.2f} pp ± {100 * row['se']:.2f} pass chance per battle"
     units = {"lap1_places": "places", "deg_slope": "s/lap", "lap_sd": "s", "mistakes": "per race vs the field",
-             "traffic_loss": "s per held-up lap"}
+             "traffic_loss": "s per held-up lap", "first_stop_lap": "laps (first stop)",
+             "stop_tyre_life": "laps of tyre age at a stop"}
     digits = {"deg_slope": 4, "lap_sd": 3, "traffic_loss": 3}.get(row["metric"], 2)
     return f"{row['effect']:+.{digits}f} ± {row['se']:.{digits}f} {units.get(row['metric'], '')}".rstrip()
 

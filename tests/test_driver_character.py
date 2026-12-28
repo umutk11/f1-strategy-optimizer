@@ -59,6 +59,21 @@ def snapshot_rows(driver, laps, pit_in=(), lap_time=lambda lap, age: 80.0, finis
     return rows
 
 
+def test_stop_sums_read_the_first_stop_lap_and_the_old_sets_age():
+    # as the simulator logs it: the stop lap's snapshot already shows the new
+    # set (age 0); AAA starts on a 2-lap-old set and stops after laps 15 and 30
+    rows = []
+    for driver, stops, start_age in (("AAA", (15, 30), 2), ("BBB", (20,), 0), ("CCC", (), 0)):
+        age = start_age
+        for lap in range(1, 41):
+            age = 0 if lap in stops else age + 1
+            rows.append({"driver": driver, "lap": lap, "tyre_age": age, "pit_in": lap in stops})
+    sums = dc.stop_sums(pd.DataFrame(rows))
+    assert sums.loc["AAA", "first_stop_sum"] == 15 and sums.loc["BBB", "first_stop_sum"] == 20
+    assert sums.loc["AAA", "stop_life_sum"] == 17 + 15 and sums.loc["AAA", "stops"] == 2
+    assert sums.loc["BBB", "stop_life_sum"] == 20 and "CCC" not in sums.index
+
+
 def test_clean_laps_drop_lap_one_pit_laps_and_laps_after_the_flag():
     snaps = pd.DataFrame(snapshot_rows("AAA", 12, pit_in=(5,), finished_after=10))
     laps = dc.clean_laps(snaps)
@@ -160,6 +175,16 @@ def test_expected_effects_follow_the_trait_units():
     assert expected["deg_slope"][0] == pytest.approx(0.0)
 
 
+def test_expected_stint_effect_is_the_factor_share_of_the_traits_off_stint():
+    traits = {"drivers": {"A": {**driver_traits.NEUTRAL, "stint_length_multiplier": 1.05}},
+              "errors": {"base_per_lap": 0.001, "mean_rate": 0.05}}
+    off = sums(races=np.array([10.0]), first_stop_sum=np.array([180.0]), first_stops=np.array([10.0]),
+               stop_life_sum=np.array([400.0]), stops=np.array([20.0]))
+    expected = dc.expected_effects(traits, ["A"], off)
+    assert expected["first_stop_lap"][0] == pytest.approx(0.05 * 18)
+    assert expected["stop_tyre_life"][0] == pytest.approx(0.05 * 20)
+
+
 # ---------------------------------------------------------------- the simulator
 
 @pytest.fixture(scope="module")
@@ -183,6 +208,8 @@ def test_race_sums_cover_the_grid(arms):
     # lap 1 only reorders the grid
     assert np.allclose(on[..., places].sum(axis=1), 0.0)
     assert (on[..., dc.SUM_COLUMNS.index("laps")] > 0).all()
+    # every car stops at least once (two-compound rule)
+    assert (on[..., dc.SUM_COLUMNS.index("first_stops")] == 1).all()
     # without traits there are no trait lifts
     assert not off[..., dc.SUM_COLUMNS.index("attack_lift")].any()
 

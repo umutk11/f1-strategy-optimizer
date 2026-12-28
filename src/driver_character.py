@@ -19,7 +19,9 @@ is summed per race:
   without the trait follows exactly; no race-path noise);
 - defence: passes conceded / battles, and the concede probability the
   defence trait added;
-- traffic: time lost on a held-up lap (<= held_up_gap_s behind, not passed).
+- traffic: time lost on a held-up lap (<= held_up_gap_s behind, not passed);
+- stint length: the lap of the first stop and the set's age at a stop (every
+  car is model-driven here, so the stint-length trait moves them all).
 
 The effect of a trait is the traits-on minus traits-off signature on the
 same seeds, with a bootstrap SE over seeds; the expected effect is what the
@@ -60,7 +62,7 @@ MIN_STINT_LAPS = 4
 # per driver and race, the sums every signature is built from
 SUM_COLUMNS = ["races", "places_gained", "sxy", "sxx", "ss_res", "dof", "mistakes", "laps",
                "attacks", "passes", "attack_lift", "attack_pq", "defences", "conceded", "defence_lift", "defence_pq",
-               "held_laps", "held_loss"]
+               "held_laps", "held_loss", "first_stop_sum", "first_stops", "stop_life_sum", "stops"]
 
 # metric -> (trait, label, unit)
 METRICS = {
@@ -73,6 +75,8 @@ METRICS = {
     "concede_rate": ("defence", "passes conceded per battle", "share"),
     "concede_lift": ("defence", "concede probability added by the trait", "share"),
     "traffic_loss": ("follow_loss_s", "time lost per held-up lap", "s"),
+    "first_stop_lap": ("stint_length_multiplier", "lap of the first stop", "lap"),
+    "stop_tyre_life": ("stint_length_multiplier", "set age at a stop", "laps"),
 }
 
 # effects measured against the field's mean effect
@@ -87,10 +91,12 @@ WORDS = {
     "consistency_multiplier": ("very consistent lap times", "erratic lap times"),
     "follow_loss_s": ("keeps its pace in traffic", "loses time in traffic"),
     "error_multiplier": ("rarely makes mistakes", "mistake-prone"),
+    "stint_length_multiplier": ("stretches its stints", "stops early"),
 }
 TRAIT_LABELS = {
     "start_s": "start", "degradation_multiplier": "tyre wear", "attack": "attack", "defence": "defence",
     "consistency_multiplier": "consistency", "follow_loss_s": "traffic", "error_multiplier": "mistakes",
+    "stint_length_multiplier": "stint length",
 }
 
 
@@ -171,6 +177,18 @@ def stint_fit(laps):
     return laps, mistake
 
 
+def stop_sums(snapshots):
+    # per driver: (first stop lap, number of first stops, sum of the set's
+    # age at its stops, number of stops); a snapshot of the stop lap already
+    # shows the new set, so the old set's age is the previous lap's + 1
+    s = snapshots.sort_values(["driver", "lap"])
+    age_before = s.groupby("driver")["tyre_age"].shift().add(1)
+    stops = s[s["pit_in"].astype(bool) & age_before.notna()].assign(life=age_before)
+    by = stops.groupby("driver")
+    return pd.DataFrame({"first_stop_sum": by["lap"].min(), "first_stops": 1.0,
+                         "stop_life_sum": by["life"].sum(), "stops": by.size()})
+
+
 def race_sums(result, grid_rank, held_up_gap_s=1.5, shifts=None):
     # one race's SUM_COLUMNS per driver (index: driver); shifts: rating_shifts
     # of the race's setup (None = no trait in the ratings)
@@ -189,6 +207,8 @@ def race_sums(result, grid_rank, held_up_gap_s=1.5, shifts=None):
     out["dof"] = groups.size() - 2 * groups["stint"].nunique()
     out["mistakes"] = laps[mistake].groupby("driver").size()
     out["laps"] = laps.groupby("driver").size()
+    stops = stop_sums(snapshots)
+    out[list(stops.columns)] = stops.reindex(drivers)
 
     log = result.overtake_log
     if len(log):
@@ -285,6 +305,8 @@ def metrics(totals):
             "concede_rate": c["conceded"] / c["defences"],
             "concede_lift": c["defence_lift"] / c["defences"],
             "traffic_loss": c["held_loss"] / c["held_laps"],
+            "first_stop_lap": c["first_stop_sum"] / c["first_stops"],
+            "stop_tyre_life": c["stop_life_sum"] / c["stops"],
         }
 
 
@@ -327,6 +349,10 @@ def expected_effects(traits, drivers, off_totals):
             "concede_rate": -value["defence"] * c["defence_pq"] / c["defences"],
             "concede_lift": -value["defence"] * c["defence_pq"] / c["defences"],
             "traffic_loss": value["follow_loss_s"],
+            # the factor is on the target tyre life, so at most the same
+            # share of the stint (the hazard also reads rivals, pace and SC)
+            "first_stop_lap": (value["stint_length_multiplier"] - 1) * base["first_stop_lap"],
+            "stop_tyre_life": (value["stint_length_multiplier"] - 1) * base["stop_tyre_life"],
         }
 
 

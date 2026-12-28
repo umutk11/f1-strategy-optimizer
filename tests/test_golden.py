@@ -32,6 +32,10 @@ coefficients to the 4th decimal).
 Recaptured for V12 (every hash): the per-driver traits (src.driver_traits,
 config/driver_traits.json) change every race. With DRIVER_TRAITS = False the
 V12 code reproduces every earlier hash.
+Recaptured for V13 stint length (the hashes whose stops moved): the drivers'
+stint_length_multiplier on the pit model's target tyre life. With the factor
+set to 1 the new code reproduces every earlier hash; the unchanged ones are
+races where no pit draw fell between the old and the new probability.
 """
 
 import hashlib
@@ -75,13 +79,13 @@ GOLDEN_RACES = {
     (2, "free"): ("9a9d2a280c99e2f5", "0f86dc797413346e", "8be67fe7200f6be0"),
     (2, "projection"): ("613f2aafe2029609", "ca374448d8ddec5e", "368f92e98eb9fd16"),
     (2, "stay_out"): ("613f2aafe2029609", "ca374448d8ddec5e", "368f92e98eb9fd16"),
-    (5, "free"): ("b1dd505a3992d372", "05d9cea38661300f", "1cee57fb38ad8bbb"),
-    (5, "projection"): ("f1df138135557701", "996935195ccfb838", "06798d11eb7b1a5f"),
-    (5, "stay_out"): ("a6973ad5a0f19e67", "d1af2b0c85904133", "50ea2d4423479c74"),
+    (5, "free"): ("df7edd71ea230df9", "95ddc839f20ae4de", "9eb3f745947b825c"),
+    (5, "projection"): ("5065c6b0773b6f92", "4022807f23885c45", "33a86693aaf9b0f2"),
+    (5, "stay_out"): ("9f163ea4d5c30f51", "f3933f92c6161480", "75aa4f241f547caa"),
 }
 # GOLDEN_RACES' races in the default replay mode (Monza 2024's own tyre life)
 GOLDEN_REPLAY_RACES = {
-    (0, "free"): ("d3b58fb3c0faaac1", "2bd665aa93e0bd11", "e87b393d985d2e9d"),
+    (0, "free"): ("aa6d01ab150c7d5d", "77965f469d010256", "d1e10d6d1f28d082"),
     (0, "projection"): ("7641d61cc3366fdd", "b8494c761738c357", "0c615d184f43c282"),
     (0, "stay_out"): ("7641d61cc3366fdd", "b8494c761738c357", "0c615d184f43c282"),
     (1, "free"): ("fd087b7a7bd387cb", "c5640bcd69e6fac9", "842d49f29dd6134e"),
@@ -101,17 +105,17 @@ GOLDEN_OTHER_RACES = {
     ("strategist", 0, "projection"): ("7c675985f84305bb", "1cf75e518bd7ba96", "460a287f240682f1"),
     ("strategist", 5, "free"): ("f554831fd08c90a0", "ade5d94ba7173a28", "c78ae6280495281d"),
     ("strategist", 5, "projection"): ("a5c1457332ec0509", "ae827d0ef13b0534", "4bcae74bf33a59ad"),
-    ("monza_2023", 0, "free"): ("652a0734afcefeaf", "cb23ed5a7a696809", "22a530ef6c43843d"),
-    ("monza_2023", 0, "projection"): ("6adc60da0c44e178", "74c64ea1ebe2602d", "f61cd701e58021fa"),
-    ("monza_2023", 5, "free"): ("2da9a33c67e020ac", "9068fc0d9dbf10b4", "765383ef0f1d58e3"),
+    ("monza_2023", 0, "free"): ("a05fc81faef0db98", "3a9925c3ad372a3f", "82544360db637f19"),
+    ("monza_2023", 0, "projection"): ("5782fed55483bd8b", "d37d3ac72ef16b5f", "026571fd1555ed8a"),
+    ("monza_2023", 5, "free"): ("d5d2fed3803d0d40", "7daf19c66c1609ae", "7e28e8c771fef787"),
     ("monza_2023", 5, "projection"): ("c792f759eaffe418", "27b7de00d68f7f9c", "a82639b8a7aa9955"),
 }
 # monte_carlo debug run of three_candidates, seed 0: table, scenarios, races
-GOLDEN_MC = ("933c277d6b5d69a1", "44b591ab664e6bdb", 30)
+GOLDEN_MC = ("7eab3b5416799c05", "a914d015c3b19130", 30)
 # optimizer.run_strategy of the projection policy on seeds 3 and 4 (exact floats)
 GOLDEN_STRATEGY_ROWS = [
-    {"seed": 3, "race_time": 4491.621821272571, "time_vs_field": -65.57250483562075, "position": 3,
-     "traffic_s": 19.386, "kind": "green", "valid": True},
+    {"seed": 3, "race_time": 4480.453925298817, "time_vs_field": -76.10633818499355, "position": 2,
+     "traffic_s": 8.221, "kind": "green", "valid": True},
     {"seed": 4, "race_time": 4581.728828546224, "time_vs_field": -61.48723693615739, "position": 1,
      "traffic_s": 5.408, "kind": "sc", "valid": True},
 ]

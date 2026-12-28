@@ -1,5 +1,5 @@
 {
-  "description": "V12 per-driver traits beyond the car for the Monza 2024 replay (src.driver_traits). Each value = data estimate (where docs/driver_traits_audit.md finds a supported or weak signal) + a research step (docs/driver_research_2024.md), clipped to the audit's range. Research step = rating (strong +1, average-strong +0.5, average 0, weak-average -0.5, weak -1) x confidence (H 1, M 0.5, L 0.25) x half the range on that side.",
+  "description": "V12 (+ V13 stint length) per-driver traits beyond the car for the Monza 2024 replay (src.driver_traits). Each value = data estimate (where docs/driver_traits_audit.md finds a supported or weak signal) + a research step (docs/driver_research_2024.md), clipped to the audit's range. Research step = rating (strong +1, average-strong +0.5, average 0, weak-average -0.5, weak -1) x confidence (H 1, M 0.5, L 0.25) x half the range on that side.",
   "units": {
     "start_s": "s added to the lap-1 time (negative = gains places); data_places = audit (c) shrunk places per start, x -0.61 s per place (start_order calibration: 1 s of lap-1 time = 1.63 places under the Monza start model); range +-0.4 s",
     "degradation_multiplier": "factor on the compound's degradation slope, centred on the race's mean tyre life; range 0.92-1.08",
@@ -7,7 +7,8 @@
     "defence": "driver's own defence part, logit; data at half weight; range +-0.2",
     "consistency_multiplier": "factor on driver_scale (car+driver lap noise); data already in driver_scale, so research only; range 0.9-1.1",
     "follow_loss_s": "s added to a held-up lap (<= 1.5 s behind, not passed); range +-0.03",
-    "error_multiplier": "factor on the base big-loss rate; range 0.7-1.5"
+    "error_multiplier": "factor on the base big-loss rate; range 0.7-1.5",
+    "stint_length_multiplier": "factor on the pit model's target tyre life (target_laps) for the driver's own model-driven stops: >1 runs longer stints; range 0.92-1.08 (+-1.4 laps on a Monza Medium, +-1.8 on a Hard): the 2023-24 team-mate stint audit finds no driver effect (docs/driver_traits_audit.md section 5) and bounds it at a per-driver sd of 0.039 (log, 95% upper), the range is 2 x that; research = the Tyre mgmt rating; values centred on the grid mean (raw mean 1.0115), so the field's stop timing is unchanged"
   },
   "errors": {
     "base_per_lap": 0.0015,
@@ -65,6 +66,11 @@
         "value": 1.0,
         "basis": "research",
         "research": "average M"
+      },
+      "stint_length_multiplier": {
+        "value": 1.0084,
+        "basis": "research",
+        "research": "strong M"
       }
     },
     "PER": {
@@ -104,6 +110,11 @@
         "value": 1.25,
         "basis": "research",
         "research": "weak H"
+      },
+      "stint_length_multiplier": {
+        "value": 0.9886,
+        "basis": "research",
+        "research": "average M"
       }
     },
     "NOR": {
@@ -143,6 +154,11 @@
         "value": 1.0,
         "basis": "research",
         "research": "average M"
+      },
+      "stint_length_multiplier": {
+        "value": 1.0084,
+        "basis": "research",
+        "research": "strong M"
       }
     },
     "PIA": {
@@ -182,6 +198,11 @@
         "value": 0.925,
         "basis": "research",
         "research": "strong M"
+      },
+      "stint_length_multiplier": {
+        "value": 0.9886,
+        "basis": "research",
+        "research": "average M"
       }
     },
     "LEC": {
@@ -220,6 +241,11 @@
         "value": 1.0,
         "basis": "research",
         "research": "average M"
+      },
+      "stint_length_multiplier": {
+        "value": 1.0084,
+        "basis": "research",
+        "research": "strong M"
       }
     },
     "SAI": {
@@ -258,6 +284,11 @@
         "value": 1.0,
         "basis": "research",
         "research": "average M"
+      },
+      "stint_length_multiplier": {
+        "value": 1.0084,
+        "basis": "research",
+        "research": "strong M"
       }
     },
     "HAM": {
@@ -296,6 +327,11 @@
         "value": 0.925,
         "basis": "research",
         "research": "strong M"
+      },
+      "stint_length_multiplier": {
+        "value": 1.0282,
+        "basis": "research",
+        "research": "strong H"
       }
     },
     "RUS": {
@@ -335,6 +371,11 @@
         "value": 0.925,
         "basis": "research",
         "research": "strong M"
+      },
+      "stint_length_multiplier": {
+        "value": 0.9886,
+        "basis": "research",
+        "research": "average M"
       }
     },
     "ALO": {
@@ -371,6 +412,11 @@
       },
       "error_multiplier": {
         "value": 0.925,
+        "basis": "research",
+        "research": "strong M"
+      },
+      "stint_length_multiplier": {
+        "value": 1.0084,
         "basis": "research",
         "research": "strong M"
       }
@@ -411,6 +457,11 @@
         "value": 1.25,
         "basis": "research",
         "research": "weak H"
+      },
+      "stint_length_multiplier": {
+        "value": 0.9689,
+        "basis": "research",
+        "research": "weak M"
       }
     },
     "GAS": {
@@ -449,6 +500,11 @@
         "value": 0.925,
         "basis": "research",
         "research": "strong M"
+      },
+      "stint_length_multiplier": {
+        "value": 0.9886,
+        "basis": "research",
+        "research": "average M"
       }
     },
     "OCO": {
@@ -487,6 +543,11 @@
         "value": 1.0,
         "basis": "research",
         "research": "average M"
+      },
+      "stint_length_multiplier": {
+        "value": 1.0084,
+        "basis": "research",
+        "research": "strong M"
       }
     },
     "ALB": {
@@ -525,6 +586,11 @@
         "value": 1.0,
         "basis": "research",
         "research": "average M"
+      },
+      "stint_length_multiplier": {
+        "value": 1.0282,
+        "basis": "research",
+        "research": "strong H"
       }
     },
     "COL": {
@@ -563,6 +629,11 @@
         "value": 1.25,
         "basis": "research",
         "research": "weak H"
+      },
+      "stint_length_multiplier": {
+        "value": 1.0084,
+        "basis": "research",
+        "research": "strong M"
       }
     },
     "TSU": {
@@ -601,6 +672,11 @@
         "value": 1.0,
         "basis": "research",
         "research": "average M"
+      },
+      "stint_length_multiplier": {
+        "value": 0.9886,
+        "basis": "research",
+        "research": "average L"
       }
     },
     "RIC": {
@@ -639,6 +715,11 @@
         "value": 1.0,
         "basis": "research",
         "research": "average M"
+      },
+      "stint_length_multiplier": {
+        "value": 0.9886,
+        "basis": "research",
+        "research": "average L"
       }
     },
     "HUL": {
@@ -677,6 +758,11 @@
         "value": 0.925,
         "basis": "research",
         "research": "strong M"
+      },
+      "stint_length_multiplier": {
+        "value": 0.9985,
+        "basis": "research",
+        "research": "average-strong M"
       }
     },
     "MAG": {
@@ -715,6 +801,11 @@
         "value": 1.25,
         "basis": "research",
         "research": "weak H"
+      },
+      "stint_length_multiplier": {
+        "value": 0.9985,
+        "basis": "research",
+        "research": "average-strong M"
       }
     },
     "BOT": {
@@ -753,6 +844,11 @@
         "value": 0.925,
         "basis": "research",
         "research": "strong M"
+      },
+      "stint_length_multiplier": {
+        "value": 0.9985,
+        "basis": "research",
+        "research": "average-strong M"
       }
     },
     "ZHO": {
@@ -792,6 +888,11 @@
         "value": 0.9625,
         "basis": "research",
         "research": "average-strong M"
+      },
+      "stint_length_multiplier": {
+        "value": 0.9886,
+        "basis": "research",
+        "research": "average L"
       }
     }
   }

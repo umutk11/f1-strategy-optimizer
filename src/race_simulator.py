@@ -12,7 +12,8 @@ import pandas as pd
 from src.circuit_features import load_circuit_features
 from src.driver_profiles import battle_ratings, load_driver_profiles
 from src import driver_traits as traits_module
-from src.driver_traits import error_draws, error_loss, load_driver_traits, trait, trait_scales, with_trait_profiles
+from src.driver_traits import (error_draws, error_loss, load_driver_traits, stint_length_factors, trait, trait_scales,
+                               with_trait_profiles)
 from src.fresh_tyre import load_fresh_tyre
 from src.models import (
     FINISHED,
@@ -821,6 +822,10 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
     total_laps = np.array([flag_lap(race, car) for car in cars])
 
     pitted_by_team = Counter(other.team for other in race.cars if other.driver in last)
+    # the drivers' stint-length traits move only the model-driven cars' stops
+    # (a reactive target's features feed its own plan's rules, so it keeps 1)
+    own_stint_length = stint_length_factors(setup.driver_traits if rules is None else None,
+                                            [car.driver for car in cars])
 
     def rival_pitted(order, side, stops):
         return np.array([order.get(car.driver, {}).get(side) in stops for car in cars])
@@ -831,7 +836,7 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
         "target_laps": np.array([
             target_laps(setup.pit_model["target_stint_laps"], circuit["pit_model_circuit"], car.compound)
             for car in cars
-        ]) * life_factor,
+        ]) * life_factor * own_stint_length,
         "laps_remaining": total_laps - lap,
         "total_laps": total_laps,
         "race_laps_remaining": race.total_laps - lap,

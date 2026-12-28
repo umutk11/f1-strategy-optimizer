@@ -112,3 +112,20 @@ Recommendation:
 5. **Pace level** stays per race from the replay fit; it already carries each driver's real speed at Monza 2024.
 
 Limits: two seasons, mostly fixed team-mate pairs (estimates are relative to the team-mate), dry races only, no cause labels for DNFs and no contact labels in the battle data.
+
+## 5. Stint length (V13)
+
+Question: do drivers run longer or shorter stints than the car and the race explain (the research's "tyre savers", for example LEC 38 laps on hards at Monza 2024, ALB 36, COL 37, MAG 39)? `python -m src.stint_length_audit` (a few seconds).
+
+Design: team-mate pairs in the same race, team, stint number and compound, both stints ending in a green-flag strategy stop (set age ≥ 3). The difference log(age_A / age_B) cancels the car, the race, its tyre life and the compound. 294 pairs in 36 races, 25 drivers. The pair differences are large (sd 0.35 log, 5.8 laps; median |difference| 2 laps): teams split their cars' strategies.
+
+| Test | Result |
+|---|---|
+| Ridge driver effects, held-out squared error vs no driver effect (5-fold by race / 2023→2024 / 2024→2023) | worse at every ridge: +8.6 / +7.6 / +9.8% (ridge 1) to +1.4 / +0.6 / +0.9% (ridge 100) |
+| Season-to-season correlation of the driver effects (19 drivers with ≥ 8 pairs in both seasons) | −0.30 |
+| Sign-flip permutation of the 12 team-mate couples' mean differences | p = 0.94 |
+| sd of the couple effect d_A − d_B, profile likelihood | MLE 0; 95% upper 0.055 log, so **≤ 0.039 log per driver** (0.65 laps on a Monza Medium, target 16.9; 0.88 on a Hard, 22.8) |
+
+The ridge-10 effects run the other way from the reputations for some drivers (ALB −1.1 laps at 20 laps, against Sargeant; ALO +0.75, against Stroll): the team-mate who extends depends on the team's split, not on the driver.
+
+**Verdict: not supported.** No driver tendency in stint length beyond car and race; the data bound it at a per-driver sd of 0.039 (log). Plausible own-effect range: ×0.92–×1.08 on the pit model's target tyre life (2 × that bound: ±1.4 laps on a Monza Medium, ±1.8 on a Hard). The simulator's `stint_length_multiplier` (V13) is a research prior inside this range (README "Driver traits (V12)", `config/driver_traits.json`).

@@ -2,13 +2,13 @@ import numpy as np
 import pytest
 
 from src.driver_profiles import battle_ratings, load_driver_profiles
-from src.driver_traits import (_read, TRAITS_PATH, error_draws, error_loss, load_driver_traits, trait, trait_scales,
-                               with_trait_profiles)
+from src.driver_traits import (_read, TRAITS_PATH, error_draws, error_loss, load_driver_traits, stint_length_factors,
+                               trait, trait_scales, with_trait_profiles)
 
 # the audit's plausible ranges (docs/driver_traits_audit.md §4)
 RANGES = {"start_s": (-0.4, 0.4), "degradation_multiplier": (0.92, 1.08), "attack": (-0.15, 0.15),
           "defence": (-0.2, 0.2), "consistency_multiplier": (0.9, 1.1), "follow_loss_s": (-0.03, 0.03),
-          "error_multiplier": (0.7, 1.5)}
+          "error_multiplier": (0.7, 1.5), "stint_length_multiplier": (0.92, 1.08)}
 MONZA_2024 = {"VER", "PER", "NOR", "PIA", "LEC", "SAI", "HAM", "RUS", "ALO", "STR",
               "GAS", "OCO", "ALB", "COL", "TSU", "RIC", "HUL", "MAG", "BOT", "ZHO"}
 
@@ -59,3 +59,52 @@ def test_mistakes_are_rare_seeded_and_cost_the_measured_loss_net_of_the_field_me
     rate = traits["errors"]["base_per_lap"]
     edge = np.array([[rate * 1.1] * 53, [0.5] * 53])
     assert error_loss(traits, "PER", edge, 1) > 0 > error_loss(traits, "PIA", edge, 1)
+
+
+def test_stint_length_factors_are_centred_on_the_grid_and_neutral_when_off(traits):
+    drivers = sorted(MONZA_2024)
+    factors = stint_length_factors(traits, drivers)
+    assert np.mean(factors) == pytest.approx(1.0, abs=1e-3)
+    # the tyre savers of the research run longer stints than the weak manager
+    assert trait(traits, "HAM", "stint_length_multiplier") > 1 > trait(traits, "STR", "stint_length_multiplier")
+    assert np.array_equal(stint_length_factors(None, drivers), np.ones(len(drivers)))
+
+
+def test_stint_length_moves_the_model_driven_cars_target_but_not_a_reactive_target(monkeypatch):
+    import src.race_simulator as simulator
+    from src.strategy_generator import Reaction, generate_policies, make_candidate
+
+    setup = simulator.build_setup("monza", race_life="prior")
+    calls = []
+    real_pit_features = simulator.pit_features
+
+    def recording(setup, race, cars, *args, **kwargs):
+        features = real_pit_features(setup, race, cars, *args, **kwargs)
+        calls.append(([c.driver for c in cars], kwargs.get("rules"), features))
+        return features
+
+    monkeypatch.setattr(simulator, "pit_features", recording)
+    base = make_candidate(("MEDIUM", "HARD"), (20,), setup.circuit["total_laps"], setup.start_tyre_age["LEC"])
+    target = generate_policies([base], [Reaction(window=4)])[0]
+    simulator.simulate_race(setup, np.random.default_rng(1), forced_strategies={"LEC": target}, neutralisations=[])
+
+    traits = setup.driver_traits
+    factor = {d: trait(traits, d, "stint_length_multiplier") for d in setup.grid["Abbreviation"]}
+    # the shared target (race tyre life included) per compound, read off the
+    # model-driven cars: their target / own factor must agree
+    shared = {}
+    for drivers, rules, features in calls:
+        if rules is not None:
+            continue
+        assert "LEC" not in drivers
+        for driver, compound, target in zip(drivers, features["compound"], features["target_laps"]):
+            shared.setdefault(compound, target / factor[driver])
+            assert target / factor[driver] == pytest.approx(shared[compound])
+    reactive = [features for drivers, rules, features in calls if rules is not None]
+    assert reactive and len(shared) > 1
+    # the reactive target keeps the shared target (factor 1, not LEC's own)
+    assert factor["LEC"] != 1.0
+    for features in reactive:
+        compound = features["compound"][0]
+        if compound in shared:
+            assert features["target_laps"][0] == pytest.approx(shared[compound])

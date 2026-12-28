@@ -13,7 +13,10 @@ The simulator applies them, for every car alike, when DRIVER_TRAITS is on:
 - consistency_multiplier: on driver_scale (the lap-noise spread);
 - follow_loss_s: added to a held-up lap (<= held_up_gap_s behind, not passed);
 - error_multiplier: on the base rate of big-loss laps (a mistake costing
-  a lap-time loss drawn from the measured big-loss laps).
+  a lap-time loss drawn from the measured big-loss laps);
+- stint_length_multiplier (V13): on the pit model's target tyre life of the
+  driver's own model-driven stops (race_simulator.pit_features), so a tyre
+  saver runs longer stints; a target's forced or reactive plan is not moved.
 """
 
 import json
@@ -28,7 +31,8 @@ TRAITS_PATH = ROOT / "config" / "driver_traits.json"
 DRIVER_TRAITS = True
 
 NEUTRAL = {"start_s": 0.0, "degradation_multiplier": 1.0, "attack": 0.0, "defence": 0.0,
-           "consistency_multiplier": 1.0, "follow_loss_s": 0.0, "error_multiplier": 1.0}
+           "consistency_multiplier": 1.0, "follow_loss_s": 0.0, "error_multiplier": 1.0,
+           "stint_length_multiplier": 1.0}
 
 
 @lru_cache(maxsize=None)
@@ -75,6 +79,11 @@ def with_trait_profiles(profiles, traits):
                            "attack_rating": profile["car_attack"] + attack,
                            "defence_rating": profile["car_defence"] + defence}
     return {**profiles, "drivers": drivers}
+
+
+def stint_length_factors(traits, drivers):
+    # the drivers' factors on the pit model's target_laps (1 when traits are off)
+    return np.array([trait(traits, driver, "stint_length_multiplier") for driver in drivers])
 
 
 def trait_scales(scales, traits):

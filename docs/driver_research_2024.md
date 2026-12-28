@@ -290,28 +290,29 @@ Each rating becomes a step inside the range of `docs/driver_traits_audit.md`: ra
 | consistency_multiplier (on driver_scale) | Consistency/errors | 0.9-1.1 | already in driver_scale (car + driver), so not added again | 1 - 0.05 x step |
 | follow_loss_s (s per held-up lap) | Traffic/pressure | +-0.03 s | not supported | -0.015 x step |
 | error_multiplier (on 0.15 big-loss laps per 100) | Consistency/errors | 0.7-1.5 | not supported | 1 - 0.15 x step (strong), 1 + 0.25 x abs(step) (weak) |
+| stint_length_multiplier (V13, on the pit model's target tyre life of the driver's own model-driven stops) | Tyre mgmt | 0.92-1.08 | not supported: audit section 5 (team-mate stint lengths) | (1 + 0.04 x step) / grid mean (1.0115) |
 
 Final values; basis D = data, R = research, D+R = both. Cells marked † in the rating table above enter with the rating shown there.
 
-| Driver | start s | deg x | attack | defence | consistency x | follow s | errors x |
-|---|---|---|---|---|---|---|---|
-| VER | -0.342 D+R | 0.980 R | +0.075 R | +0.200 D+R | 1.000 R | -0.015 R | 1.000 R |
-| PER | +0.342 D+R | 1.000 R | +0.000 R | +0.110 D+R | 1.050 R | +0.007 R | 1.250 R |
-| NOR | +0.400 D+R | 0.980 R | +0.037 R | -0.185 D+R | 1.000 R | +0.000 R | 1.000 R |
-| PIA | -0.309 D+R | 1.000 R | +0.037 R | +0.185 D+R | 0.975 R | -0.007 R | 0.925 R |
-| LEC | -0.128 D+R | 0.980 R | +0.037 R | +0.050 R | 1.000 R | -0.007 R | 1.000 R |
-| SAI | +0.018 D+R | 0.980 R | +0.037 R | +0.050 R | 1.000 R | -0.007 R | 1.000 R |
-| HAM | +0.134 D+R | 0.960 R | +0.075 R | +0.100 R | 0.975 R | -0.007 R | 0.925 R |
-| RUS | -0.159 D+R | 1.000 R | +0.000 R | +0.185 D+R | 0.975 R | +0.000 R | 0.925 R |
-| ALO | -0.207 D+R | 0.980 R | +0.075 R | +0.100 R | 0.975 R | -0.007 R | 0.925 R |
-| STR | +0.107 D+R | 1.020 R | -0.019 R | -0.025 R | 1.050 R | +0.007 R | 1.250 R |
-| GAS | +0.167 D+R | 1.000 R | +0.000 R | +0.000 R | 0.975 R | -0.007 R | 0.925 R |
-| OCO | -0.092 D+R | 0.980 R | +0.000 R | +0.050 R | 1.000 R | -0.007 R | 1.000 R |
-| ALB | -0.040 D+R | 0.960 R | +0.000 R | +0.100 R | 1.000 R | -0.015 R | 1.000 R |
-| COL | +0.013 D+R | 0.980 R | +0.000 R | +0.000 R | 1.050 R | +0.000 R | 1.250 R |
-| TSU | -0.400 D+R | 1.000 R | +0.037 R | +0.000 R | 1.000 R | +0.004 R | 1.000 R |
-| RIC | +0.400 D+R | 1.000 R | +0.009 R | +0.025 R | 1.000 R | +0.000 R | 1.000 R |
-| HUL | -0.052 D+R | 0.990 R | +0.000 R | +0.050 R | 0.975 R | -0.007 R | 0.925 R |
-| MAG | +0.026 D+R | 0.990 R | +0.000 R | +0.100 R | 1.050 R | -0.007 R | 1.250 R |
-| BOT | -0.171 D+R | 0.990 R | +0.000 R | +0.000 R | 0.975 R | +0.000 R | 0.925 R |
-| ZHO | +0.146 D+R | 1.000 R | -0.009 R | -0.168 D+R | 0.988 R | +0.000 R | 0.963 R |
+| Driver | start s | deg x | attack | defence | consistency x | follow s | errors x | stint x |
+|---|---|---|---|---|---|---|---|---|
+| VER | -0.342 D+R | 0.980 R | +0.075 R | +0.200 D+R | 1.000 R | -0.015 R | 1.000 R | 1.008 R |
+| PER | +0.342 D+R | 1.000 R | +0.000 R | +0.110 D+R | 1.050 R | +0.007 R | 1.250 R | 0.989 R |
+| NOR | +0.400 D+R | 0.980 R | +0.037 R | -0.185 D+R | 1.000 R | +0.000 R | 1.000 R | 1.008 R |
+| PIA | -0.309 D+R | 1.000 R | +0.037 R | +0.185 D+R | 0.975 R | -0.007 R | 0.925 R | 0.989 R |
+| LEC | -0.128 D+R | 0.980 R | +0.037 R | +0.050 R | 1.000 R | -0.007 R | 1.000 R | 1.008 R |
+| SAI | +0.018 D+R | 0.980 R | +0.037 R | +0.050 R | 1.000 R | -0.007 R | 1.000 R | 1.008 R |
+| HAM | +0.134 D+R | 0.960 R | +0.075 R | +0.100 R | 0.975 R | -0.007 R | 0.925 R | 1.028 R |
+| RUS | -0.159 D+R | 1.000 R | +0.000 R | +0.185 D+R | 0.975 R | +0.000 R | 0.925 R | 0.989 R |
+| ALO | -0.207 D+R | 0.980 R | +0.075 R | +0.100 R | 0.975 R | -0.007 R | 0.925 R | 1.008 R |
+| STR | +0.107 D+R | 1.020 R | -0.019 R | -0.025 R | 1.050 R | +0.007 R | 1.250 R | 0.969 R |
+| GAS | +0.167 D+R | 1.000 R | +0.000 R | +0.000 R | 0.975 R | -0.007 R | 0.925 R | 0.989 R |
+| OCO | -0.092 D+R | 0.980 R | +0.000 R | +0.050 R | 1.000 R | -0.007 R | 1.000 R | 1.008 R |
+| ALB | -0.040 D+R | 0.960 R | +0.000 R | +0.100 R | 1.000 R | -0.015 R | 1.000 R | 1.028 R |
+| COL | +0.013 D+R | 0.980 R | +0.000 R | +0.000 R | 1.050 R | +0.000 R | 1.250 R | 1.008 R |
+| TSU | -0.400 D+R | 1.000 R | +0.037 R | +0.000 R | 1.000 R | +0.004 R | 1.000 R | 0.989 R |
+| RIC | +0.400 D+R | 1.000 R | +0.009 R | +0.025 R | 1.000 R | +0.000 R | 1.000 R | 0.989 R |
+| HUL | -0.052 D+R | 0.990 R | +0.000 R | +0.050 R | 0.975 R | -0.007 R | 0.925 R | 0.999 R |
+| MAG | +0.026 D+R | 0.990 R | +0.000 R | +0.100 R | 1.050 R | -0.007 R | 1.250 R | 0.999 R |
+| BOT | -0.171 D+R | 0.990 R | +0.000 R | +0.000 R | 0.975 R | +0.000 R | 0.925 R | 0.999 R |
+| ZHO | +0.146 D+R | 1.000 R | -0.009 R | -0.168 D+R | 0.988 R | +0.000 R | 0.963 R | 0.989 R |
