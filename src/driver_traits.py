@@ -41,21 +41,33 @@ def _read(path):
         return json.load(file)
 
 
-def load_driver_traits(path=TRAITS_PATH):
+def load_driver_traits(path=TRAITS_PATH, grid=None):
     # {"drivers": {driver: {trait: value}}, "errors": {...}, "held_up_gap_s": float}
+    # grid: the drivers of the simulated race (None = every config driver).
+    # The field means below are over that grid (a config driver without a
+    # simulated car, TSU at Monza 2024, would shift them otherwise); a grid
+    # driver missing from the config counts as neutral.
     raw = _read(str(path))
     drivers = {d: {name: float(t["value"]) for name, t in traits.items()} for d, traits in raw["drivers"].items()}
+    field = list(drivers) if grid is None else list(grid)
+
+    def field_mean(name):
+        return float(np.mean([drivers.get(d, NEUTRAL).get(name, NEUTRAL[name]) for d in field]))
+
+    # stint length: re-centred on the grid, so the field's stop timing is kept
+    stint_mean = field_mean("stint_length_multiplier")
+    drivers = {d: {**t, "stint_length_multiplier": t["stint_length_multiplier"] / stint_mean}
+               if "stint_length_multiplier" in t else t for d, t in drivers.items()}
     base = float(raw["errors"]["base_per_lap"])
     quantiles = np.asarray(raw["errors"]["loss_quantiles_s"], dtype=float)
     # the field's mean mistake cost per lap: taken off every eligible lap, so
     # the race's fitted pace level (a race with no big-loss laps at Monza
     # 2024) is kept and only the drivers' differences and the spread remain
     mean_loss = float(np.mean((quantiles[1:] + quantiles[:-1]) / 2))
-    mean_multiplier = float(np.mean([t["error_multiplier"] for t in drivers.values()]))
     return {
         "drivers": drivers,
         "errors": {"base_per_lap": base, "loss_quantiles_s": tuple(quantiles.tolist()),
-                   "field_cost_s": base * mean_multiplier * mean_loss},
+                   "field_cost_s": base * field_mean("error_multiplier") * mean_loss},
         "held_up_gap_s": float(raw["held_up_gap_s"]),
     }
 

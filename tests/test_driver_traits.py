@@ -70,6 +70,23 @@ def test_stint_length_factors_are_centred_on_the_grid_and_neutral_when_off(trait
     assert np.array_equal(stint_length_factors(None, drivers), np.ones(len(drivers)))
 
 
+def test_field_means_are_over_the_simulated_grid():
+    # TSU has config traits but no simulated car at Monza 2024
+    grid = sorted(MONZA_2024 - {"TSU"})
+    traits = load_driver_traits(grid=grid)
+    assert np.mean(stint_length_factors(traits, grid)) == pytest.approx(1.0, abs=1e-12)
+    raw = _read(str(TRAITS_PATH))
+    quantiles = np.asarray(raw["errors"]["loss_quantiles_s"])
+    mean_loss = np.mean((quantiles[1:] + quantiles[:-1]) / 2)
+    multiplier = np.mean([raw["drivers"][d]["error_multiplier"]["value"] for d in grid])
+    assert traits["errors"]["field_cost_s"] == pytest.approx(raw["errors"]["base_per_lap"] * multiplier * mean_loss)
+    # the simulator centres on its own grid
+    import src.race_simulator as simulator
+    setup = simulator.build_setup("monza")
+    assert "TSU" not in set(setup.grid["Abbreviation"])
+    assert setup.driver_traits["errors"]["field_cost_s"] == pytest.approx(traits["errors"]["field_cost_s"])
+
+
 def test_stint_length_moves_the_model_driven_cars_target_but_not_a_reactive_target(monkeypatch):
     import src.race_simulator as simulator
     from src.strategy_generator import Reaction, generate_policies, make_candidate

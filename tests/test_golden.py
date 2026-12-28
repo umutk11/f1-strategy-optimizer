@@ -36,6 +36,11 @@ Recaptured for V13 stint length (the hashes whose stops moved): the drivers'
 stint_length_multiplier on the pit model's target tyre life. With the factor
 set to 1 the new code reproduces every earlier hash; the unchanged ones are
 races where no pit draw fell between the old and the new probability.
+Recaptured after the held-up fix (every hash): a held-up car keeps its whole
+mistake and degradation trait (both were taken for lap noise and scaled by
+the follow model), and the trait field means are over the simulated grid
+(19 drivers at Monza 2024, not the 20 of the config). With DRIVER_TRAITS =
+False none of these changes applies.
 """
 
 import hashlib
@@ -70,54 +75,54 @@ SEEDS = (0, 1, 2, 5)
 # (seed, policy) -> sha256[:16] of the snapshots, pit log and overtake log
 # (CSV text and dtypes, digest)
 GOLDEN_RACES = {
-    (0, "free"): ("e3114413739f8abd", "1b16b88a5d75c176", "7c9577c44a9477a5"),
-    (0, "projection"): ("f87774b318fecba2", "213beb6f62b17f41", "c2b958a55ce24d25"),
-    (0, "stay_out"): ("f87774b318fecba2", "213beb6f62b17f41", "c2b958a55ce24d25"),
-    (1, "free"): ("0e2449c10201de1e", "3ad005b11eb50695", "e6075b627feecf8a"),
-    (1, "projection"): ("02fd660246484f3d", "a2d3d5ac8cb23b33", "3d9bfaaee7c748d7"),
-    (1, "stay_out"): ("02fd660246484f3d", "a2d3d5ac8cb23b33", "3d9bfaaee7c748d7"),
-    (2, "free"): ("9a9d2a280c99e2f5", "0f86dc797413346e", "8be67fe7200f6be0"),
-    (2, "projection"): ("613f2aafe2029609", "ca374448d8ddec5e", "368f92e98eb9fd16"),
-    (2, "stay_out"): ("613f2aafe2029609", "ca374448d8ddec5e", "368f92e98eb9fd16"),
-    (5, "free"): ("df7edd71ea230df9", "95ddc839f20ae4de", "9eb3f745947b825c"),
-    (5, "projection"): ("5065c6b0773b6f92", "4022807f23885c45", "33a86693aaf9b0f2"),
-    (5, "stay_out"): ("9f163ea4d5c30f51", "f3933f92c6161480", "75aa4f241f547caa"),
+    (0, "free"): ("79c578b4a6b71f5f", "1f96da58770f2a77", "82a0996fd42cce8a"),
+    (0, "projection"): ("5696bf71b95edae3", "0f289bdc41001f75", "a871b4db0a4279bd"),
+    (0, "stay_out"): ("5696bf71b95edae3", "0f289bdc41001f75", "a871b4db0a4279bd"),
+    (1, "free"): ("9f41d07a0105077f", "cf038b9f92634fba", "a0da2ab247e71fb5"),
+    (1, "projection"): ("2588feec2eb844af", "879ecfa28afeba51", "48417c9452f985a7"),
+    (1, "stay_out"): ("2588feec2eb844af", "879ecfa28afeba51", "48417c9452f985a7"),
+    (2, "free"): ("c1d24a6c7462ca9a", "cdb02e92a3e34633", "7040e77e40157b62"),
+    (2, "projection"): ("42c41648ded5c5eb", "ad4afd1d2a57c38e", "04a70fdcd8dc0ebb"),
+    (2, "stay_out"): ("42c41648ded5c5eb", "ad4afd1d2a57c38e", "04a70fdcd8dc0ebb"),
+    (5, "free"): ("92f29b154776d3d0", "d32db0b420a5ab16", "0ee4a4ecf4e5b07f"),
+    (5, "projection"): ("57e1dd3fc932242e", "a8a4235284ba1e00", "fdb75b007168e625"),
+    (5, "stay_out"): ("148b4c76811e7213", "eccde987921195e7", "4432eb8ea10eb198"),
 }
 # GOLDEN_RACES' races in the default replay mode (Monza 2024's own tyre life)
 GOLDEN_REPLAY_RACES = {
-    (0, "free"): ("aa6d01ab150c7d5d", "77965f469d010256", "d1e10d6d1f28d082"),
-    (0, "projection"): ("7641d61cc3366fdd", "b8494c761738c357", "0c615d184f43c282"),
-    (0, "stay_out"): ("7641d61cc3366fdd", "b8494c761738c357", "0c615d184f43c282"),
-    (1, "free"): ("fd087b7a7bd387cb", "c5640bcd69e6fac9", "842d49f29dd6134e"),
-    (1, "projection"): ("6fb9c40adcaa5cac", "c47d8056907c35ce", "19eed10e39692bd4"),
-    (1, "stay_out"): ("6fb9c40adcaa5cac", "c47d8056907c35ce", "19eed10e39692bd4"),
-    (2, "free"): ("4ca8869c3c0138e1", "8b610827f4ce821f", "de79eeaa188e2152"),
-    (2, "projection"): ("03cbffe9e7bb5ac8", "80f82e9b92d4fb24", "f98c431af2e5a72c"),
-    (2, "stay_out"): ("03cbffe9e7bb5ac8", "80f82e9b92d4fb24", "f98c431af2e5a72c"),
-    (5, "free"): ("b1dd505a3992d372", "05d9cea38661300f", "1cee57fb38ad8bbb"),
-    (5, "projection"): ("f1df138135557701", "996935195ccfb838", "06798d11eb7b1a5f"),
-    (5, "stay_out"): ("a6973ad5a0f19e67", "d1af2b0c85904133", "50ea2d4423479c74"),
+    (0, "free"): ("5b4cc018b13199ad", "47d74b39b9914877", "5c067e182141a9ab"),
+    (0, "projection"): ("d50c86d6c5c75e8a", "9e63fc8fb1583280", "8a84ad1d32fddedb"),
+    (0, "stay_out"): ("d50c86d6c5c75e8a", "9e63fc8fb1583280", "8a84ad1d32fddedb"),
+    (1, "free"): ("2464a74df338ed88", "e95e7f3741a8f6fd", "60d6c144509b9b1c"),
+    (1, "projection"): ("613312add0dc6efd", "b4bcacc8802f6e83", "f8421ae6150b6dac"),
+    (1, "stay_out"): ("613312add0dc6efd", "b4bcacc8802f6e83", "f8421ae6150b6dac"),
+    (2, "free"): ("6bfd4a37e5069824", "cde2c33faba8e7ea", "01086a8be1d7adc8"),
+    (2, "projection"): ("fc15d724463b5823", "d8eb475b31b3cdf3", "642ed2b984c4181a"),
+    (2, "stay_out"): ("fc15d724463b5823", "d8eb475b31b3cdf3", "642ed2b984c4181a"),
+    (5, "free"): ("1155360a797b0f61", "9b382bc24efc385a", "fe476de0a32cb6af"),
+    (5, "projection"): ("c1a8ba6a0f981d56", "424337efe670fe6e", "9a474b37822e6fdc"),
+    (5, "stay_out"): ("94f400d5fd9140d1", "112195a71d74226a", "46a549e460f79f03"),
 }
 # the same with the strategist layer on (config/strategist.json at strength 1)
 # and on the 2023 Monza race (src.backtest), seeds 0 and 5, free / projection
 GOLDEN_OTHER_RACES = {
-    ("strategist", 0, "free"): ("d1f4a501fd48582c", "ddef6b02733f4ae7", "e190158e46f4dd5c"),
-    ("strategist", 0, "projection"): ("7c675985f84305bb", "1cf75e518bd7ba96", "460a287f240682f1"),
-    ("strategist", 5, "free"): ("f554831fd08c90a0", "ade5d94ba7173a28", "c78ae6280495281d"),
-    ("strategist", 5, "projection"): ("a5c1457332ec0509", "ae827d0ef13b0534", "4bcae74bf33a59ad"),
-    ("monza_2023", 0, "free"): ("a05fc81faef0db98", "3a9925c3ad372a3f", "82544360db637f19"),
-    ("monza_2023", 0, "projection"): ("5782fed55483bd8b", "d37d3ac72ef16b5f", "026571fd1555ed8a"),
-    ("monza_2023", 5, "free"): ("d5d2fed3803d0d40", "7daf19c66c1609ae", "7e28e8c771fef787"),
-    ("monza_2023", 5, "projection"): ("c792f759eaffe418", "27b7de00d68f7f9c", "a82639b8a7aa9955"),
+    ("strategist", 0, "free"): ("676ea2be9852524a", "b4193c493a7b3cf2", "1cdf5640c0e16658"),
+    ("strategist", 0, "projection"): ("426d0f3e758014d8", "2dfe383879b71ec0", "75e3ce5c87203e0b"),
+    ("strategist", 5, "free"): ("7f729865ff64ddf0", "debb5006863f974c", "c3cbf9f8730277ca"),
+    ("strategist", 5, "projection"): ("51ead75199623bc9", "a865aaa804e301e0", "b4b9bcc57cc82db9"),
+    ("monza_2023", 0, "free"): ("f327b634b11b5306", "26c930fce644907f", "85a59669c3eb51c4"),
+    ("monza_2023", 0, "projection"): ("0d27f8d0431f1002", "d9be74a4f046d3be", "7581d352a46d9d80"),
+    ("monza_2023", 5, "free"): ("a2408ffa16dfa827", "614a0ba2ec7ae480", "bc90a0b711840c68"),
+    ("monza_2023", 5, "projection"): ("c1de2a7dd84ece6b", "d0cdbd3c020cce28", "4a869198dc203ec5"),
 }
 # monte_carlo debug run of three_candidates, seed 0: table, scenarios, races
-GOLDEN_MC = ("7eab3b5416799c05", "a914d015c3b19130", 30)
+GOLDEN_MC = ("26543889fd7237ac", "75b7f4525e766531", 30)
 # optimizer.run_strategy of the projection policy on seeds 3 and 4 (exact floats)
 GOLDEN_STRATEGY_ROWS = [
-    {"seed": 3, "race_time": 4480.453925298817, "time_vs_field": -76.10633818499355, "position": 2,
-     "traffic_s": 8.221, "kind": "green", "valid": True},
-    {"seed": 4, "race_time": 4581.728828546224, "time_vs_field": -61.48723693615739, "position": 1,
-     "traffic_s": 5.408, "kind": "sc", "valid": True},
+    {"seed": 3, "race_time": 4480.345760482645, "time_vs_field": -76.3391106984609, "position": 2,
+     "traffic_s": 8.109, "kind": "green", "valid": True},
+    {"seed": 4, "race_time": 4581.656295949459, "time_vs_field": -60.31167024892784, "position": 1,
+     "traffic_s": 5.335999999999999, "kind": "sc", "valid": True},
 ]
 
 

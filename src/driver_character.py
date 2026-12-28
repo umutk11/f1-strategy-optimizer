@@ -221,6 +221,9 @@ def race_sums(result, grid_rank, held_up_gap_s=1.5, shifts=None):
         out["defences"], out["conceded"] = defence.size(), defence["success"].sum()
         out["defence_lift"], out["defence_pq"] = defence["defence_lift"].sum(), defence["pq"].sum()
         held = log[log["gap"].le(held_up_gap_s) & ~log["success"].astype(bool)]
+        # a mistake on a held-up lap is not the traffic's loss
+        flagged = pd.MultiIndex.from_frame(laps.loc[mistake, ["lap", "driver"]])
+        held = held[~pd.MultiIndex.from_arrays([held["lap"], held["attacker"]]).isin(flagged)]
         penalty = snapshots.set_index(["lap", "driver"])["traffic_penalty"]
         loss = penalty.reindex(pd.MultiIndex.from_arrays([held["lap"], held["attacker"]])).to_numpy(float)
         held = held.assign(loss=loss).dropna(subset=["loss"])
@@ -356,6 +359,10 @@ def expected_effects(traits, drivers, off_totals):
         }
 
 
+def is_neutral(traits, driver, name):
+    return traits_module.trait(traits, driver, name) == traits_module.NEUTRAL[name]
+
+
 def character_table(on, off, drivers, traits, raw_traits, mean_rate):
     # long table: one row per driver and metric
     effects = bootstrap_effects(on, off)
@@ -382,8 +389,11 @@ def character_table(on, off, drivers, traits, raw_traits, mean_rate):
                 "traits_on": value_on[i], "traits_off": value_off[i], "vs_field": value_on[i] - field,
                 "effect": effect[i], "se": se[i], "z": z, "expected": expected[metric][i],
                 "visible": bool(abs(z) >= 2) if np.isfinite(z) else False, "races": on.shape[0],
-                "direction_ok": bool(np.sign(effect[i]) == np.sign(expected[metric][i]))
-                if expected[metric][i] != 0 else None,
+                # a neutral trait value has no expected direction (the
+                # field-centred mistakes expectation is never exactly 0)
+                "neutral": is_neutral(traits, driver, trait_name),
+                "direction_ok": None if is_neutral(traits, driver, trait_name)
+                else bool(np.sign(effect[i]) == np.sign(expected[metric][i])),
             })
     return pd.DataFrame(rows)
 
@@ -394,7 +404,7 @@ def direction_summary(table):
     # of effect with expected over the drivers
     rows = []
     for metric, group in table.groupby("metric", sort=False):
-        moving = group[group["expected"].ne(0)]
+        moving = group[~group["neutral"].astype(bool)] if "neutral" in group else group[group["expected"].ne(0)]
         visible = moving[moving["visible"]]
         corr = (float(np.corrcoef(moving["effect"], moving["expected"])[0, 1])
                 if len(moving) > 2 and moving["expected"].std() > 0 else np.nan)

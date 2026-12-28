@@ -347,6 +347,50 @@ def test_fast_car_close_behind_is_held_up_and_the_penalty_is_recorded():
     assert battle["drs"]
 
 
+def held_up_end(setup, race, lap_times, mistakes=None, pace=None):
+    # FAS's line crossing (and the held-up penalty) behind SLO on these laps
+    for c in race.cars:
+        c.traffic_penalty = 0.0
+    final = resolve_traffic(setup, race, lap_times, np.random.default_rng(0), pace=pace, mistakes=mistakes)
+    return race_car(race, "FAS").total_time + final["FAS"]
+
+
+def test_a_held_up_driver_loses_the_whole_of_its_mistake():
+    # regression: the mistake was taken for lap noise and scaled by the
+    # follow model's sqrt(1 - w^2) (a 6 s mistake cost ALO about 3.5 s)
+    setup = synthetic_setup(base_pace={"SLO": 80.0, "FAS": 80.0}, overtake_factor=NO_PASS)
+    race = lap_start(setup, [0.7])
+    lap_times = dict(setup.pace_model.driver_base_pace)
+    clean = held_up_end(setup, race, lap_times)
+    assert race_car(race, "FAS").traffic_penalty != 0  # held up (follows SLO)
+    with_mistake = held_up_end(setup, race, {**lap_times, "FAS": lap_times["FAS"] + 6.0}, {"FAS": 6.0})
+    assert with_mistake - clean == pytest.approx(6.0)
+
+
+def test_a_held_up_driver_keeps_the_whole_of_its_degradation_trait():
+    # the trait is pace (expected_lap_time), not lap noise the follow model
+    # scales: held up, FAS crosses the line where a FAS whose base pace is
+    # slower by the trait's seconds would
+    import dataclasses
+    from src.driver_traits import NEUTRAL
+    from src.race_simulator import degradation_trait_s, expected_lap_time
+
+    base = synthetic_setup(base_pace={"SLO": 80.0, "FAS": 80.0}, overtake_factor=NO_PASS)
+    pace_model = dataclasses.replace(base.pace_model, degradation_rate={"MEDIUM": 0.05, "HARD": 0.03})
+    traits = {"drivers": {"FAS": {**NEUTRAL, "degradation_multiplier": 1.08}}, "held_up_gap_s": 0.0,
+              "errors": {"base_per_lap": 0.0, "loss_quantiles_s": (5.0, 6.0), "field_cost_s": 0.0}}
+    setup = dataclasses.replace(base, pace_model=pace_model, driver_traits=traits)
+    race = lap_start(setup, [0.7], lap=30)
+    fas = race_car(race, "FAS")
+    term = degradation_trait_s(setup, "FAS", "MEDIUM", fas.tyre_age + 1, 30)
+    assert term > 0.05
+    lap_times = {c.driver: expected_lap_time(setup, c, 30) for c in race.cars}
+    slower = dataclasses.replace(pace_model, driver_base_pace={"SLO": 80.0, "FAS": 80.0 + term})
+    plain = dataclasses.replace(setup, pace_model=slower, driver_traits=None)
+    assert held_up_end(setup, race, lap_times) == pytest.approx(held_up_end(plain, race, lap_times))
+    assert fas.traffic_penalty != 0
+
+
 def test_successful_pass_puts_the_attacker_ahead():
     setup = synthetic_setup(base_pace=PAIR_PACE, overtake_factor=SURE_PASS)
     race = lap_start(setup, [0.7])

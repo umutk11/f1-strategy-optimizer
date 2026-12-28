@@ -1139,6 +1139,9 @@ def test_shows_text_tells_noise_from_effect():
     assert dashboard.shows_text({**row, "visible": True}) == "yes"
     assert dashboard.shows_text({**row, "visible": True, "direction_ok": False}) == "wrong way"
     assert dashboard.shows_text({**row, "expected": 0.0}) == "neutral"
+    # a neutral trait value is neutral even with a field-centred expectation
+    assert dashboard.shows_text({**row, "visible": True, "neutral": True}) == "neutral"
+    assert dashboard.shows_text({**row, "visible": True, "neutral": False, "expected": 0.0}) == "yes"
 
 
 def test_effect_text_in_plain_units():

@@ -243,7 +243,7 @@ def build_setup(circuit_key="monza", laps=None, results=None, race_life="replay"
     pit_model = with_max_stint_limits(load_model(), circuit["pit_model_circuit"])
     pit_model = restrict_compound_choice(pit_model, pace_model.compound_offset)
     strategist = load_strategist()
-    traits = load_driver_traits() if traits_module.DRIVER_TRAITS else None
+    traits = load_driver_traits(grid=grid["Abbreviation"]) if traits_module.DRIVER_TRAITS else None
     scales = {d: driver_scale(variability, d) for d in grid["Abbreviation"]}
     return RaceSetup(
         circuit=circuit,
@@ -318,23 +318,36 @@ def clean_pace(setup, car, lap_number, on_set=None):
                             fresh_tyre=setup.fresh_tyre, laps_on_set=on_set)
 
 
+def degradation_trait_s(setup, driver, compound, tyre_life, lap_number):
+    # the driver's own degradation (driver traits) on a lap after lap 1,
+    # centred on the race's mean tyre life so its race pace level stays
+    traits = setup.driver_traits
+    if traits is None or lap_number == 1:
+        return 0.0
+    multiplier = trait(traits, driver, "degradation_multiplier")
+    return float((multiplier - 1) * setup.pace_model.degradation_rate[compound]
+                 * (tyre_life - setup.mean_tyre_life))
+
+
+def driver_pace(setup, car, lap_number, on_set=None):
+    # clean_pace with the driver's degradation trait: the car's noise-free
+    # clean-air lap, so resolve_traffic does not take the trait for lap noise
+    pace = clean_pace(setup, car, lap_number, on_set)
+    if setup.driver_traits is None or lap_number == 1:
+        return pace
+    return pace + degradation_trait_s(setup, car.driver, *lap_tyre(car), lap_number)
+
+
 def raw_lap_time(setup, car, lap_number, deviation, grid_slot, rng, on_set=None, pace=None):
     # clean-air lap; traffic is added by resolve_traffic. on_set: laps_on_set;
-    # pace: clean_pace when the caller has it
-    compound, tyre_life = lap_tyre(car)
+    # pace: driver_pace when the caller has it
     if pace is None:
-        pace = clean_pace(setup, car, lap_number, on_set)
-    traits = setup.driver_traits
+        pace = driver_pace(setup, car, lap_number, on_set)
     if lap_number == 1:
         start = setup.start_model
         return (pace + start.loss_s + start.grid_slot_s * grid_slot + rng.normal(0.0, start.noise_std)
-                + trait(traits, car.driver, "start_s"))
-    if traits is not None:
-        # the driver's own degradation, centred so its race pace level stays
-        multiplier = trait(traits, car.driver, "degradation_multiplier")
-        pace += float((multiplier - 1) * setup.pace_model.degradation_rate[compound]
-                      * (tyre_life - setup.mean_tyre_life))
-    return pace + deviation.at(lap_number, tyre_life)
+                + trait(setup.driver_traits, car.driver, "start_s"))
+    return pace + deviation.at(lap_number, lap_tyre(car)[1])
 
 
 def centred_deviation(deviation, mean_tyre_life):
@@ -348,9 +361,12 @@ def centred_deviation(deviation, mean_tyre_life):
 
 def expected_lap_time(setup, car, lap_number, on_set=None):
     # noise-free clean-air lap, like the per-race clean-air fit behind the
-    # battle data's pace advantage
-    return predict_lap_time(setup.pace_model, car.driver, car.compound, car.tyre_age + 1, lap_number,
+    # battle data's pace advantage (with the driver's degradation trait)
+    pace = predict_lap_time(setup.pace_model, car.driver, car.compound, car.tyre_age + 1, lap_number,
                             fresh_tyre=setup.fresh_tyre, laps_on_set=on_set)
+    if setup.driver_traits is None or lap_number == 1:
+        return pace
+    return pace + degradation_trait_s(setup, car.driver, car.compound, car.tyre_age + 1, lap_number)
 
 
 def racing_lap_index(race):
@@ -424,14 +440,18 @@ def rejoining(car, lap):
     return since is not None and 1 <= since <= REJOIN_FOLLOW_LAPS
 
 
-def resolve_traffic(setup, race, lap_times, rng, on_set=None, pace=None, follow=None, log_drivers=None):
+def resolve_traffic(setup, race, lap_times, rng, on_set=None, pace=None, follow=None, log_drivers=None,
+                    mistakes=None):
     # rng: a Generator or the cars' own traffic streams (car_rng); on_set:
     # {driver: laps_on_set} for the fresh-tyre delta (None = none); pace:
-    # {driver: clean_pace} when the caller has it (for a car not on its
+    # {driver: driver_pace} when the caller has it (for a car not on its
     # out-lap it is expected_lap_time); follow: the circuit's follow
     # parameters (circuit_follow_params) when the caller has them;
     # log_drivers: only the battles of these drivers go to the overtake log
-    # (None = every battle; race_result keeps only theirs anyway).
+    # (None = every battle; race_result keeps only theirs anyway);
+    # mistakes: {driver: error_loss} already in lap_times (None = none). A
+    # held-up car's mistake is its own loss, not lap noise the follow model
+    # explains: it keeps all of it.
     # Turns clean-air lap times into final ones. Cars on the same lap are
     # taken front to back in road order at the start of the lap; each one
     # fights the car directly ahead (the defender).
@@ -500,9 +520,10 @@ def resolve_traffic(setup, race, lap_times, rng, on_set=None, pace=None, follow=
             else:
                 defender_loss = end[defender.driver] - defender.total_time - expected[defender.driver]
                 weight = follow_weight(gap, follow)
+                mistake = (mistakes or {}).get(attacker.driver, 0.0)
                 lap_time = (expected[attacker.driver]
                             + follow_loss(gap, pace_advantage, defender_loss, follow, rejoining(attacker, lap))
-                            + math.sqrt(1 - weight**2) * lap_noise[attacker.driver])
+                            + math.sqrt(1 - weight**2) * (lap_noise[attacker.driver] - mistake) + mistake)
                 if held_up_gap is not None and gap <= held_up_gap:
                     lap_time += trait(traits, attacker.driver, "follow_loss_s")
                 end[attacker.driver] = behind(attacker.total_time + lap_time, max(ceiling, end[defender.driver]),
@@ -1489,18 +1510,19 @@ def lap_before_stops(run, lap_number):
     run.history[lap_number] = start_of_lap_order(race)
     running = [car for car in race.cars if car.status == RUNNING]
     on_set = {car.driver: laps_on_set(car, car.driver in run.new_set) for car in running}
-    pace = {car.driver: clean_pace(setup, car, lap_number, on_set[car.driver]) for car in running}
+    pace = {car.driver: driver_pace(setup, car, lap_number, on_set[car.driver]) for car in running}
     clean_air = {
         car.driver: raw_lap_time(setup, car, lap_number, run.deviation[car.driver], run.grid_slot[car.driver],
                                  run.rng, on_set[car.driver], pace[car.driver])
         for car in running
     }
+    mistakes = None
     if run.errors and not neutral and racing_lap_index(race) > 1:
         # a driver's mistake on a green racing lap (not on an out-lap)
-        for car in running:
-            if car.pending_stop is None:
-                clean_air[car.driver] += error_loss(setup.driver_traits, car.driver, run.errors[car.driver],
-                                                    lap_number)
+        mistakes = {car.driver: error_loss(setup.driver_traits, car.driver, run.errors[car.driver], lap_number)
+                    for car in running if car.pending_stop is None}
+        for driver, loss in mistakes.items():
+            clean_air[driver] += loss
     # The period's factor is on the car's own green pace; the lap noise
     # (and on lap 1 the start) stays on top. On a restart lap it is added
     # after the traffic, so the following model sees green-pace laps.
@@ -1514,7 +1536,7 @@ def lap_before_stops(run, lap_number):
     else:
         # lap 1 has no battles either way: the start model orders the field
         lap_times = resolve_traffic(setup, race, clean_air, run.traffic_rngs, on_set, pace,
-                                    run.gain_context["follow"], run.report_drivers)
+                                    run.gain_context["follow"], run.report_drivers, mistakes)
         if extra:
             lap_times = {d: t + extra[d] for d, t in lap_times.items()}
 

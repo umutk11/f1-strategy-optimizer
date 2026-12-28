@@ -912,8 +912,10 @@ def effect_text(row):
 
 
 def shows_text(row):
-    # does the trait show in the races?
-    if row["expected"] == 0:
+    # does the trait show in the races? (a table from before the "neutral"
+    # column falls back on a zero expected effect)
+    neutral = row.get("neutral")
+    if neutral in (True, "True") or (neutral is None and row["expected"] == 0):
         return "neutral"
     if not row["visible"]:
         return "within noise"

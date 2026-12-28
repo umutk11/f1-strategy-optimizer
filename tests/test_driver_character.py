@@ -175,6 +175,13 @@ def test_expected_effects_follow_the_trait_units():
     assert expected["deg_slope"][0] == pytest.approx(0.0)
 
 
+def test_a_neutral_trait_value_has_no_expected_direction():
+    traits = {"drivers": {"A": dict(driver_traits.NEUTRAL), "B": {**driver_traits.NEUTRAL, "error_multiplier": 1.2}},
+              "errors": {"base_per_lap": 0.001, "loss_quantiles_s": (5.0, 6.0), "field_cost_s": 0.0}}
+    assert dc.is_neutral(traits, "A", "error_multiplier")
+    assert not dc.is_neutral(traits, "B", "error_multiplier")
+
+
 def test_expected_stint_effect_is_the_factor_share_of_the_traits_off_stint():
     traits = {"drivers": {"A": {**driver_traits.NEUTRAL, "stint_length_multiplier": 1.05}},
               "errors": {"base_per_lap": 0.001, "mean_rate": 0.05}}
