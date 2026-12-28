@@ -373,7 +373,7 @@ Grounded in the limitations above. Status after the V2 reactions work (spec `doc
 - **Wet races:** intermediate and wet tyres, crossover timing and weather.
 - **Red flags** with the free tyre change and the standing restart.
 - **Incidents:** crashes, DNFs, damage and SCs caused by simulated incidents; time penalties.
-- **Pass model refit (tested in V10, not adopted):** the rejoin pass term and the battle-duration term together are the best pass model out of sample, but in the simulator the 16-seed race-time bias rises from 4.31 to 4.68 s (paired +0.37 s, se 0.17), and the rejoin term alone is neutral. The closer field after the stops has to be fixed first ([`docs/realism_gaps.md`](docs/realism_gaps.md), V10 §1).
+- **Pass timing (V13 partly closed):** the `drs_laps` term (laps already within 1 s of the same car) moves the simulated pass rate by DRS lap a third of the way to the real one, but the first two DRS laps are still short (0.21 / 0.16 against 0.26 / 0.24). Closing it within the 32-pass budget needs fewer passes elsewhere. The battle-duration term within 3 s (V10) stays rejected ([`docs/realism_gaps.md`](docs/realism_gaps.md), V10 §1, V13 §1).
 - **Tyre model:** the out-lap warm-up (still inside the pit loss), less wear on SC laps, and a degradation model that is not linear (the Monza 2024 fit is 0.045–0.052 s/lap, which makes a late stop cheap).
 - **Soft tyres and more seasons** for the pace, driver-rating and SC models; more backtest races, including races with an SC.
 
@@ -1530,6 +1530,16 @@ The mistake draws come from child streams spawned after the cars' own, drawn bef
 `src/driver_character.py` measures what the V12 traits do on track: the same green Monza races are run with the traits on and off, and each driver's signature (lap-1 places gained, clean-air degradation slope, lap-time spread, mistakes per race, pass chance and passes made / conceded per close battle, time lost per held-up lap, and since the stint-length trait the first stop lap and the set's age at a stop) is compared on the same seeds with a bootstrap SE. `python -m src.driver_character --races 1000 --workers 4` writes `outputs/driver_character.csv` (about 5 min); the full table is in [`docs/driver_character.md`](docs/driver_character.md).
 
 On 1,000 races: the **start** trait shows for all 19 drivers (median z 15, NOR −0.63 places on lap 1, VER +0.64), **consistency** for all 12 non-neutral drivers (±0.01–0.02 s of lap sd), **tyre wear** for 11 of 13 (at most 0.0024 s/lap of slope), and **traffic** and **mistakes** for about half. **Stint length** shows for the drivers at the ends of its range (6 of 19 first-stop and 7 of 19 stop-age effects beyond 2 SE, all the expected way: ALB +0.42 laps to the first stop, STR −0.52). **Attack and defence** change the pass chance of every battle exactly as set (up to ±1 pp, ZHO +2.1 pp conceded), but the passes actually made or conceded stay within race noise for most drivers: inside the audit range they are too small to see in the result, and they are not widened beyond it. The policy tests (`tests/test_policy.py`) now run with the traits on; their hand-found scenarios were found again on new seeds.
+
+## Pass timing (V13)
+
+The pass model has one more term, `drs_laps`: the laps in a row the attacker has already started within 1 s (DRS range) of the same defender, capped at 5. `overtake_model.add_drs_laps` counts it on the battle rows; the simulator keeps a per-pair counter (`CarState.drs_pair`), reset by a new defender, a skipped lap or a gap of 1 s or more. Real pairs pass most on their first two DRS laps (0.26, 0.24) and much less after (0.07 from the fifth).
+
+- **Real data.** Pooled fit −0.244 (se 0.031). The saved calibration, held-out log loss: 5-fold by race 0.14079 → 0.13842, 2024 → 2023 0.14432 → 0.14282, 2023 → 2024 0.13560 → 0.13344, Monza 2024 0.09522 → 0.09458.
+- **Simulator calibration (indirect inference under constraints).** The saved model uses −0.1 and the intercept −0.15 over the pooled fit (`DRS_LAPS_COEFFICIENT`, `DRS_LAPS_INTERCEPT_SHIFT`). That point fits the simulated pass rate by DRS lap best while passes per race stay within 32 ± 3 and early passes within about 1 of main: χ² 48.5 → 30.8 over 16 seeds, passes 32.0 → 33.2, early passes 11.6 → 12.3. A point with a closer curve (χ² 16, race-time bias −0.76 s) needed 39 passes per race and was dropped.
+- **Pit model.** It is now fitted to convergence (`newton-cholesky`; lbfgs had stopped early and moved unrelated coefficients), then refitted on the rejoin projection the pass term changes. The held-out race log-likelihood is better in all three splits at each step.
+- **Realism (4 seeds):** 22/22 in tolerance (bias 4.37 → 4.45 s, passes 32.7 → 33.8, early passes 11.6 → 12.5). On 16 seeds the race-time bias is 4.79 → 4.69 s (paired −0.10, se 0.14): the converged pit fit gives −0.21 (se 0.07), the pass term +0.10 (se 0.14).
+- **Not adopted:** the held-up floor change (V10 §6) retried on top (bias within one se; more passes, worse DRS-lap curve).
 
 ## Dashboard (Phase 10)
 

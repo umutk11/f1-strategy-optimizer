@@ -24,6 +24,7 @@ from src.race_simulator import (
     StintTimes,
     battle_probability,
     build_setup,
+    drs_laps,
     pace_drop,
     centred_deviation,
     race_periods,
@@ -478,6 +479,20 @@ def test_drs_train_lowers_the_pass_probability():
     far_ahead, _ = battle_probability(setup, attacker, defender, 0.6, 1.0, 5, defender_gap=3.0)
 
     assert in_train < alone == far_ahead
+
+
+def test_drs_laps_count_the_laps_within_drs_range_of_the_same_car():
+    setup = synthetic_setup(base_pace=PAIR_PACE)
+    defender, attacker = lap_start(setup, [0.6]).cars
+    # overtake_model.add_drs_laps on the simulated laps
+    assert [drs_laps(attacker, defender, 0.6, lap) for lap in (3, 4, 5)] == [0, 1, 2]
+    assert drs_laps(attacker, defender, 0.6, 7) == 0  # a lap missed
+    assert drs_laps(attacker, defender, 1.2, 8) == 0 and attacker.drs_pair is None
+    assert drs_laps(attacker, defender, 0.6, 9) == 0
+
+    fresh, _ = battle_probability(setup, attacker, defender, 0.6, 1.0, 5)
+    later, _ = battle_probability(setup, attacker, defender, 0.6, 1.0, 5, drs_laps=3)
+    assert later < fresh
 
 
 def test_penalty_resets_to_zero_in_clean_air():

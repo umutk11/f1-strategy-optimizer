@@ -69,6 +69,17 @@ REGULARISATION_C = 1.0
 CV_FOLDS = 5
 CLIP_PACE_S = 3.0
 CLIP_TYRE_AGE_LAPS = 30
+# drs_laps saturates here: laps in a row already started within DRS_GAP_S
+# of the same defender (realism_gaps V10 §5, V13 §1)
+DRS_LAPS_CAP = 5
+# The pooled fit gives drs_laps -0.244 on top of the simulator's own
+# selection (the lap-rank pass draw already makes long pairs pass less), so
+# the saved model takes the coefficient and intercept shift at which the
+# simulated pass rate by laps within 1 s comes closest to the real one with
+# the passes per race and the early passes held near main's (indirect
+# inference under constraints, realism_gaps V13 §1)
+DRS_LAPS_COEFFICIENT = -0.1
+DRS_LAPS_INTERCEPT_SHIFT = -0.15
 # battles this far back are the clean-air reference for the time lost
 FAR_GAP_S = 4.0
 TRAFFIC_BINS = [0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0, 3.5, 4.0]
@@ -86,6 +97,9 @@ MEASURABLE_LOSS_S = 0.1
 #   drs_available     gap < 1 s and DRS enabled (see drs_available())
 #   defender_drs_available  the defender has DRS from the car ahead of it
 #                     (optional, default False)
+#   drs_laps          laps in a row the attacker already started within
+#                     DRS_GAP_S of this defender (optional, default 0 = its
+#                     first lap under 1 s or a gap >= 1 s; add_drs_laps)
 # Optional logit offsets:
 #   circuit_overtake_factor  odds multiplier, 1 = average circuit (config/circuits.json)
 #   attacker_rating, defender_rating  logit units, default 0: the seam for driver profiles
@@ -116,6 +130,10 @@ TERMS = {
                       lambda s: np.minimum(np.maximum(value(s, "tyre_age_diff"), -CLIP_TYRE_AGE_LAPS),
                                            CLIP_TYRE_AGE_LAPS) / 10),
     "compound_step": ("compound_step (+ = attacker on the softer compound)", lambda s: value(s, "compound_step")),
+    # The pass rate falls with the laps a pair has already spent within DRS
+    # range: the first DRS laps after closing in pass most (V10 §5, V13 §1).
+    "drs_laps": (f"min(drs_laps, {DRS_LAPS_CAP})",
+                 lambda s: np.minimum(optional_value(s, "drs_laps"), DRS_LAPS_CAP)),
 }
 
 FEATURE_GROUPS = {
@@ -124,6 +142,7 @@ FEATURE_GROUPS = {
     "drs train": ["drs_train"],
     "pace advantage": ["pace"],
     "tyre age": ["tyre_age_diff"],
+    "drs laps": ["drs_laps"],
 }
 FEATURES = [term for terms in FEATURE_GROUPS.values() for term in terms]
 
@@ -147,7 +166,27 @@ def logit_offset(state):
 
 # ---------------------------------------------------------------- fit
 
+def add_drs_laps(battles):
+    # drs_laps: rows in a row before this one with the same attacker behind
+    # the same defender on consecutive laps, this one and each of them
+    # started within DRS_GAP_S; 0 on a row started at 1 s or more
+    battles = battles.sort_values(["race_id", "driver", "lap_number"])
+    close = battles["gap_s"] < DRS_GAP_S
+    previous = battles.groupby(["race_id", "driver"])[["lap_number", "opponent"]].shift()
+    previous_close = close.groupby([battles["race_id"], battles["driver"]]).shift(fill_value=False)
+    continued = (close & previous_close.astype(bool) & (previous["lap_number"] == battles["lap_number"] - 1)
+                 & (previous["opponent"] == battles["opponent"]))
+    run = (~continued).cumsum()
+    laps = continued.astype(int).groupby(run).cumsum()
+    return battles.assign(drs_laps=laps).sort_index()
+
+
 def model_battles(battles):
+    # drs_laps needs the rows beyond the attack range, so it is counted
+    # before they are dropped (battles without the pair columns keep the
+    # term's default, 0)
+    if "drs_laps" not in battles and {"driver", "lap_number", "opponent"} <= set(battles):
+        battles = add_drs_laps(battles)
     return battles[battles["gap_s"] <= MAX_ATTACK_GAP_S].reset_index(drop=True)
 
 
@@ -206,6 +245,7 @@ SCALAR_TERMS = {
     "pace": lambda s: min(max(float(s["pace_advantage_s"]), -CLIP_PACE_S), CLIP_PACE_S),
     "tyre_age_diff": lambda s: min(max(float(s["tyre_age_diff"]), -CLIP_TYRE_AGE_LAPS), CLIP_TYRE_AGE_LAPS) / 10,
     "compound_step": lambda s: float(s["compound_step"]),
+    "drs_laps": lambda s: float(min(s.get("drs_laps", 0), DRS_LAPS_CAP)),
 }
 SCALAR_TYPES = (int, float, np.bool_)
 # id(coefficients) -> (coefficients, copy, terms, weights, scalar terms cover them)
@@ -267,7 +307,7 @@ def log_factor(factor):
 
 def battle_overtake_probability(model, gap_s, pace_advantage_s, tyre_age_diff, drs_available,
                                 defender_drs_available=False, circuit_overtake_factor=1.0, attacker_rating=0.0,
-                                defender_rating=0.0):
+                                defender_rating=0.0, drs_laps=0):
     """overtake_probability of one battle of plain scalars, with the same float operations.
 
     The design row is built inline and its product with the weights summed
@@ -282,11 +322,11 @@ def battle_overtake_probability(model, gap_s, pace_advantage_s, tyre_age_diff, d
             "gap_s": gap_s, "pace_advantage_s": pace_advantage_s, "tyre_age_diff": tyre_age_diff,
             "drs_available": drs_available, "defender_drs_available": defender_drs_available,
             "circuit_overtake_factor": circuit_overtake_factor, "attacker_rating": attacker_rating,
-            "defender_rating": defender_rating}, model)
+            "defender_rating": defender_rating, "drs_laps": drs_laps}, model)
     gap, drs = float(gap_s), float(drs_available)
     if gap > MAX_ATTACK_GAP_S:
         return 0.0
-    w_gap, w_over, w_lockout, w_train, w_pace, w_tyre = weights
+    w_gap, w_over, w_lockout, w_train, w_pace, w_tyre, w_drs_laps = weights
     dot = 0.0
     dot += gap * w_gap
     dot += max(gap - 1, 0.0) * w_over
@@ -294,6 +334,7 @@ def battle_overtake_probability(model, gap_s, pace_advantage_s, tyre_age_diff, d
     dot += drs * float(defender_drs_available) * w_train
     dot += min(max(float(pace_advantage_s), -CLIP_PACE_S), CLIP_PACE_S) * w_pace
     dot += min(max(float(tyre_age_diff), -CLIP_TYRE_AGE_LAPS), CLIP_TYRE_AGE_LAPS) / 10 * w_tyre
+    dot += float(min(drs_laps, DRS_LAPS_CAP)) * w_drs_laps
     offset = log_factor(circuit_overtake_factor) + float(attacker_rating) - float(defender_rating)
     try:
         return 1 / (1 + math.exp(-(model["intercept"] + dot + offset)))
@@ -939,6 +980,10 @@ def main():
     prior_sd = min(sd for sd, score in prior_scores.items() if score["log_loss"] <= best + PRIOR_SD_TOLERANCE)
 
     model = fit_overtake_model(data, prior_sd=prior_sd)
+    print(f"\nPooled fit: intercept {model['intercept']}, drs_laps {model['coefficients']['drs_laps']}; saved "
+          f"with drs_laps {DRS_LAPS_COEFFICIENT} and the intercept {DRS_LAPS_INTERCEPT_SHIFT:+} (V13 §1)")
+    model["intercept"] = round(model["intercept"] + DRS_LAPS_INTERCEPT_SHIFT, 4)
+    model["coefficients"]["drs_laps"] = DRS_LAPS_COEFFICIENT
     model["traffic"] = traffic
     model["follow"] = follow
     model["thresholds"] = {"traffic_gap_s": traffic["gap_s"], "dirty_air_gap_s": DIRTY_AIR_GAP_S,

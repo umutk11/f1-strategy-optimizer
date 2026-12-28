@@ -86,6 +86,9 @@ class CarState:
     pending_stop: dict = None
     # seconds that traffic added to the lap just completed (0 in clean air)
     traffic_penalty: float = 0.0
+    # (defender, lap, drs_laps) of the last lap the car started within DRS
+    # range of a car on its lap, else None (race_simulator.drs_laps)
+    drs_pair: tuple = None
 
 
 @dataclass

@@ -6,6 +6,7 @@ from src.circuit_features import load_circuit_features
 from src.overtake_data import BATTLES_PATH
 from src.overtake_model import (
     DIRTY_AIR_GAP_S,
+    DRS_LAPS_CAP,
     FEATURES,
     FOLLOW_GAP_QUANTILES_S,
     FOLLOW_PARAMS,
@@ -16,6 +17,7 @@ from src.overtake_model import (
     REJOIN_FOLLOW_LAPS,
     TRAFFIC_GAP_S,
     TRAFFIC_PARAMS,
+    add_drs_laps,
     circuit_follow_params,
     circuit_overtake_factor,
     drs_available,
@@ -129,9 +131,32 @@ def test_one_battle_fast_path_equals_the_array_path_exactly():
             "defender_drs_available": bool(rng.random() < 0.5),
             "circuit_overtake_factor": float(rng.uniform(0.3, 2)),
             "attacker_rating": float(rng.normal(0, 0.3)), "defender_rating": float(rng.normal(0, 0.3)),
+            "drs_laps": int(rng.integers(0, 9)),
         }
         arrays = {key: np.array([value]) for key, value in scalars.items()}
         assert overtake_probability(scalars, saved) == overtake_probability(arrays, saved)[0]
+
+
+def test_drs_laps_count_consecutive_laps_within_drs_range_of_the_same_car():
+    battles = pd.DataFrame({
+        "race_id": ["r"] * 9, "driver": ["B"] * 9,
+        "lap_number": [1, 2, 3, 4, 5, 7, 8, 9, 10],
+        "opponent": ["A", "A", "A", "A", "C", "C", "C", "C", "C"],
+        "gap_s": [1.4, 0.8, 0.6, 0.9, 0.5, 0.7, 0.4, 1.2, 0.3],
+    })
+    # the first lap under 1 s is 0; a new defender, a skipped lap or a lap
+    # started at 1 s or more restarts the count
+    assert add_drs_laps(battles)["drs_laps"].tolist() == [0, 0, 1, 2, 0, 0, 1, 0, 0]
+
+
+def test_saved_pass_model_falls_with_the_laps_in_drs_range():
+    saved = load_overtake_model()
+    assert saved["coefficients"]["drs_laps"] < 0
+    base = {"gap_s": 0.6, "pace_advantage_s": 0.5, "tyre_age_diff": 0.0, "drs_available": True}
+    first = overtake_probability(base, saved)
+    assert overtake_probability({**base, "drs_laps": 2}, saved) < first
+    assert overtake_probability({**base, "drs_laps": DRS_LAPS_CAP + 4}, saved) == pytest.approx(
+        overtake_probability({**base, "drs_laps": DRS_LAPS_CAP}, saved))
 
 
 def test_follow_loss_scalar_path_equals_the_array_path_exactly():

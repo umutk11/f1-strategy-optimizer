@@ -381,10 +381,11 @@ def drs_open(season, racing_lap_index):
     return bool(drs_enabled(season, racing_lap_index))
 
 
-def battle_probability(setup, attacker, defender, gap, pace_advantage, lap_number, defender_gap=None):
+def battle_probability(setup, attacker, defender, gap, pace_advantage, lap_number, defender_gap=None, drs_laps=0):
     # lap_number: the racing_lap_index, which sets DRS; defender_gap: the
     # defender's own gap to the car ahead of it (None if it leads its lap);
-    # within DRS range the two cars are a DRS train
+    # within DRS range the two cars are a DRS train; drs_laps: laps in a row
+    # the attacker already started within DRS range of this defender
     attacker_rating, defender_rating = battle_ratings(setup.driver_profiles, attacker.driver, defender.driver)
     # drs_available for both cars with one drs_enabled
     enabled = drs_open(setup.circuit.get("season", 2024), lap_number)
@@ -393,8 +394,21 @@ def battle_probability(setup, attacker, defender, gap, pace_advantage, lap_numbe
     probability = battle_overtake_probability(setup.overtake_model, gap, pace_advantage,
                                               defender.tyre_age - attacker.tyre_age, drs, defender_drs,
                                               setup.circuit.get("overtake_factor", 1.0), attacker_rating,
-                                              defender_rating)
+                                              defender_rating, drs_laps)
     return probability, drs
+
+
+def drs_laps(attacker, defender, gap, lap):
+    # laps in a row the attacker already started within DRS_GAP_S of this
+    # defender (overtake_model.add_drs_laps): 0 on its first such lap and at
+    # 1 s or more; records this lap on the attacker
+    previous = attacker.drs_pair
+    if gap >= DRS_GAP_S:
+        attacker.drs_pair = None
+        return 0
+    laps = previous[2] + 1 if previous is not None and previous[0] == defender.driver and previous[1] == lap - 1 else 0
+    attacker.drs_pair = (defender.driver, lap, laps)
+    return laps
 
 
 def relative_lap_rank(setup, attacker, defender, lap_noise, rng):
@@ -505,9 +519,10 @@ def resolve_traffic(setup, race, lap_times, rng, on_set=None, pace=None, follow=
             defender_gap = defender.total_time - cars[index - 1].total_time if index > 0 else None
             pace_advantage = expected[defender.driver] - expected[attacker.driver]
             probability, drs = 0.0, False
+            laps_in_drs = drs_laps(attacker, defender, gap, lap)
             if gap <= MAX_ATTACK_GAP_S:
                 probability, drs = battle_probability(setup, attacker, defender, gap, pace_advantage,
-                                                      racing_lap, defender_gap)
+                                                      racing_lap, defender_gap, laps_in_drs)
                 probability = min(probability * restart_multiplier, 1.0)
             attacker_rng = car_rng(rng, attacker.driver)
             passed = (probability > 0

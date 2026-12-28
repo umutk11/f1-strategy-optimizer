@@ -684,3 +684,67 @@ Pooled over battle laps the sim pass rate is 0.33 / 0.36 / 0.25 at 0–0.2 / 0.2
 **Reading.** `src/overtake_model.py` does not over-predict passes at the smallest gaps in general. On the first two battle laps it under-predicts at every gap under 1 s (0.22–0.34 vs 0.37–0.55). The over-prediction is in sustained battles (battle lap 2 and later) at 0.2–0.5 s: 0.43 vs 0.32 at 0.2–0.35 s and 0.27 vs 0.19 at 0.35–0.5 s. Under the current floor almost no sim battle reaches lap 2+ under 0.2 s (3 rows), so the floored cars land in exactly the 0.2–0.5 s bins where the pass draw is too high. Moving the floor down filled those bins further, which is why passes went up. The real decline in pass rate from battle laps 0–1 to 2+ (0.44 → 0.32 at 0.2–0.35 s) is missing in the sim, which goes the other way (0.28 → 0.43). Caveat: the real n at 0–0.2 s is small (56 and 36 rows).
 
 **Next.** Fix the pass draw before the floor: let the pass probability fall with battle duration at small gaps (a gap × battle-lap interaction, or the V10 §4 duration term refitted on gaps under 0.5 s), and raise the lap 0–1 rate. Then retry the floor change. Validate with this table, the scorecard pass counts and the golden hashes. No model change in this round; the golden hashes and the three known gaps are unchanged.
+
+# V13: the pit model's convergence and the pass model's DRS-lap term
+
+## 1. `drs_laps` in the pass model, calibrated by indirect inference under pass-count constraints (adopted); the held-up floor retried (not adopted)
+
+V10 §5 found that real pass timing is carried by the laps a pair has already spent within 1 s of each other, not by the laps within 3 s. V11 §1 found that the simulator under-predicts the first battle laps at small gaps and over-predicts the later ones. This round adds that state to the pass model and calibrates it in the simulator. Sim: 40 green races per seed, seeds 0–15000 (16 seeds) unless stated. The bias is a paired difference against main on the same seeds. The grid ran on a31e466. The final rows (main, pit fit only, adopted) were rerun on 765d50c, where a held-up driver keeps its mistake and degradation trait. Geometric rows and the `d1run` curve as V10 §3/§5 (start gap < 1 s, follower 0.3–1.0 s/lap faster). Scratch scripts `v13/` (not in the repo).
+
+**The term.** `drs_laps` = laps in a row the attacker has already started within 1 s of the same defender, entered as `min(drs_laps, 5)`. It is 0 on its first such lap and on any lap started at 1 s or more; a new defender or a missing lap restarts it. `overtake_model.add_drs_laps` counts it on the battle rows before the attack-range filter. The simulator keeps a per-pair counter on the car (`CarState.drs_pair`, `race_simulator.drs_laps`), reset when the defender changes, a lap is skipped (SC/VSC, pit lane) or the gap is ≥ 1 s. It goes into the inline single-battle path (`battle_overtake_probability`, bit-equal to `overtake_probability` on 200,000 random battles). The rejoin projection keeps the default 0.
+
+**First: the pit model's fit (own commit).** `fit_pit_model` used `LogisticRegression` (lbfgs, `max_iter=2000`, default tolerance), which stops before convergence on this unscaled design. A first version of this round changed only the projection's traffic cost, on 7.8% of the pit rows, and the refit still moved unrelated coefficients: free stop 2.05 → 0.98, life 3.95 → 3.51, SC lap 1 0.95 → 0.33. Fitted to convergence, the old and new inputs give the same non-rejoin terms (life 4.444 / 4.439, free stop 1.875 / 1.872). The fit now uses `solver="newton-cholesky", tol=1e-10`: the same optimum as lbfgs at tol 1e-10, 0.5 s per fit. Refit on main's inputs, held-out race log-likelihood with race tyre life integrated out (minus, per lap; 5-fold / 2023 → 2024 / 2024 → 2023): 0.091419 / 0.090962 / 0.092396 → **0.091367 / 0.090882** / 0.092418. On 765d50c: realism (4 seeds) 22/22, bias 4.37 → 4.42 s, MAE 7.57 → 7.73 s. 16 seeds: bias 4.79 → 4.59 s (paired −0.21, se 0.07), passes 32.0 → 32.0, early passes 11.6 → 11.6.
+
+**Pooled fit, held-out log loss** (prior sd 0.5; fitted without Monza for the Monza columns):
+
+| Pass model | 5-fold by race | 2024 → 2023 | 2023 → 2024 | Monza 2024 | Monza 2023 |
+|---|---|---|---|---|---|
+| current | 0.14079 | 0.14432 | 0.13560 | 0.09522 | 0.15839 |
+| + `drs_laps`, pooled fit | **0.13692** | **0.14195** | **0.13238** | 0.09665 | **0.15706** |
+| + `drs_laps`, adopted calibration | 0.13842 | 0.14282 | 0.13344 | **0.09458** | 0.15758 |
+
+Pooled fit: `drs_laps` −0.244 (se 0.031), intercept 0.763 (from 0.254); the DRS lockout term moves to −1.43 and the Monza factor to 0.914. By `drs_laps` the real battle rows pass at 0.270, 0.267, 0.148, 0.122, 0.135, 0.072. The adopted calibration also beats the current model in every split, Monza 2024 included.
+
+**Indirect inference.** Grid: the `drs_laps` coefficient times an intercept shift over the pooled fit, 4 seeds per point, the best points rerun on 16 seeds. χ² of the `d1run` curve against the real one (6 bins, binomial variance on both sides).
+
+- *Unconstrained (first pass):* the best curve was at −0.2 / +0.4 (χ² 15.8, 16-seed bias −0.76 s, se 0.22). It cost +6.7 passes per race (38.7 against real 32) and +4.0 early passes (15.6 against real 5). Those rows had matched since V8, so that point was dropped.
+- *Constrained:* 16-seed passes per race within 32 ± 3 and early passes at most ~1 above main. Grid rows on a31e466 (main there: bias 4.42 s); the paired Δ is against that main.
+
+| point (16 seeds) | d1run 0 | 1 | 2 | 3 | 4 | 5+ | χ² | passes | early passes | front-6 laps < 1 s | bias, s | paired Δ (se) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| real (pooled) | 0.257 | 0.242 | 0.139 | 0.123 | 0.096 | 0.072 | | 32 | 5 | 36 | | |
+| main | 0.193 | 0.147 | 0.115 | 0.111 | 0.103 | 0.107 | 46.0 | 32.0 | 11.6 | 74.5 | 4.42 | — |
+| pit fit only | 0.192 | 0.148 | 0.117 | 0.111 | 0.103 | 0.101 | 43.9 | 32.1 | 11.5 | 74.5 | 4.39 | −0.02 (0.09) |
+| −0.1, +0 | 0.220 | 0.160 | 0.122 | 0.102 | 0.101 | 0.105 | 28.0 | 35.0 | 13.5 ✗ | 72.3 | 4.17 | −0.24 (0.18) |
+| −0.2, +0 | 0.222 | 0.154 | 0.106 | 0.091 | 0.085 | 0.076 | 28.3 | 33.7 | 12.7 (edge) | 73.4 | 4.46 | +0.04 (0.22) |
+| −0.2, −0.15 | 0.213 | 0.147 | 0.100 | 0.085 | 0.083 | 0.077 | 36.0 | 31.9 | 11.7 | 74.6 | 4.46 | +0.04 (0.16) |
+| −0.3, +0 | 0.222 | 0.146 | 0.095 | 0.069 | 0.071 | 0.058 | 37.7 | 32.4 | 11.9 | 74.7 | 4.66 | +0.25 (0.21) |
+| −0.1, −0.3 | 0.200 | 0.149 | 0.106 | 0.093 | 0.093 | 0.082 | 38.9 | 31.4 | 11.5 | 75.0 | 4.40 | −0.02 (0.18) |
+| **−0.1, −0.15, pit model refitted (adopted)** | 0.212 | 0.156 | 0.111 | 0.110 | 0.099 | 0.098 | **31.5** | **33.2** | **12.5** | 74.1 | 4.47 | +0.05 (0.19) |
+
+**On 765d50c (16 seeds; paired Δ against 765d50c main):**
+
+| model | χ² | passes | early passes | front-6 | bias, s | paired Δ (se) |
+|---|---|---|---|---|---|---|
+| main (765d50c) | 48.5 | 32.0 | 11.6 | 74.5 | 4.79 | — |
+| pit fit only | 47.4 | 32.0 | 11.6 | 74.6 | 4.59 | −0.21 (0.07) |
+| **adopted (pit fit + `drs_laps`)** | **30.8** | 33.2 | 12.3 | 74.4 | 4.69 | −0.10 (0.14); +0.10 (0.14) against the pit fit only |
+| −0.1, +0 (passes at the edge, early passes +1.7) | 22.4 | 35.0 | 13.3 | 72.5 | 4.52 | −0.27 (0.19) |
+| −0.2, −0.15 | 36.2 | 31.7 | 11.5 | 76.1 | 4.81 | +0.02 (0.20) |
+
+The grid points used the pit model refitted at the pooled point. The adopted row has its own refit; the same point before that refit had χ² 30.7, 33.1 passes, 12.4 early passes and −0.10 (0.21). Adopted: `drs_laps` −0.1 and the intercept −0.15 over the pooled fit (saved 0.6127; `DRS_LAPS_COEFFICIENT`, `DRS_LAPS_INTERCEPT_SHIFT` in `src/overtake_model.py`, applied by its `main()` after the fit).
+
+**The pit decision model** is refitted on the projection the new pass model changes, with the converged fitter. Held-out race log-likelihood: 0.091367 / 0.090882 / 0.092418 → **0.091358 / 0.090860 / 0.092401**, better in all three. Rejoin coefficients: positions lost −0.043 → −0.042, traffic cost −0.160 → −0.171, clear air +0.113 → +0.115.
+
+**The held-up floor (not adopted).** The V11 floor (a floored follower placed at the 5–15% held-up levels, 0.20–0.34 s) was retried on the unconstrained point. With and without re-levelling the intercept it moved the 16-seed bias by 0.1–0.2 s (inside one se), and it made the `d1run` χ² (20.9–25.0 against 15.8), the passes (39.4–42.4) and the front-6 close laps (70.1–72.0 against 68.7) worse. Under the pass-count constraint it only adds passes, so it was not tried again. `behind()` is unchanged.
+
+**Scorecard (`python -m src.realism`, 4 seeds, on 765d50c): 22/22 in tolerance.** Main → V13: race time bias 4.37 → 4.45 s (seed sd 0.99), MAE 7.57 → 7.59 s, passes per race 32.68 → 33.76, 1-stop share 48.2%, SC call-lap share 78.0%. Known gaps: first stop lap 18.25 → 18.50 (real 15), early passes 11.6 → 12.47 (real 5), front-6 close laps 74.27 → 74.38 (real 36). Geometric laps within 1 s per car 9.99 (real 9.00). On 16 seeds 6 seeds reach the 5 s bias tolerance, as on main (6), with between-seed sd 0.80 (0.78).
+
+**Reading.**
+
+- Under the pass-count constraints the `drs_laps` term improves the pass model out of sample in every split and the simulated `d1run` curve by a third (χ² 48.5 → 30.8 on 765d50c). The race-time bias stays neutral: −0.10 ± 0.14 s against main on 765d50c, of which the converged pit fit gives −0.21 ± 0.07.
+- The bias gain of the unconstrained point (−0.76 s) came with its extra passes, not with the curve shape. Every point with passes ≤ 35 is within one se of main's bias. The extra passes shorten the stuck laps behind slower cars, and that is what lowered the bias; the real race does not support that pass count.
+- The first two DRS laps are still short (0.21 / 0.16 against 0.26 / 0.24). Raising them within the pass budget needs fewer passes elsewhere: the rows outside the curve (follower > 1 s/lap faster, gaps 1–2.5 s) or the early laps.
+- The golden hashes are recaptured. With the previous configs the code reproduces every earlier hash.
+
+**Next.** (1) Find where the extra passes sit outside the `d1run` rows, and take them out with a term, not the level, so that the first DRS laps can rise within the 32-pass budget. (2) `closing_s` as a pass term, calibrated the same way. (3) The early-pass excess (12.5 against 5) is a start and lap-1 issue (V9), not a pass-model level issue.

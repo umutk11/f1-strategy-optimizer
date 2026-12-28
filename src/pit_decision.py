@@ -501,7 +501,10 @@ def fit_pit_model(laps, terms=FEATURES, c=REGULARISATION_C, race_life=True):
     targets = fit_target_stint_laps(laps)
     life = fit_race_life(laps) if race_life else {"sd": 0.0, "noise_var": 0.0}
     laps = add_target_laps(laps, targets, race_life_offsets(laps, targets, life))
-    regression = LogisticRegression(C=c, max_iter=2000)
+    # Newton's method to convergence: lbfgs at its default tolerance stopped
+    # early on this unscaled design, so a small change in one input moved
+    # unrelated coefficients (realism_gaps V13 §1)
+    regression = LogisticRegression(C=c, solver="newton-cholesky", tol=1e-10, max_iter=1000)
     regression.fit(design_matrix(laps, terms), laps["pitted_this_lap"].to_numpy())
     return {
         "intercept": round(float(regression.intercept_[0]), 4),
