@@ -280,7 +280,15 @@ def check_stop_gain_inputs(state, terms):
 def design_matrix(state, terms=FEATURES):
     check_stop_gain_inputs(state, terms)
     columns = [np.asarray(TERMS[term][1](state), dtype=float) for term in terms]
-    return np.column_stack(np.broadcast_arrays(*columns))
+    shape = np.broadcast_shapes(*(column.shape for column in columns))
+    if len(shape) > 1:
+        return np.column_stack(np.broadcast_arrays(*columns))
+    # one row per car (a scalar state is one row), filled column by column:
+    # the matrix np.column_stack builds, without broadcasting each column
+    matrix = np.empty((shape[0] if shape else 1, len(columns)))
+    for j, column in enumerate(columns):
+        matrix[:, j] = column
+    return matrix
 
 
 # ---------------------------------------------------------------- data
@@ -509,10 +517,11 @@ def fit_pit_model(laps, terms=FEATURES, c=REGULARISATION_C, race_life=True):
 
 # ---------------------------------------------------------------- decisions
 
-def pit_probability(features, model):
+def pit_probability(features, model, matrix=None):
+    # matrix: design_matrix(features, the model's terms) when the caller has it
     terms = list(model["coefficients"])
     weights = np.array([model["coefficients"][t] for t in terms])
-    logit = model["intercept"] + design_matrix(features, terms) @ weights
+    logit = model["intercept"] + (design_matrix(features, terms) if matrix is None else matrix) @ weights
     probability = 1 / (1 + np.exp(-logit))
     return float(probability[0]) if np.ndim(features["tyre_life"]) == 0 else probability
 
@@ -547,16 +556,19 @@ def forced_and_blocked(features, model):
     return forced & ~blocked, blocked
 
 
-def decide_pit(features, model, rng, uniforms=None, shift=None):
+def decide_pit(features, model, rng, uniforms=None, shift=None, probability=None, forced_blocked=None):
     # uniforms: the cars' own U(0, 1) draws for this call, instead of drawing
     # from rng; shift: the strategist's logit shift per car (src.strategist),
-    # None = the baseline hazard
-    probability = pit_probability(features, model)
+    # None = the baseline hazard; probability: pit_probability(features,
+    # model), forced_blocked: forced_and_blocked(features, model) when the
+    # caller has them
+    if probability is None:
+        probability = pit_probability(features, model)
     if shift is not None:
         from src.strategist import stopped_probability
 
         probability = stopped_probability(probability, shift)
-    forced, blocked = forced_and_blocked(features, model)
+    forced, blocked = forced_and_blocked(features, model) if forced_blocked is None else forced_blocked
     draws = rng.random(np.shape(probability)) if uniforms is None else np.reshape(uniforms, np.shape(probability))
     pit = (draws < probability) | forced
     pit &= ~blocked

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from src.overtake_model import FOLLOW_PARAMS
-from src.rejoin import HORIZON_LAPS, project_rejoin
+from src.rejoin import HORIZON_LAPS, RejoinProjection, project_rejoin, rejoin_bounds
 
 KEYS = ("rejoin_position", "positions_lost", "cars_ahead_1s", "cars_ahead_2_5s", "cars_behind_1s",
         "drs_train_ahead", "traffic_cost_s", "clear_air")
@@ -185,3 +185,38 @@ def test_rejoin_pace_share_applies_to_the_stopping_car_and_rejoining_field_cars(
     flagged = project_rejoin(**common, rejoining=np.array([False, False, True]))
     assert default["traffic_cost_s"][0] == none["traffic_cost_s"][0]
     assert flagged["traffic_cost_s"][0] < none["traffic_cost_s"][0]
+
+
+@pytest.mark.parametrize("follow", [FOLLOW_PARAMS, TOW_FOLLOW, {**FOLLOW_PARAMS, "rejoin_pace_share": -0.2}])
+def test_bounds_are_below_the_projection(follow):
+    # rejoin_bounds and cost_floor are lower bounds of positions_lost and
+    # traffic_cost_s (choose_stops skips the cars whose draw they settle)
+    rng = np.random.default_rng(11)
+    for _ in range(200):
+        n = int(rng.integers(2, 21))
+        start = np.sort(rng.uniform(0, 40, n))
+        start = np.round(start, 0) if rng.random() < 0.3 else start
+        expected = LAP_S + rng.normal(0, 0.8, n)
+        m = int(rng.integers(1, n + 1))
+        stopping = rng.choice(n, m, replace=False)
+        kwargs = dict(order_start_s=start - start.min(), expected_lap_s=expected, on_lead_lap=rng.random(n) < 0.85,
+                      in_pit=rng.random(n) < 0.1, stopping=stopping, pit_loss_s=rng.uniform(5, 30, m),
+                      new_lap_s=expected[stopping] - rng.uniform(-0.5, 2, m), neutral_laps=rng.integers(0, 4, m),
+                      follow=follow)
+        exact = project_rejoin(**kwargs, drs_enabled=True, rejoining=rng.random(n) < 0.3)
+        lost, floor = rejoin_bounds(**kwargs)
+        assert np.all(exact["positions_lost"] >= np.array(lost))
+        assert np.all(exact["traffic_cost_s"] >= np.array(floor))
+        projection = RejoinProjection(**kwargs, drs_enabled=True)
+        assert np.all(project_rejoin(**kwargs, drs_enabled=True)["traffic_cost_s"]
+                      >= np.array(projection.cost_floor()))
+        assert np.array(projection.cost_floor()) @ np.ones(m) >= np.array(floor) @ np.ones(m) - 1e-9 * m
+
+
+def test_bounds_need_ordered_times_and_a_pit_loss():
+    common = dict(expected_lap_s=np.full(3, LAP_S), on_lead_lap=np.ones(3, dtype=bool), in_pit=np.zeros(3, dtype=bool),
+                  stopping=np.array([1]), new_lap_s=np.array([LAP_S - 1]), neutral_laps=np.array([0]),
+                  follow=FOLLOW_PARAMS)
+    assert rejoin_bounds(order_start_s=np.array([0.0, 5.0, 2.0]), pit_loss_s=np.array([20.0]), **common) is None
+    assert rejoin_bounds(order_start_s=np.array([0.0, 2.0, 5.0]), pit_loss_s=np.array([0.0]), **common) is None
+    assert rejoin_bounds(order_start_s=np.array([0.0, 2.0, 5.0]), pit_loss_s=np.array([20.0]), **common) is not None

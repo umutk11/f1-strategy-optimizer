@@ -41,6 +41,7 @@ from src.overtake_model import (
     REJOIN_FOLLOW_LAPS,
     circuit_follow_params,
     follow_loss,
+    battle_overtake_probability,
     follow_weight,
     load_overtake_model,
     overtake_probability,
@@ -50,10 +51,15 @@ from src.pace_model import PaceModel, add_gap_ahead, fit_pace_model, load_circui
 from src.pace_variability import PaceDeviation, circuit_params, driver_scale, load_params, sample_pace_deviation
 from src.pit_data import FUEL_EFFECT_RACE_S, PACE_WINDOW_LAPS
 from src.pit_decision import (
+    REJOIN_TERMS,
+    STOP_GAIN_TERMS,
+    TERMS as PIT_TERMS,
     choose_compound,
     decide_pit,
+    design_matrix,
     forced_and_blocked,
     load_model,
+    pit_probability,
     sample_race_life_factor,
     target_laps,
     uses_rejoin,
@@ -71,11 +77,11 @@ from src.safety_car import (
     sample_restart_gaps,
 )
 from src.race_life import race_life_of, sample_life_factor
-from src.rejoin import project_rejoin
+from src.rejoin import RejoinProjection, project_rejoin, rejoin_bounds
 from src.rejoin_data import (HORIZON_MIDDLE, REJOIN_COLUMNS, ahead_known, expected_neutral_laps, projected_ahead,
                              set_lap_delta)
 from src.stop_gain import stop_gain
-from src.stop_gain_data import STOP_GAIN_COLUMNS, THREAT_LAG_COLUMN, rejoin_gaps, stop_gain_state
+from src.stop_gain_data import STOP_GAIN_COLUMNS, THREAT_LAG_COLUMN, expected_compounds, rejoin_gaps, stop_gain_state
 from src.strategist import (STAY_OUT_LAPS, in_pit_window, is_on, later_clear_air, load_strategist, min_stint_of,
                             strategist_shift)
 from src.strategy import MIN_FIRST_STOP_LAP, as_stints, pit_laps, strategy_from_pit_log, validate_strategy
@@ -368,16 +374,10 @@ def battle_probability(setup, attacker, defender, gap, pace_advantage, lap_numbe
     enabled = drs_open(setup.circuit.get("season", 2024), lap_number)
     drs = enabled and gap < DRS_GAP_S
     defender_drs = enabled and defender_gap is not None and defender_gap < DRS_GAP_S
-    probability = overtake_probability({
-        "gap_s": gap,
-        "pace_advantage_s": pace_advantage,
-        "tyre_age_diff": defender.tyre_age - attacker.tyre_age,
-        "drs_available": drs,
-        "defender_drs_available": defender_drs,
-        "circuit_overtake_factor": setup.circuit.get("overtake_factor", 1.0),
-        "attacker_rating": attacker_rating,
-        "defender_rating": defender_rating,
-    }, setup.overtake_model)
+    probability = battle_overtake_probability(setup.overtake_model, gap, pace_advantage,
+                                              defender.tyre_age - attacker.tyre_age, drs, defender_drs,
+                                              setup.circuit.get("overtake_factor", 1.0), attacker_rating,
+                                              defender_rating)
     return probability, drs
 
 
@@ -424,11 +424,14 @@ def rejoining(car, lap):
     return since is not None and 1 <= since <= REJOIN_FOLLOW_LAPS
 
 
-def resolve_traffic(setup, race, lap_times, rng, on_set=None, pace=None):
+def resolve_traffic(setup, race, lap_times, rng, on_set=None, pace=None, follow=None, log_drivers=None):
     # rng: a Generator or the cars' own traffic streams (car_rng); on_set:
     # {driver: laps_on_set} for the fresh-tyre delta (None = none); pace:
     # {driver: clean_pace} when the caller has it (for a car not on its
-    # out-lap it is expected_lap_time).
+    # out-lap it is expected_lap_time); follow: the circuit's follow
+    # parameters (circuit_follow_params) when the caller has them;
+    # log_drivers: only the battles of these drivers go to the overtake log
+    # (None = every battle; race_result keeps only theirs anyway).
     # Turns clean-air lap times into final ones. Cars on the same lap are
     # taken front to back in road order at the start of the lap; each one
     # fights the car directly ahead (the defender).
@@ -457,8 +460,12 @@ def resolve_traffic(setup, race, lap_times, rng, on_set=None, pace=None):
     if lap == 1:
         return final
     circuit = setup.circuit
-    follow = circuit_follow_params(setup.overtake_model["follow"], circuit["pit_model_circuit"],
-                                   circuit.get("season", 2024), setup.circuit_features)
+    if follow is None:
+        follow = circuit_follow_params(setup.overtake_model["follow"], circuit["pit_model_circuit"],
+                                       circuit.get("season", 2024), setup.circuit_features)
+    racing_lap = racing_lap_index(race)
+    traits = setup.driver_traits
+    held_up_gap = traits["held_up_gap_s"] if traits is not None else None
 
     by_lap = {}
     for car in running:
@@ -480,7 +487,7 @@ def resolve_traffic(setup, race, lap_times, rng, on_set=None, pace=None):
             probability, drs = 0.0, False
             if gap <= MAX_ATTACK_GAP_S:
                 probability, drs = battle_probability(setup, attacker, defender, gap, pace_advantage,
-                                                      racing_lap_index(race), defender_gap)
+                                                      racing_lap, defender_gap)
                 probability = min(probability * restart_multiplier, 1.0)
             attacker_rng = car_rng(rng, attacker.driver)
             passed = (probability > 0
@@ -496,12 +503,13 @@ def resolve_traffic(setup, race, lap_times, rng, on_set=None, pace=None):
                 lap_time = (expected[attacker.driver]
                             + follow_loss(gap, pace_advantage, defender_loss, follow, rejoining(attacker, lap))
                             + math.sqrt(1 - weight**2) * lap_noise[attacker.driver])
-                if setup.driver_traits is not None and gap <= setup.driver_traits["held_up_gap_s"]:
-                    lap_time += trait(setup.driver_traits, attacker.driver, "follow_loss_s")
+                if held_up_gap is not None and gap <= held_up_gap:
+                    lap_time += trait(traits, attacker.driver, "follow_loss_s")
                 end[attacker.driver] = behind(attacker.total_time + lap_time, max(ceiling, end[defender.driver]),
                                               FOLLOW_GAP_QUANTILES_S, attacker_rng)
             ceiling = max(ceiling, end[defender.driver])
-            if probability > 0:
+            if probability > 0 and (log_drivers is None or attacker.driver in log_drivers
+                                    or defender.driver in log_drivers):
                 race.overtake_log.append({
                     "lap": lap, "attacker": attacker.driver, "defender": defender.driver,
                     "gap": round(gap, 3), "pace_advantage": round(pace_advantage, 3), "drs": drs,
@@ -703,8 +711,22 @@ def stop_gain_inputs(setup, race, cars, starts, used, laps_remaining, loss_facto
     return own
 
 
+# the stop-gain terms that are 0 off an SC / VSC call lap (pit_decision.call_lap_gain)
+CALL_LAP_GAIN_TERMS = {"sc_gain", "sc_gain_log", "sc_gain_cap4", "sc_gain_cap6", "sc_gain_sq"}
+
+
+def lean_decision_inputs(setup):
+    # Can the deciding cars' features skip the stop gain off an SC / VSC call
+    # lap? Only when nothing reads it there: the pit model's stop-gain terms
+    # are all call-lap terms, no term reads the projected undercut, and the
+    # strategist layer (which reads the gain and the threats) is off.
+    terms = setup.pit_model["coefficients"]
+    return (setup.strategist is None and "undercut_projected_ahead" not in terms
+            and all(term in CALL_LAP_GAIN_TERMS for term in terms if term in STOP_GAIN_TERMS))
+
+
 def rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context, project=None, strategist=False,
-                  later=False, margin=False):
+                  later=False, margin=False, defer_cost=False):
     # The rejoin-projection terms (rejoin_data) of the deciding cars, built
     # from the start-of-lap field as the pit dataset builds them: expected
     # laps at the horizon's middle, the lead lap, the cars on their out-lap,
@@ -716,6 +738,11 @@ def rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context, 
     # undercut_projected_ahead). later / margin: the reactive target's
     # avoid_traffic / undercut_attempt inputs (clear_air_later_laps,
     # undercut_projected_margin_s; strategy_generator.Reaction).
+    # defer_cost (the lean deciding cars; not with the strategist or margin
+    # inputs, which read it): the traffic cost of the projected cars is
+    # their lower bound (RejoinProjection.cost_floor) and out["rejoin_cost_pending"]
+    # = (projection, projected car indices) computes the exact one
+    # (choose_stops, for the cars whose decision it can change).
     lap = race.current_lap
     n = len(cars)
     out = {"rejoin_positions_lost": np.zeros(n), "rejoin_traffic_cost_s": np.zeros(n),
@@ -759,7 +786,7 @@ def rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context, 
         # the lead lap is laps_down == 0 here; the pit dataset uses the
         # field's median previous lap after the leader (rejoin_data), which
         # differs only for a car about a lap down
-        result = project_rejoin(
+        inputs = dict(
             order_start_s=start - start.min(), expected_lap_s=expected,
             on_lead_lap=np.array([car.laps_down == 0 for car in field]),
             in_pit=np.array([driver in pitted.get(lap - 1, set()) for driver in order]),
@@ -767,6 +794,14 @@ def rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context, 
             new_lap_s=new_lap, neutral_laps=neutral, follow=context["follow"], drs_enabled=True,
             overtake=setup.overtake_model, overtake_factor=setup.circuit.get("overtake_factor", 1.0),
             rejoining=np.array([s is not None and 1 <= s + HORIZON_MIDDLE <= REJOIN_FOLLOW_LAPS for s in since]))
+        result = None
+        if defer_cost and not (strategist or margin):
+            deferred = DeferredRejoin.start(setup.pit_model["coefficients"], inputs, chosen)
+            if deferred is not None:
+                result = deferred.result
+                out["rejoin_cost_pending"] = deferred
+        if result is None:
+            result = project_rejoin(**inputs)
         for key, column, cast in (("rejoin_positions_lost", "positions_lost", float),
                                   ("rejoin_traffic_cost_s", "traffic_cost_s", float),
                                   ("rejoin_drs_train", "drs_train_ahead", bool),
@@ -793,8 +828,69 @@ def rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context, 
     return out
 
 
+class DeferredRejoin:
+    # The lean deciding cars' rejoin terms at the bounds that give each car
+    # its highest stop probability (pit model weights: positions lost and
+    # traffic cost not positive), refined only for the cars whose pit draw
+    # is below it (choose_stops):
+    #   level 1: rejoin_bounds (no projection): positions lost and traffic
+    #     cost at their lowest, clear air / DRS train at the weight's side;
+    #   level 2: the projection without the horizon (RejoinProjection), the
+    #     traffic cost at cost_floor;
+    #   then the horizon's exact traffic cost of the cars still unsure.
+    TERMS = (("rejoin_positions_lost", "positions_lost", float), ("rejoin_traffic_cost_s", "traffic_cost_s", float),
+             ("rejoin_drs_train", "drs_train_ahead", bool), ("rejoin_clear_air", "clear_air", bool))
+
+    def __init__(self, inputs, chosen, result, projection=None):
+        self.inputs, self.chosen, self.result, self.projection = inputs, chosen, result, projection
+
+    @classmethod
+    def start(cls, coefficients, inputs, chosen):
+        # None when the weights' signs give no bound
+        weight = {term: coefficients.get(term, 0.0) for term, _, _ in cls.TERMS}
+        if weight["rejoin_traffic_cost_s"] > 0:
+            return None
+        bounds = None if weight["rejoin_positions_lost"] > 0 else rejoin_bounds(
+            inputs["order_start_s"], inputs["expected_lap_s"], inputs["on_lead_lap"], inputs["in_pit"],
+            inputs["stopping"], inputs["pit_loss_s"], inputs["new_lap_s"], inputs["neutral_laps"], inputs["follow"])
+        if bounds is not None:
+            m = len(chosen)
+            return cls(inputs, chosen, {
+                "positions_lost": np.array(bounds[0], dtype=float),
+                "traffic_cost_s": np.array(bounds[1], dtype=float),
+                "drs_train_ahead": np.full(m, weight["rejoin_drs_train"] > 0),
+                "clear_air": np.full(m, weight["rejoin_clear_air"] > 0)})
+        return cls(inputs, chosen, None).projected()
+
+    def projected(self):
+        # level 2, or None when the follow parameters give no cost floor
+        projection = RejoinProjection(**self.inputs)
+        floor = projection.cost_floor()
+        if floor is None:
+            return None
+        return DeferredRejoin(self.inputs, self.chosen,
+                              {**projection.outputs(), "traffic_cost_s": np.array(floor, dtype=float)}, projection)
+
+    def refine(self, features, rows):
+        # the next level's terms in features for the cars (rows: indices
+        # into chosen) whose draw is below their highest stop probability;
+        # returns the next level, None after the exact cost
+        chosen = self.chosen
+        if self.projection is not None:
+            features["rejoin_traffic_cost_s"][chosen[rows]] = self.projection.traffic_costs(rows)
+            return None
+        level = self.projected()
+        if level is None:
+            level_result = project_rejoin(**self.inputs)
+        else:
+            level_result = level.result
+        for key, column, cast in self.TERMS:
+            features[key][chosen] = level_result[column].astype(cast)
+        return level
+
+
 def pit_features(setup, race, cars, history, pitted, used, stint_times, life_factor=1.0, loss_factor=1.0,
-                 threats=None, context=None, next_compounds=None, open_only=False, rules=None):
+                 threats=None, context=None, next_compounds=None, open_only=False, rules=None, lean=False):
     # life_factor: this race's tyre life (pit_decision.sample_race_life_factor);
     # loss_factor: the factor on a stop at the end of this lap (stop_loss_factor);
     # threats: {lap: {driver: undercut_threat_behind_s}} of earlier laps;
@@ -808,6 +904,11 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
     # that one car). Its features feed only policy_stop, so the rejoin is
     # projected only when a projection rule (undercut_attempt,
     # avoid_traffic) is on, with that rule's extra inputs.
+    # lean (the deciding cars of choose_stops): where lean_decision_inputs
+    # holds, off an SC / VSC call lap the stop gain is 0 and the neighbour
+    # inputs only it reads are left out: the pit decision is the same.
+    # The threats of such a lap are then 0; only the cover term and the
+    # strategist read them.
     # The pit loss in the features: the pit model's pit-lane time for the
     # model-driven cars (and the strategist layer, fitted on the same
     # dataset replay), the physical pit_loss_s for the reactive target.
@@ -861,14 +962,34 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
     # draw. Its inputs are added under their own names; the model's own
     # features above (gap_behind, pit_loss_s, ...) keep their definitions.
     if setup.use_stop_gain:
-        own = stop_gain_inputs(setup, race, cars, starts, used, features["laps_remaining"], loss_factor, pit_loss_s)
         context = context or stop_gain_context(setup)
-        # stop_gain_features, with the plan's next compounds where known
-        state = stop_gain_state(own, setup.pit_model)
-        if next_compounds:
-            state["new_compound"] = np.array([next_compounds.get(car.driver, compound)
-                                              for car, compound in zip(cars, state["new_compound"])], dtype=object)
-        gain = stop_gain(state, context["pace"], setup.fresh_tyre, context["follow"])
+        if lean and rules is None and not next_compounds and not (
+                features["track_status"] in ("sc", "vsc") and race.neutral_lap_count == 1):
+            lean = context.get("lean")
+            if lean is None:
+                lean = context["lean"] = lean_decision_inputs(setup)
+        else:
+            lean = False
+        if lean:
+            # what the rejoin projection reads (stop_gain_inputs, stop_gain_state)
+            green = pit_loss_s
+            own = {"compound": features["compound"], "laps_remaining": features["laps_remaining"],
+                   "dry_compounds_used": np.array([len(used[car.driver]) for car in cars], dtype=float),
+                   "green_pit_loss_s": np.full(len(cars), green),
+                   "stop_pit_loss_s": np.full(len(cars), green * loss_factor)}
+            state = {"new_compound": expected_compounds(own["compound"], own["laps_remaining"],
+                                                        own["dry_compounds_used"], setup.pit_model)}
+            gain = {column: np.zeros(len(cars)) for column in STOP_GAIN_COLUMNS}
+        else:
+            own = stop_gain_inputs(setup, race, cars, starts, used, features["laps_remaining"], loss_factor,
+                                   pit_loss_s)
+            # stop_gain_features, with the plan's next compounds where known
+            state = stop_gain_state(own, setup.pit_model)
+            if next_compounds:
+                state["new_compound"] = np.array([next_compounds.get(car.driver, compound)
+                                                  for car, compound in zip(cars, state["new_compound"])],
+                                                 dtype=object)
+            gain = stop_gain(state, context["pace"], setup.fresh_tyre, context["follow"])
         features.update({key: value for key, value in own.items() if key not in features})
         if rules is None:
             strategist = setup.strategist is not None
@@ -879,16 +1000,23 @@ def pit_features(setup, race, cars, history, pitted, used, stint_times, life_fac
             later, margin = rules.avoid_traffic is not None, rules.undercut_attempt is not None
             needed = later or margin
         if needed:
+            # the lean cars' traffic cost waits for their pit draws (choose_stops)
+            # when the pit model's weight on it is not positive (a lower cost
+            # can only raise the stop probability)
+            defer = lean and setup.pit_model["coefficients"].get("rejoin_traffic_cost_s", 0.0) <= 0
             project = None
             if open_only:
                 forced, blocked = forced_and_blocked(features, setup.pit_model)
+                if lean:
+                    # for choose_stops' decide_pit: the same features decide it
+                    features["forced_blocked"] = (forced, blocked)
                 project = ~(forced | blocked)
                 if project.shape != (len(cars),):
                     project = np.broadcast_to(project, (len(cars),))
 
             def projection():
                 return rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context, project,
-                                     strategist, later=later, margin=margin)
+                                     strategist, later=later, margin=margin, defer_cost=defer)
             if rules is None:
                 features.update(projection())
             else:
@@ -1120,7 +1248,7 @@ def choose_stops(setup, race, history, pitted, used, stint_times, forced, stream
     deciding = [car for car in running if car.driver not in forced]
     if deciding and lap < race.total_laps:
         features = pit_features(setup, race, deciding, history, pitted, used, stint_times, life_factor,
-                                loss_factor, threats, context, open_only=True)
+                                loss_factor, threats, context, open_only=True, lean=True)
         if threats is not None:
             threats[lap] = dict(zip([car.driver for car in deciding], features["undercut_threat_behind_s"]))
         uniforms = [streams[car.driver].pit_draws[lap - 1] for car in deciding]
@@ -1130,8 +1258,32 @@ def choose_stops(setup, race, history, pitted, used, stint_times, forced, stream
             min_stint = min_stint_of(setup.strategist, setup.circuit["pit_model_circuit"], features["compound"])
             features["in_pit_window"] = in_pit_window(features, setup.pit_model, min_stint)
             shift = strategist_shift(features, setup.strategist)
+        probability = None
+        forced_blocked = features.pop("forced_blocked", None)
+        pending = features.pop("rejoin_cost_pending", None)
+        if pending is not None:
+            # The projected cars' rejoin terms are at the bounds that give
+            # their highest stop probability. A car whose draw is above it
+            # stays out whatever the terms; the next level (DeferredRejoin)
+            # is computed only while some car's draw is below it (margin:
+            # the rounding of the probability). Each level changes only the
+            # rejoin columns of the design matrix.
+            terms = list(setup.pit_model["coefficients"])
+            matrix = design_matrix(features, terms)
+            rejoin_columns = [(j, term) for j, term in enumerate(terms) if term in REJOIN_TERMS]
+            while True:
+                probability = pit_probability(features, setup.pit_model, matrix)
+                if pending is None:
+                    break
+                rows = [k for k, i in enumerate(pending.chosen) if uniforms[i] < probability[i] + 1e-9]
+                if not rows:
+                    break
+                pending = pending.refine(features, rows)
+                for j, term in rejoin_columns:
+                    matrix[:, j] = np.asarray(PIT_TERMS[term][1](features), dtype=float)
         for car, pit in zip(deciding, np.atleast_1d(decide_pit(features, setup.pit_model, None, uniforms,
-                                                                shift=shift))):
+                                                                shift=shift, probability=probability,
+                                                                forced_blocked=forced_blocked))):
             if pit:
                 laps_remaining = flag_lap(race, car) - lap
                 compound = choose_compound(car.compound, laps_remaining, len(used[car.driver]), setup.pit_model,
@@ -1361,7 +1513,8 @@ def lap_before_stops(run, lap_number):
                                      run.traffic_rngs)
     else:
         # lap 1 has no battles either way: the start model orders the field
-        lap_times = resolve_traffic(setup, race, clean_air, run.traffic_rngs, on_set, pace)
+        lap_times = resolve_traffic(setup, race, clean_air, run.traffic_rngs, on_set, pace,
+                                    run.gain_context["follow"], run.report_drivers)
         if extra:
             lap_times = {d: t + extra[d] for d, t in lap_times.items()}
 
@@ -1403,8 +1556,9 @@ def lap_before_stops(run, lap_number):
             close_up_field(race, sc_params, run.lapped_at_call)
         update_timing(race)
     # log out-laps before this lap's stops, so a car pitting again at the
-    # end of its out-lap keeps both stops
-    record_rejoins(race)
+    # end of its out-lap keeps both stops; race_result reports only the
+    # report drivers' stops
+    record_rejoins(race, run.report_drivers)
     return stop_loss_factor(sc_params, periods, lap_number)
 
 

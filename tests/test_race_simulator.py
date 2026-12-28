@@ -749,7 +749,8 @@ def record_features(monkeypatch):
     real_pit_features = simulator.pit_features
 
     def recording(setup, race, cars, *args, **kwargs):
-        features = real_pit_features(setup, race, cars, *args, **kwargs)
+        # every feature, as without the lean path (the decisions are the same)
+        features = real_pit_features(setup, race, cars, *args, **{**kwargs, "lean": False})
         calls[race.current_lap] = ([c.driver for c in cars], features)
         return features
 
@@ -829,6 +830,26 @@ def test_threat_lag_is_the_previous_laps_threat(monkeypatch, monza_setup):
         previous_drivers, previous = calls[lap - 1]
         threat = dict(zip(previous_drivers, previous["undercut_threat_behind_s"]))
         assert list(features["threat_behind_lag1_s"]) == [threat.get(d, 0.0) for d in drivers]
+
+
+def test_lean_decisions_match_the_full_features(monkeypatch, monza_setup):
+    # the lean deciding-car features (stop gain skipped off call laps, the
+    # rejoin terms refined only where a pit draw needs them) decide as the
+    # full ones do, green and under SC/VSC
+    import src.race_simulator as simulator
+
+    periods = [Neutralisation("sc", 18, 4), Neutralisation("vsc", 33, 2)]
+    lean = [simulate_race(monza_setup, np.random.default_rng(seed), neutralisations=n)
+            for seed, n in ((3, None), (4, periods))]
+    real_pit_features = simulator.pit_features
+    monkeypatch.setattr(simulator, "pit_features",
+                        lambda *args, **kwargs: real_pit_features(*args, **{**kwargs, "lean": False}))
+    full = [simulate_race(monza_setup, np.random.default_rng(seed), neutralisations=n)
+            for seed, n in ((3, None), (4, periods))]
+    for a, b in zip(lean, full):
+        assert len(a.pit_log) > 0
+        pd.testing.assert_frame_equal(a.snapshots, b.snapshots)
+        pd.testing.assert_frame_equal(a.pit_log, b.pit_log)
 
 
 def race_seconds(setup, seed):

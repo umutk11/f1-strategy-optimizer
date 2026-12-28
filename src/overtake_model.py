@@ -1,4 +1,6 @@
 import json
+import math
+from functools import lru_cache
 from itertools import repeat
 
 import numpy as np
@@ -238,6 +240,65 @@ def overtake_probability(features, model):
     logit = model["intercept"] + design_matrix(features, terms) @ weights + logit_offset(features)
     probability = np.where(value(features, "gap_s") <= MAX_ATTACK_GAP_S, 1 / (1 + np.exp(-logit)), 0.0)
     return float(probability.ravel()[0]) if np.ndim(features["gap_s"]) == 0 else probability
+
+
+# id(coefficients) -> (coefficients, copy, weights in FEATURES order or None)
+_BATTLE_WEIGHTS = {}
+
+
+def battle_weights(coefficients):
+    # the weights as Python floats when the model's terms are FEATURES in
+    # that order (battle_overtake_probability's inline row), else None
+    entry = _BATTLE_WEIGHTS.get(id(coefficients))
+    if entry is None or entry[0] is not coefficients or entry[1] != coefficients:
+        if len(_BATTLE_WEIGHTS) > 64:
+            _BATTLE_WEIGHTS.clear()
+        weights = [float(coefficients[t]) for t in FEATURES] if list(coefficients) == FEATURES else None
+        entry = (coefficients, dict(coefficients), weights)
+        _BATTLE_WEIGHTS[id(coefficients)] = entry
+    return entry[2]
+
+
+@lru_cache(maxsize=64)
+def log_factor(factor):
+    # np.log of the circuit's odds factor, as overtake_probability takes it
+    return float(np.log(float(factor)))
+
+
+def battle_overtake_probability(model, gap_s, pace_advantage_s, tyre_age_diff, drs_available,
+                                defender_drs_available=False, circuit_overtake_factor=1.0, attacker_rating=0.0,
+                                defender_rating=0.0):
+    """overtake_probability of one battle of plain scalars, with the same float operations.
+
+    The design row is built inline and its product with the weights summed
+    term by term from 0.0, as numpy's one-row product does; math.exp gives
+    np.exp's value on a float (both checked on 300,000 random battles).
+    A model whose terms are not FEATURES in order goes through
+    overtake_probability.
+    """
+    weights = battle_weights(model["coefficients"])
+    if weights is None:
+        return overtake_probability({
+            "gap_s": gap_s, "pace_advantage_s": pace_advantage_s, "tyre_age_diff": tyre_age_diff,
+            "drs_available": drs_available, "defender_drs_available": defender_drs_available,
+            "circuit_overtake_factor": circuit_overtake_factor, "attacker_rating": attacker_rating,
+            "defender_rating": defender_rating}, model)
+    gap, drs = float(gap_s), float(drs_available)
+    if gap > MAX_ATTACK_GAP_S:
+        return 0.0
+    w_gap, w_over, w_lockout, w_train, w_pace, w_tyre = weights
+    dot = 0.0
+    dot += gap * w_gap
+    dot += max(gap - 1, 0.0) * w_over
+    dot += float(gap < DRS_GAP_S and drs == 0) * w_lockout
+    dot += drs * float(defender_drs_available) * w_train
+    dot += min(max(float(pace_advantage_s), -CLIP_PACE_S), CLIP_PACE_S) * w_pace
+    dot += min(max(float(tyre_age_diff), -CLIP_TYRE_AGE_LAPS), CLIP_TYRE_AGE_LAPS) / 10 * w_tyre
+    offset = log_factor(circuit_overtake_factor) + float(attacker_rating) - float(defender_rating)
+    try:
+        return 1 / (1 + math.exp(-(model["intercept"] + dot + offset)))
+    except OverflowError:
+        return 0.0
 
 
 def predict_battles(battles, model):

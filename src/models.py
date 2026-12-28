@@ -189,10 +189,14 @@ def road_neighbours(race, car):
     )
 
 
-def record_rejoins(race):
+def record_rejoins(race, drivers=None):
     # call after update_timing on every lap; logs cars that just did an out-lap
+    # (drivers: only these cars' stops are logged; None = every car's)
     for car in race.cars:
         if not car.pit_out or car.pending_stop is None:
+            continue
+        if drivers is not None and car.driver not in drivers:
+            car.pending_stop = None
             continue
         ahead, gap_ahead, behind, gap_behind = road_neighbours(race, car)
         race.pit_log.append({
