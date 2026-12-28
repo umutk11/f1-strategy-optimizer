@@ -841,3 +841,144 @@ def results_csv(result, kind="table"):
 
 def timing_csv(sim):
     return final_timing_table(sim).to_csv(index=False).encode("utf-8")
+
+
+# ---------------------------------------------------------------- drivers (V13)
+
+# trait -> (card label, the metric that shows it in the races)
+CHARACTER_TRAITS = {
+    "start_s": ("Start", "lap1_places"),
+    "degradation_multiplier": ("Tyre wear", "deg_slope"),
+    "attack": ("Attack", "pass_lift"),
+    "defence": ("Defence", "concede_lift"),
+    "consistency_multiplier": ("Consistency", "lap_sd"),
+    "follow_loss_s": ("In traffic", "traffic_loss"),
+    "error_multiplier": ("Mistakes", "mistakes"),
+}
+# metric -> (comparison label, format, scale): the traits-on signature side by side
+COMPARE_METRICS = {
+    "lap1_places": ("Places gained on lap 1", "{:+.2f}", 1.0),
+    "deg_slope": ("Clean-air lap time change per tyre lap (s)", "{:+.3f}", 1.0),
+    "lap_sd": ("Lap-time spread (s)", "{:.3f}", 1.0),
+    "mistakes": ("Mistakes per race", "{:.2f}", 1.0),
+    "pass_rate": ("Passes made per close battle (%)", "{:.1f}", 100.0),
+    "concede_rate": ("Passes conceded per close battle (%)", "{:.1f}", 100.0),
+    "traffic_loss": ("Time lost per held-up lap (s)", "{:.2f}", 1.0),
+}
+BASIS_TEXT = {"both": "data + research", "data": "data", "research": "research"}
+COMPARE_COLOURS = (ACCENT, INK)
+
+
+def character_path(directory=OUTPUTS_DIR):
+    return directory / "driver_character.csv"
+
+
+def load_character(directory=OUTPUTS_DIR):
+    # the stored src.driver_character table, or None
+    path = character_path(directory)
+    return pd.read_csv(path) if path.exists() else None
+
+
+def team_mate(setup, driver):
+    # the other car of the driver's team on the grid (None if alone)
+    grid = setup.grid
+    team = grid.loc[grid["Abbreviation"].eq(driver), "TeamName"]
+    if team.empty:
+        return None
+    others = grid.loc[grid["TeamName"].eq(team.iloc[0]) & grid["Abbreviation"].ne(driver), "Abbreviation"]
+    return others.iloc[0] if len(others) else None
+
+
+def trait_value_text(name, value):
+    if name in ("start_s", "follow_loss_s"):
+        return f"{value:+.3f} s"
+    if name.endswith("multiplier"):
+        return f"×{value:.2f}"
+    return f"{value:+.3f} logit"
+
+
+def effect_text(row):
+    # the trait's effect in the races, traits on minus off, in plain units
+    if row["metric"] in ("pass_lift", "concede_lift"):
+        return f"{100 * row['effect']:+.2f} pp ± {100 * row['se']:.2f} pass chance per battle"
+    units = {"lap1_places": "places", "deg_slope": "s/lap", "lap_sd": "s", "mistakes": "per race vs the field",
+             "traffic_loss": "s per held-up lap"}
+    digits = {"deg_slope": 4, "lap_sd": 3, "traffic_loss": 3}.get(row["metric"], 2)
+    return f"{row['effect']:+.{digits}f} ± {row['se']:.{digits}f} {units.get(row['metric'], '')}".rstrip()
+
+
+def shows_text(row):
+    # does the trait show in the races?
+    if row["expected"] == 0:
+        return "neutral"
+    if not row["visible"]:
+        return "within noise"
+    return "yes" if row["direction_ok"] in (True, "True") else "wrong way"
+
+
+def driver_card(table, raw_traits, driver):
+    # {"strengths": [...], "weaknesses": [...], "traits": DataFrame}: the
+    # research in plain words and each trait with its basis and what it
+    # does in the races (table: src.driver_character's, or None)
+    from src.driver_character import plain_words
+    strengths, weaknesses = plain_words(raw_traits, driver)
+    entries = raw_traits["drivers"].get(driver, {})
+    rows = []
+    for name, (label, metric) in CHARACTER_TRAITS.items():
+        entry = entries.get(name, {})
+        row = {"Trait": label, "Value": trait_value_text(name, float(entry.get("value", 0.0))),
+               "Basis": BASIS_TEXT.get(entry.get("basis"), entry.get("basis", "")),
+               "Research": entry.get("research", ""), "In the races": "not measured", "Shows": ""}
+        if table is not None:
+            match = table[table["driver"].eq(driver) & table["metric"].eq(metric)]
+            if len(match):
+                row["In the races"] = effect_text(match.iloc[0])
+                row["Shows"] = shows_text(match.iloc[0])
+        rows.append(row)
+    return {"strengths": strengths, "weaknesses": weaknesses, "traits": pd.DataFrame(rows)}
+
+
+def comparison_html(table, first, second):
+    # each signature (traits on) as a strip: the field's range as a thin line,
+    # every other driver a faint tick, the two drivers as labelled dots
+    names = (first, second)
+    rows = []
+    for metric, (label, fmt, scale) in COMPARE_METRICS.items():
+        group = table[table["metric"].eq(metric)].set_index("driver")["traits_on"].dropna() * scale
+        if group.empty or first not in group or second not in group:
+            continue
+        low, high = float(group.min()), float(group.max())
+        span = (high - low) or 1.0
+
+        def left(value):
+            return 100 * (float(value) - low) / span
+
+        ticks = "".join(f"<span style='position:absolute;left:{left(v):.1f}%;top:7px;width:1px;height:8px;"
+                        f"background:#C9CCD3'></span>" for d, v in group.items() if d not in names)
+        dots, values = [], []
+        for driver, colour in zip(names, COMPARE_COLOURS):
+            value = group[driver]
+            dots.append(f"<span title='{driver}: {fmt.format(value)}' style='position:absolute;left:{left(value):.1f}%;"
+                        f"top:4px;width:14px;height:14px;margin-left:-7px;border-radius:50%;background:{colour};"
+                        f"box-shadow:0 0 0 2px #FFFFFF'></span>")
+            values.append(f"<span style='color:{colour};font-weight:600'>{driver} {fmt.format(value)}</span>")
+        rows.append(
+            f"<div role='img' aria-label='{html.escape(label)}: {first} {fmt.format(group[first])}, "
+            f"{second} {fmt.format(group[second])}, field {fmt.format(low)} to {fmt.format(high)}' "
+            f"style='display:grid;grid-template-columns:minmax(12rem,1fr) 2fr minmax(9rem,auto);gap:1rem;"
+            f"align-items:center;padding:.55rem 0;border-bottom:1px solid #ECEEF1'>"
+            f"<span style='font-size:.9rem;color:{INK}'>{html.escape(label)}</span>"
+            f"<div style='position:relative;height:22px'>"
+            f"<span style='position:absolute;left:0;right:0;top:10px;height:2px;background:#E3E5EA;border-radius:1px'>"
+            f"</span>{ticks}{''.join(dots)}</div>"
+            f"<span style='font-size:.85rem;font-variant-numeric:tabular-nums;text-align:right'>"
+            f"{' &nbsp; '.join(values)}</span></div>")
+    return f"<div style='font-family:inherit'>{''.join(rows)}</div>"
+
+
+def run_character(races=None, workers=1):
+    # src.driver_character on fresh races, stored where load_character reads
+    from src import driver_character
+    table = driver_character.compute(races or driver_character.RACES, workers=workers)
+    table.to_csv(character_path(), index=False, float_format="%.6g")
+    return table

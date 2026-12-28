@@ -1087,3 +1087,68 @@ def test_pit_window_headline_is_of_the_recommended_plan_type():
     assert headline.startswith("Best first stop: lap 23 (M-H + SC rule)")
     # not repeated below the chart
     assert details.startswith("The real stop, lap 20 on M-H:")
+
+
+# ---------------------------------------------------------------- drivers (V13)
+
+def character_table(drivers=("LEC", "SAI", "NOR")):
+    from src import driver_character
+    rows = []
+    for metric, (trait, label, unit) in driver_character.METRICS.items():
+        for i, driver in enumerate(drivers):
+            rows.append({"driver": driver, "metric": metric, "label": label, "unit": unit, "trait": trait,
+                         "trait_value": 0.0, "basis": "research", "research": "average M",
+                         "traits_on": 0.1 * (i + 1), "traits_off": 0.1 * i, "vs_field": 0.0,
+                         "effect": 0.1, "se": 0.02 if i else 0.2, "z": 5.0 if i else 0.5,
+                         "expected": 0.1 if i < 2 else 0.0, "visible": bool(i), "direction_ok": True,
+                         "races": 300})
+    return pd.DataFrame(rows)
+
+
+def test_team_mate_is_the_other_car_of_the_team(monza_setup):
+    assert dashboard.team_mate(monza_setup, "LEC") == "SAI"
+    assert dashboard.team_mate(monza_setup, "NOR") == "PIA"
+    assert dashboard.team_mate(monza_setup, "XXX") is None
+
+
+def test_trait_values_in_their_units():
+    assert dashboard.trait_value_text("start_s", -0.342) == "-0.342 s"
+    assert dashboard.trait_value_text("degradation_multiplier", 0.96) == "×0.96"
+    assert dashboard.trait_value_text("defence", 0.2) == "+0.200 logit"
+
+
+def test_driver_card_has_words_and_every_trait():
+    from src.driver_character import read_raw_traits
+    raw = read_raw_traits()
+    card = dashboard.driver_card(character_table(), raw, "SAI")
+    traits = card["traits"]
+    assert traits["Trait"].tolist() == [label for label, _ in dashboard.CHARACTER_TRAITS.values()]
+    assert list(traits.columns) == ["Trait", "Value", "Basis", "Research", "In the races", "Shows"]
+    assert set(traits["Basis"]) <= set(dashboard.BASIS_TEXT.values())
+    assert set(traits["Shows"]) == {"yes"}
+    assert card["strengths"]
+    # without the stored table the card still shows the traits
+    bare = dashboard.driver_card(None, raw, "NOR")
+    assert set(bare["traits"]["In the races"]) == {"not measured"}
+    assert any("lap 1" in w for w in bare["weaknesses"])
+
+
+def test_shows_text_tells_noise_from_effect():
+    row = {"expected": 0.1, "visible": False, "direction_ok": True}
+    assert dashboard.shows_text(row) == "within noise"
+    assert dashboard.shows_text({**row, "visible": True}) == "yes"
+    assert dashboard.shows_text({**row, "visible": True, "direction_ok": False}) == "wrong way"
+    assert dashboard.shows_text({**row, "expected": 0.0}) == "neutral"
+
+
+def test_effect_text_in_plain_units():
+    assert dashboard.effect_text({"metric": "lap1_places", "effect": -0.65, "se": 0.1}) == "-0.65 ± 0.10 places"
+    assert dashboard.effect_text({"metric": "pass_lift", "effect": 0.004, "se": 0.0001}) == "+0.40 pp ± 0.01 pass chance per battle"
+
+
+def test_comparison_html_has_a_strip_per_signature():
+    page = dashboard.comparison_html(character_table(), "LEC", "SAI")
+    assert page.count("role='img'") == len(dashboard.COMPARE_METRICS)
+    assert "LEC" in page and "SAI" in page and dashboard.ACCENT in page
+    # a driver missing from the table: nothing to draw
+    assert "role='img'" not in dashboard.comparison_html(character_table(), "LEC", "VER")

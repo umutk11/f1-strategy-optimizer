@@ -30,6 +30,11 @@ def tiny_candidates(total, bounds, start_age=0, step=3, **_):
     return tiny
 
 
+def strategy_frames(at):
+    # the strategy tab's tables (the drivers tab has its trait card)
+    return [frame for frame in at.dataframe if "Trait" not in frame.value.columns]
+
+
 @pytest.fixture(scope="module")
 def app():
     # the search's candidate list is the only stub: races, replay and charts are real
@@ -105,8 +110,8 @@ def test_run_shows_card_tables_charts_and_downloads(app):
     assert noted == bool(card["extrapolated"])
     # top-5 plans and the final classification; the stored LEC check is of
     # another plan than this tiny run's, so it is not shown
-    assert len(at.dataframe) == 2
-    top, timing = (frame.value for frame in at.dataframe)
+    assert len(strategy_frames(at)) == 2
+    top, timing = (frame.value for frame in strategy_frames(at))
     assert any(b.label == "Test this run's plan" for b in at.button)
     assert 1 <= len(top) <= 4
     assert len(timing) == 19 and "Gap to leader" in timing.columns
@@ -169,7 +174,7 @@ def test_robustness_check_of_the_run(app):
     # the check's chart and rows, and the button is gone
     assert not any(b.label == "Test this run's plan" for b in at.button)
     assert len(at.get("plotly_chart")) == 5 + STORED_WINDOW
-    assert len(at.dataframe) == 3
+    assert len(strategy_frames(at)) == 3
 
 
 def test_pit_window_of_the_run(app):
@@ -205,3 +210,21 @@ def test_changed_settings_after_a_run_show_a_warning(app):
     # the old result is still shown until the next run
     assert any(s.value.startswith("Recommended plan for LEC") for s in at.subheader)
     assert at.session_state["run"]["settings"][3] == 1.0
+
+
+def test_drivers_tab_shows_a_card_and_a_comparison(app):
+    _, at = app
+
+    assert [t.label for t in at.tabs] == ["Strategy", "Drivers"]
+    labels = [s.label for s in at.selectbox]
+    assert "Show driver" in labels
+    frames = [d.value for d in at.dataframe]
+    card = next(f for f in frames if "Trait" in f.columns)
+    assert card["Trait"].tolist()[0] == "Start"
+    if dashboard.load_character() is not None:
+        assert {"First driver", "Second driver"} <= set(labels)
+        # the comparison defaults to the profiled driver and the team-mate
+        values = {s.label: s.value for s in at.selectbox}
+        assert (values["First driver"], values["Second driver"]) == ("LEC", "SAI")
+    else:
+        assert "Measure the drivers' character" in [b.label for b in at.button]

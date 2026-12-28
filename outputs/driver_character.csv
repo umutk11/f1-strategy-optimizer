@@ -1,0 +1,172 @@
+driver,metric,label,unit,trait,trait_value,basis,research,traits_on,traits_off,vs_field,effect,se,z,expected,visible,races,direction_ok
+ALB,lap1_places,lap-1 places gained,places,start_s,-0.04,both,weak M,-0.682,-0.83,-0.682,0.148,0.0183251,8.07636,0.0655738,True,1000,True
+ALO,lap1_places,lap-1 places gained,places,start_s,-0.2075,both,strong M,0.476,-0.009,0.476,0.485,0.0212187,22.8572,0.340164,True,1000,True
+BOT,lap1_places,lap-1 places gained,places,start_s,-0.1714,both,average L,0.772,0.478,0.772,0.294,0.0188791,15.5728,0.280984,True,1000,True
+COL,lap1_places,lap-1 places gained,places,start_s,0.0131,both,average L,0.817,0.779,0.817,0.038,0.0154795,2.45486,-0.0214754,True,1000,False
+GAS,lap1_places,lap-1 places gained,places,start_s,0.1666,both,average-strong L,-0.864,-0.59,-0.864,-0.274,0.0177345,-15.4501,-0.273115,True,1000,True
+HAM,lap1_places,lap-1 places gained,places,start_s,0.1337,both,average-strong L,-0.133,0.158,-0.133,-0.291,0.0196346,-14.8208,-0.21918,True,1000,True
+HUL,lap1_places,lap-1 places gained,places,start_s,-0.0522,both,weak-average M,-0.487,-0.683,-0.487,0.196,0.0169318,11.5759,0.0855738,True,1000,True
+LEC,lap1_places,lap-1 places gained,places,start_s,-0.1278,both,strong M,0.424,0.281,0.424,0.143,0.0185099,7.72561,0.209508,True,1000,True
+MAG,lap1_places,lap-1 places gained,places,start_s,0.0263,both,strong M,0.793,0.749,0.793,0.044,0.0178812,2.46069,-0.0431148,True,1000,False
+NOR,lap1_places,lap-1 places gained,places,start_s,0.4,both,weak H,-1.653,-1.026,-1.653,-0.627,0.0262819,-23.8567,-0.655738,True,1000,True
+OCO,lap1_places,lap-1 places gained,places,start_s,-0.0916,both,weak M,0.156,-0.129,0.156,0.285,0.0180735,15.769,0.150164,True,1000,True
+PER,lap1_places,lap-1 places gained,places,start_s,0.3418,both,weak M,-0.287,0.318,-0.287,-0.605,0.0228867,-26.4346,-0.560328,True,1000,True
+PIA,lap1_places,lap-1 places gained,places,start_s,-0.3094,both,strong M,-0.115,-0.508,-0.115,0.393,0.0174438,22.5296,0.507213,True,1000,True
+RIC,lap1_places,lap-1 places gained,places,start_s,0.4,both,average L,-0.699,0.052,-0.699,-0.751,0.0264392,-28.4048,-0.655738,True,1000,True
+RUS,lap1_places,lap-1 places gained,places,start_s,-0.1587,both,average M,-0.595,-0.788,-0.595,0.193,0.0182321,10.5857,0.260164,True,1000,True
+SAI,lap1_places,lap-1 places gained,places,start_s,0.0185,both,average L,-0.279,-0.176,-0.279,-0.103,0.0199807,-5.15498,-0.0303279,True,1000,True
+STR,lap1_places,lap-1 places gained,places,start_s,0.1075,both,average L,0.622,0.732,0.622,-0.11,0.0167108,-6.58257,-0.17623,True,1000,True
+VER,lap1_places,lap-1 places gained,places,start_s,-0.3418,both,strong M,1.22,0.582,1.22,0.638,0.0229196,27.8365,0.560328,True,1000,True
+ZHO,lap1_places,lap-1 places gained,places,start_s,0.1464,both,average-strong L,0.514,0.61,0.514,-0.096,0.00991957,-9.67784,-0.24,True,1000,True
+ALB,deg_slope,clean-air degradation,s/lap,degradation_multiplier,0.96,research,strong H,-0.015007,-0.0126053,-0.00168062,-0.00240176,0.000303543,-7.91243,-0.0019449,True,1000,True
+ALO,deg_slope,clean-air degradation,s/lap,degradation_multiplier,0.98,research,strong M,-0.0123442,-0.0114893,0.000982226,-0.00085486,0.000262942,-3.25114,-0.000972451,True,1000,True
+BOT,deg_slope,clean-air degradation,s/lap,degradation_multiplier,0.99,research,average-strong M,-0.014089,-0.0134128,-0.000762603,-0.000676204,0.000328003,-2.06158,-0.000486226,True,1000,True
+COL,deg_slope,clean-air degradation,s/lap,degradation_multiplier,0.98,research,strong M,-0.0132032,-0.0120883,0.000123187,-0.00111487,0.000276733,-4.02869,-0.000972451,True,1000,True
+GAS,deg_slope,clean-air degradation,s/lap,degradation_multiplier,1,research,average M,-0.0125393,-0.0123906,0.000787099,-0.000148747,0.000290628,-0.511813,0,False,1000,
+HAM,deg_slope,clean-air degradation,s/lap,degradation_multiplier,0.96,research,strong H,-0.0143605,-0.0126197,-0.00103413,-0.00174087,0.000293299,-5.93547,-0.0019449,True,1000,True
+HUL,deg_slope,clean-air degradation,s/lap,degradation_multiplier,0.99,research,average-strong M,-0.0124494,-0.0117476,0.000876978,-0.000701822,0.000246249,-2.85006,-0.000486226,True,1000,True
+LEC,deg_slope,clean-air degradation,s/lap,degradation_multiplier,0.98,research,strong M,-0.0130006,-0.0123319,0.000325817,-0.000668702,0.000285571,-2.34163,-0.000972451,True,1000,True
+MAG,deg_slope,clean-air degradation,s/lap,degradation_multiplier,0.99,research,average-strong M,-0.0125691,-0.0120388,0.000757297,-0.000530287,0.000343087,-1.54563,-0.000486226,False,1000,True
+NOR,deg_slope,clean-air degradation,s/lap,degradation_multiplier,0.98,research,strong M,-0.0137744,-0.0127256,-0.000447954,-0.0010488,0.000261488,-4.0109,-0.000972451,True,1000,True
+OCO,deg_slope,clean-air degradation,s/lap,degradation_multiplier,0.98,research,strong M,-0.0147941,-0.0134503,-0.00146772,-0.00134378,0.000347879,-3.86277,-0.000972451,True,1000,True
+PER,deg_slope,clean-air degradation,s/lap,degradation_multiplier,1,research,average M,-0.0132731,-0.0138489,5.33302e-05,0.00057579,0.000307054,1.87521,0,False,1000,
+PIA,deg_slope,clean-air degradation,s/lap,degradation_multiplier,1,research,average M,-0.0128732,-0.0130523,0.000453244,0.000179107,0.000276426,0.647937,0,False,1000,
+RIC,deg_slope,clean-air degradation,s/lap,degradation_multiplier,1,research,average L,-0.012864,-0.0131817,0.000462415,0.000317752,0.000330789,0.960589,0,False,1000,
+RUS,deg_slope,clean-air degradation,s/lap,degradation_multiplier,1,research,average M,-0.0125878,-0.0120106,0.000738618,-0.000577153,0.000248123,-2.32607,0,True,1000,
+SAI,deg_slope,clean-air degradation,s/lap,degradation_multiplier,0.98,research,strong M,-0.0124409,-0.0118054,0.00088546,-0.000635539,0.000289703,-2.19376,-0.000972451,True,1000,True
+STR,deg_slope,clean-air degradation,s/lap,degradation_multiplier,1.02,research,weak M,-0.0133919,-0.0136511,-6.55375e-05,0.000259175,0.000391548,0.661924,0.000972451,False,1000,True
+VER,deg_slope,clean-air degradation,s/lap,degradation_multiplier,0.98,research,strong M,-0.0151365,-0.0141084,-0.00181012,-0.00102818,0.000270175,-3.8056,-0.000972451,True,1000,True
+ZHO,deg_slope,clean-air degradation,s/lap,degradation_multiplier,1,research,average L,-0.0125034,-0.0126487,0.000823016,0.000145296,0.000193768,0.749846,0,False,1000,
+ALB,lap_sd,lap-time spread,s,consistency_multiplier,1,research,average M,0.410829,0.411015,-0.00391999,-0.000186207,0.00056415,-0.330066,0,False,1000,
+ALO,lap_sd,lap-time spread,s,consistency_multiplier,0.975,research,strong M,0.397629,0.407865,-0.0171198,-0.0102358,0.000564278,-18.1396,-0.0101966,True,1000,True
+BOT,lap_sd,lap-time spread,s,consistency_multiplier,0.975,research,strong M,0.482775,0.494911,0.0680264,-0.0121361,0.000661888,-18.3356,-0.0123728,True,1000,True
+COL,lap_sd,lap-time spread,s,consistency_multiplier,1.05,research,weak H,0.429381,0.409365,0.0146322,0.0200161,0.000490364,40.8189,0.0204682,True,1000,True
+GAS,lap_sd,lap-time spread,s,consistency_multiplier,0.975,research,strong M,0.431455,0.441942,0.0167067,-0.0104863,0.000530486,-19.7674,-0.0110485,True,1000,True
+HAM,lap_sd,lap-time spread,s,consistency_multiplier,0.975,research,strong M,0.403426,0.41378,-0.0113223,-0.0103541,0.000537702,-19.2562,-0.0103445,True,1000,True
+HUL,lap_sd,lap-time spread,s,consistency_multiplier,0.975,research,strong M,0.424879,0.437001,0.0101306,-0.0121213,0.000524202,-23.1233,-0.010925,True,1000,True
+LEC,lap_sd,lap-time spread,s,consistency_multiplier,1,research,average M,0.398199,0.398768,-0.0165501,-0.000568912,0.000489759,-1.16162,0,False,1000,
+MAG,lap_sd,lap-time spread,s,consistency_multiplier,1.05,research,weak H,0.503633,0.480458,0.0888844,0.0231754,0.00065576,35.3413,0.0240229,True,1000,True
+NOR,lap_sd,lap-time spread,s,consistency_multiplier,1,research,average M,0.368566,0.367552,-0.0461826,0.00101439,0.000559996,1.81143,0,False,1000,
+OCO,lap_sd,lap-time spread,s,consistency_multiplier,1,research,average M,0.450949,0.450935,0.0362006,1.38909e-05,0.000626431,0.0221746,0,False,1000,
+PER,lap_sd,lap-time spread,s,consistency_multiplier,1.05,research,weak H,0.384519,0.36637,-0.0302299,0.0181488,0.00053202,34.113,0.0183185,True,1000,True
+PIA,lap_sd,lap-time spread,s,consistency_multiplier,0.975,research,strong M,0.381057,0.390816,-0.0336921,-0.00975901,0.000571922,-17.0635,-0.00977039,True,1000,True
+RIC,lap_sd,lap-time spread,s,consistency_multiplier,1,research,average M,0.443815,0.443546,0.0290667,0.000269487,0.00057741,0.466717,0,False,1000,
+RUS,lap_sd,lap-time spread,s,consistency_multiplier,0.975,research,strong M,0.365818,0.374325,-0.0489306,-0.00850725,0.000504994,-16.8463,-0.00935813,True,1000,True
+SAI,lap_sd,lap-time spread,s,consistency_multiplier,1,research,average M,0.370087,0.36974,-0.0446621,0.00034697,0.000648062,0.535396,0,False,1000,
+STR,lap_sd,lap-time spread,s,consistency_multiplier,1.05,research,weak H,0.446918,0.426393,0.0321695,0.0205252,0.000623117,32.9395,0.0213196,True,1000,True
+VER,lap_sd,lap-time spread,s,consistency_multiplier,1,research,average M,0.332044,0.331146,-0.0827051,0.000897445,0.000490124,1.83106,0,False,1000,
+ZHO,lap_sd,lap-time spread,s,consistency_multiplier,0.9875,research,average-strong M,0.454246,0.459762,0.0394974,-0.00551568,0.000381464,-14.4592,-0.00574702,True,1000,True
+ALB,mistakes,mistakes per race vs the field,per race,error_multiplier,1,research,average M,0.088,0,0.0144737,0.0144737,0.00950484,1.52277,-0.00157512,False,1000,False
+ALO,mistakes,mistakes per race vs the field,per race,error_multiplier,0.925,research,strong M,0.079,0,0.00547368,0.00547368,0.00974102,0.561921,-0.00687623,False,1000,False
+BOT,mistakes,mistakes per race vs the field,per race,error_multiplier,0.925,research,strong M,0.067,0,-0.00652632,-0.00652632,0.00781584,-0.835011,-0.0085884,False,1000,True
+COL,mistakes,mistakes per race vs the field,per race,error_multiplier,1.25,research,weak H,0.095,0,0.0214737,0.0214737,0.00940916,2.28221,0.0157589,True,1000,True
+GAS,mistakes,mistakes per race vs the field,per race,error_multiplier,0.925,research,strong M,0.042,0,-0.0315263,-0.0315263,0.00681362,-4.62695,-0.00779614,True,1000,True
+HAM,mistakes,mistakes per race vs the field,per race,error_multiplier,0.925,research,strong M,0.069,0,-0.00452632,-0.00452632,0.00832569,-0.543657,-0.00618803,False,1000,True
+HUL,mistakes,mistakes per race vs the field,per race,error_multiplier,0.925,research,strong M,0.058,0,-0.0155263,-0.0155263,0.00727235,-2.13498,-0.00700249,True,1000,True
+LEC,mistakes,mistakes per race vs the field,per race,error_multiplier,1,research,average M,0.071,0,-0.00252632,-0.00252632,0.0081473,-0.31008,-0.000681115,False,1000,True
+MAG,mistakes,mistakes per race vs the field,per race,error_multiplier,1.25,research,weak H,0.095,0,0.0214737,0.0214737,0.00997405,2.15296,0.0169851,True,1000,True
+NOR,mistakes,mistakes per race vs the field,per race,error_multiplier,1,research,average M,0.078,0,0.00447368,0.00447368,0.00922839,0.484774,-0.000513115,False,1000,False
+OCO,mistakes,mistakes per race vs the field,per race,error_multiplier,1,research,average M,0.067,0,-0.00652632,-0.00652632,0.00796217,-0.819665,-0.00306912,False,1000,True
+PER,mistakes,mistakes per race vs the field,per race,error_multiplier,1.25,research,weak H,0.099,0,0.0254737,0.0254737,0.0102324,2.48951,0.016282,True,1000,True
+PIA,mistakes,mistakes per race vs the field,per race,error_multiplier,0.925,research,strong M,0.069,0,-0.00452632,-0.00452632,0.00748163,-0.604991,-0.00619497,False,1000,True
+RIC,mistakes,mistakes per race vs the field,per race,error_multiplier,1,research,average M,0.066,0,-0.00752632,-0.00752632,0.00774865,-0.971307,-0.00135612,False,1000,True
+RUS,mistakes,mistakes per race vs the field,per race,error_multiplier,0.925,research,strong M,0.06,0,-0.0135263,-0.0135263,0.00737107,-1.83506,-0.00621717,False,1000,True
+SAI,mistakes,mistakes per race vs the field,per race,error_multiplier,1,research,average M,0.082,0,0.00847368,0.00847368,0.00904639,0.936693,-0.000529615,False,1000,False
+STR,mistakes,mistakes per race vs the field,per race,error_multiplier,1.25,research,weak H,0.083,0,0.00947368,0.00947368,0.00938476,1.00948,0.0147914,False,1000,True
+VER,mistakes,mistakes per race vs the field,per race,error_multiplier,1,research,average M,0.072,0,-0.00152632,-0.00152632,0.00846415,-0.180327,-0.00172062,False,1000,True
+ZHO,mistakes,mistakes per race vs the field,per race,error_multiplier,0.9625,research,average-strong M,0.057,0,-0.0165263,-0.0165263,0.00813936,-2.03042,-0.00550918,True,1000,True
+ALB,pass_rate,passes made per battle,share,attack,0,research,average M,0.113268,0.113689,-0.0179346,-0.000420849,0.00378382,-0.111223,0,False,1000,
+ALO,pass_rate,passes made per battle,share,attack,0.075,research,strong H,0.160534,0.15423,0.0293317,0.00630448,0.00386228,1.63232,0.00604558,False,1000,True
+BOT,pass_rate,passes made per battle,share,attack,0,research,average L,0.0717005,0.0748854,-0.0595022,-0.00318487,0.00308012,-1.03401,0,False,1000,
+COL,pass_rate,passes made per battle,share,attack,0,research,average L,0.0850886,0.0825188,-0.046114,0.00256986,0.00240249,1.06967,0,False,1000,
+GAS,pass_rate,passes made per battle,share,attack,0,research,average L,0.0919484,0.0879254,-0.0392543,0.00402296,0.00292331,1.37616,0,False,1000,
+HAM,pass_rate,passes made per battle,share,attack,0.075,research,strong H,0.146271,0.146629,0.0150678,-0.000358534,0.00355684,-0.100801,0.00483266,False,1000,False
+HUL,pass_rate,passes made per battle,share,attack,0,research,average M,0.128302,0.131998,-0.00290115,-0.00369612,0.00370251,-0.998275,0,False,1000,
+LEC,pass_rate,passes made per battle,share,attack,0.0375,research,strong M,0.171418,0.172774,0.0402157,-0.00135537,0.00397372,-0.341084,0.00285583,False,1000,False
+MAG,pass_rate,passes made per battle,share,attack,0,research,average M,0.185775,0.183513,0.0545719,0.00226104,0.00374929,0.603058,0,False,1000,
+NOR,pass_rate,passes made per battle,share,attack,0.0375,research,strong M,0.162023,0.190717,0.03082,-0.0286941,0.00521149,-5.50592,0.00326052,True,1000,False
+OCO,pass_rate,passes made per battle,share,attack,0,research,average M,0.0767901,0.0737469,-0.0544126,0.00304315,0.00295014,1.03153,0,False,1000,
+PER,pass_rate,passes made per battle,share,attack,0,research,average L,0.181525,0.174509,0.0503226,0.00701602,0.00458522,1.53014,0,False,1000,
+PIA,pass_rate,passes made per battle,share,attack,0.0375,research,strong M,0.202962,0.201024,0.0717591,0.00193755,0.00546804,0.354341,0.00326255,False,1000,True
+RIC,pass_rate,passes made per battle,share,attack,0.0094,research,average-strong L,0.132795,0.130864,0.00159186,0.00193017,0.00304523,0.633833,0.000664942,False,1000,True
+RUS,pass_rate,passes made per battle,share,attack,0,research,average M,0.145115,0.155158,0.0139118,-0.0100439,0.00484267,-2.07404,0,True,1000,
+SAI,pass_rate,passes made per battle,share,attack,0.0375,research,strong M,0.14895,0.152451,0.0177471,-0.00350149,0.00405221,-0.864095,0.00241489,False,1000,False
+STR,pass_rate,passes made per battle,share,attack,-0.0187,research,weak L,0.120565,0.120322,-0.0106374,0.000243606,0.00307746,0.0791582,-0.00121218,False,1000,False
+VER,pass_rate,passes made per battle,share,attack,0.075,research,strong H,0.128989,0.135733,-0.00221365,-0.0067435,0.00403677,-1.67052,0.00501152,False,1000,False
+ZHO,pass_rate,passes made per battle,share,attack,-0.0094,research,weak-average L,0.038833,0.0377358,-0.0923697,0.00109715,0.00282865,0.38787,-0.000220977,False,1000,False
+ALB,pass_lift,pass probability added by the trait,share,attack,0,research,average M,0.000352477,0,-0.00102868,0.000352477,6.56071e-06,53.7254,0,True,1000,
+ALO,pass_lift,pass probability added by the trait,share,attack,0.075,research,strong H,0.00585765,0,0.00447649,0.00585765,7.91589e-05,73.9987,0.00604558,True,1000,True
+BOT,pass_lift,pass probability added by the trait,share,attack,0,research,average L,0.000118153,0,-0.00126301,0.000118153,2.68991e-06,43.9246,0,True,1000,
+COL,pass_lift,pass probability added by the trait,share,attack,0,research,average L,-4.9109e-05,0,-0.00143027,-4.9109e-05,7.89132e-07,-62.2316,0,True,1000,
+GAS,pass_lift,pass probability added by the trait,share,attack,0,research,average L,0.000110648,0,-0.00127051,0.000110648,1.96729e-06,56.2436,0,True,1000,
+HAM,pass_lift,pass probability added by the trait,share,attack,0.075,research,strong H,0.00484792,0,0.00346676,0.00484792,8.73021e-05,55.5304,0.00483266,True,1000,True
+HUL,pass_lift,pass probability added by the trait,share,attack,0,research,average M,-0.00019001,0,-0.00157117,-0.00019001,3.21035e-06,-59.1869,0,True,1000,
+LEC,pass_lift,pass probability added by the trait,share,attack,0.0375,research,strong M,0.00273024,0,0.00134908,0.00273024,3.67108e-05,74.3717,0.00285583,True,1000,True
+MAG,pass_lift,pass probability added by the trait,share,attack,0,research,average M,0.000258002,0,-0.00112316,0.000258002,2.52304e-06,102.259,0,True,1000,
+NOR,pass_lift,pass probability added by the trait,share,attack,0.0375,research,strong M,0.00284952,0,0.00146836,0.00284952,4.8189e-05,59.1322,0.00326052,True,1000,True
+OCO,pass_lift,pass probability added by the trait,share,attack,0,research,average M,4.44516e-05,0,-0.00133671,4.44516e-05,7.85485e-07,56.5913,0,True,1000,
+PER,pass_lift,pass probability added by the trait,share,attack,0,research,average L,-0.000334756,0,-0.00171592,-0.000334756,5.65201e-06,-59.2278,0,True,1000,
+PIA,pass_lift,pass probability added by the trait,share,attack,0.0375,research,strong M,0.0033404,0,0.00195924,0.0033404,5.17603e-05,64.536,0.00326255,True,1000,True
+RIC,pass_lift,pass probability added by the trait,share,attack,0.0094,research,average-strong L,0.000868977,0,-0.000512184,0.000868977,1.09773e-05,79.1611,0.000664942,True,1000,True
+RUS,pass_lift,pass probability added by the trait,share,attack,0,research,average M,0.000118898,0,-0.00126226,0.000118898,3.09136e-06,38.4613,0,True,1000,
+SAI,pass_lift,pass probability added by the trait,share,attack,0.0375,research,strong M,0.00201213,0,0.000630968,0.00201213,4.21067e-05,47.7864,0.00241489,True,1000,True
+STR,pass_lift,pass probability added by the trait,share,attack,-0.0187,research,weak L,-0.00114404,0,-0.0025252,-0.00114404,1.36847e-05,-83.6,-0.00121218,True,1000,True
+VER,pass_lift,pass probability added by the trait,share,attack,0.075,research,strong H,0.00463649,0,0.00325533,0.00463649,8.66988e-05,53.4782,0.00501152,True,1000,True
+ZHO,pass_lift,pass probability added by the trait,share,attack,-0.0094,research,weak-average L,-0.000185992,0,-0.00156715,-0.000185992,6.60515e-06,-28.1587,-0.000220977,True,1000,True
+ALB,concede_rate,passes conceded per battle,share,defence,0.1,research,strong H,0.146197,0.147501,0.0106873,-0.00130413,0.00324506,-0.401883,-0.00762909,False,1000,True
+ALO,concede_rate,passes conceded per battle,share,defence,0.1,research,strong H,0.141713,0.140159,0.00620324,0.00155412,0.00370864,0.419054,-0.00668648,False,1000,False
+BOT,concede_rate,passes conceded per battle,share,defence,0,research,average L,0.229859,0.238243,0.0943494,-0.00838356,0.00537431,-1.55993,-0,False,1000,
+COL,concede_rate,passes conceded per battle,share,defence,0,research,average L,0.140804,0.140349,0.00529449,0.000454836,0.00370933,0.122619,-0,False,1000,
+GAS,concede_rate,passes conceded per battle,share,defence,0,research,average L,0.161753,0.165154,0.0262435,-0.00340083,0.00360176,-0.944213,-0,False,1000,
+HAM,concede_rate,passes conceded per battle,share,defence,0.1,research,strong H,0.0749421,0.0810907,-0.0605675,-0.0061486,0.00292712,-2.10057,-0.00451678,True,1000,True
+HUL,concede_rate,passes conceded per battle,share,defence,0.05,research,strong M,0.155403,0.15557,0.0198932,-0.000167189,0.00368208,-0.0454062,-0.00385284,False,1000,True
+LEC,concede_rate,passes conceded per battle,share,defence,0.05,research,strong M,0.0572357,0.0548926,-0.0782739,0.00234306,0.00293427,0.798517,-0.00172676,False,1000,False
+MAG,concede_rate,passes conceded per battle,share,defence,0.1,research,strong H,0.113289,0.118016,-0.0222202,-0.00472638,0.00372625,-1.2684,-0.00533187,False,1000,True
+NOR,concede_rate,passes conceded per battle,share,defence,-0.185,both,weak M,0.0673356,0.0629067,-0.068174,0.00442884,0.00329987,1.34212,0.007138,False,1000,True
+OCO,concede_rate,passes conceded per battle,share,defence,0.05,research,strong M,0.201297,0.199846,0.0657878,0.00145126,0.00419759,0.345737,-0.00430407,False,1000,False
+PER,concede_rate,passes conceded per battle,share,defence,0.11,both,average L,0.142589,0.144171,0.0070797,-0.0015814,0.00461159,-0.342918,-0.00800926,False,1000,True
+PIA,concede_rate,passes conceded per battle,share,defence,0.185,both,strong M,0.0528971,0.0521189,-0.0826125,0.000778139,0.00277087,0.280828,-0.00594417,False,1000,False
+RIC,concede_rate,passes conceded per battle,share,defence,0.025,research,strong L,0.125809,0.126699,-0.0097003,-0.000889322,0.00351646,-0.252902,-0.00156152,False,1000,True
+RUS,concede_rate,passes conceded per battle,share,defence,0.185,both,average M,0.0804216,0.0853234,-0.055088,-0.00490184,0.00274754,-1.78409,-0.00963419,False,1000,True
+SAI,concede_rate,passes conceded per battle,share,defence,0.05,research,strong M,0.0966709,0.0929458,-0.0388387,0.0037251,0.00318957,1.1679,-0.00273931,False,1000,False
+STR,concede_rate,passes conceded per battle,share,defence,-0.025,research,weak L,0.17592,0.174896,0.0404104,0.00102406,0.00420607,0.243471,0.00178406,False,1000,True
+VER,concede_rate,passes conceded per battle,share,defence,0.2,both,strong H,0.0852287,0.0941077,-0.0502809,-0.00887898,0.00355619,-2.49677,-0.0103776,True,1000,True
+ZHO,concede_rate,passes conceded per battle,share,defence,-0.1675,both,weak-average L,0.325317,0.29095,0.189807,0.0343666,0.00714035,4.81302,0.0213102,True,1000,True
+ALB,concede_lift,concede probability added by the trait,share,defence,0.1,research,strong H,-0.00744074,0,-0.00526743,-0.00744074,0.000102073,-72.8959,-0.00762909,True,1000,True
+ALO,concede_lift,concede probability added by the trait,share,defence,0.1,research,strong H,-0.00683214,0,-0.00465883,-0.00683214,0.00011087,-61.623,-0.00668648,True,1000,True
+BOT,concede_lift,concede probability added by the trait,share,defence,0,research,average L,0.000196403,0,0.00236971,0.000196403,2.5818e-06,76.0719,-0,True,1000,
+COL,concede_lift,concede probability added by the trait,share,defence,0,research,average L,7.00599e-05,0,0.00224337,7.00599e-05,1.17824e-06,59.4612,-0,True,1000,
+GAS,concede_lift,concede probability added by the trait,share,defence,0,research,average L,0.000164653,0,0.00233796,0.000164653,1.97199e-06,83.4955,-0,True,1000,
+HAM,concede_lift,concede probability added by the trait,share,defence,0.1,research,strong H,-0.00462146,0,-0.00244815,-0.00462146,8.95788e-05,-51.591,-0.00451678,True,1000,True
+HUL,concede_lift,concede probability added by the trait,share,defence,0.05,research,strong M,-0.00383564,0,-0.00166234,-0.00383564,4.7881e-05,-80.1079,-0.00385284,True,1000,True
+LEC,concede_lift,concede probability added by the trait,share,defence,0.05,research,strong M,-0.0017458,0,0.000427506,-0.0017458,3.79995e-05,-45.9428,-0.00172676,True,1000,True
+MAG,concede_lift,concede probability added by the trait,share,defence,0.1,research,strong H,-0.0051886,0,-0.00301529,-0.0051886,0.000114081,-45.4817,-0.00533187,True,1000,True
+NOR,concede_lift,concede probability added by the trait,share,defence,-0.185,both,weak M,0.00710957,0,0.00928288,0.00710957,0.000147804,48.1015,0.007138,True,1000,True
+OCO,concede_lift,concede probability added by the trait,share,defence,0.05,research,strong M,-0.00461287,0,-0.00243956,-0.00461287,5.57206e-05,-82.7858,-0.00430407,True,1000,True
+PER,concede_lift,concede probability added by the trait,share,defence,0.11,both,average L,-0.00773709,0,-0.00556378,-0.00773709,0.000139845,-55.3261,-0.00800926,True,1000,True
+PIA,concede_lift,concede probability added by the trait,share,defence,0.185,both,strong M,-0.00578073,0,-0.00360742,-0.00578073,0.000122142,-47.3279,-0.00594417,True,1000,True
+RIC,concede_lift,concede probability added by the trait,share,defence,0.025,research,strong L,-0.00171114,0,0.000462163,-0.00171114,3.0087e-05,-56.8732,-0.00156152,True,1000,True
+RUS,concede_lift,concede probability added by the trait,share,defence,0.185,both,average M,-0.00936827,0,-0.00719496,-0.00936827,0.000132541,-70.6818,-0.00963419,True,1000,True
+SAI,concede_lift,concede probability added by the trait,share,defence,0.05,research,strong M,-0.00275877,0,-0.000585463,-0.00275877,4.64565e-05,-59.384,-0.00273931,True,1000,True
+STR,concede_lift,concede probability added by the trait,share,defence,-0.025,research,weak L,0.00158814,0,0.00376145,0.00158814,2.34628e-05,67.6875,0.00178406,True,1000,True
+VER,concede_lift,concede probability added by the trait,share,defence,0.2,both,strong H,-0.0101083,0,-0.00793504,-0.0101083,0.000177823,-56.845,-0.0103776,True,1000,True
+ZHO,concede_lift,concede probability added by the trait,share,defence,-0.1675,both,weak-average L,0.0213199,0,0.0234932,0.0213199,0.000252355,84.484,0.0213102,True,1000,True
+ALB,traffic_loss,time lost per held-up lap,s,follow_loss_s,-0.015,research,strong H,0.352577,0.380876,-0.0636919,-0.028299,0.0083635,-3.38362,-0.015,True,1000,True
+ALO,traffic_loss,time lost per held-up lap,s,follow_loss_s,-0.0075,research,strong M,0.477683,0.516982,0.0614135,-0.0392996,0.00790124,-4.97384,-0.0075,True,1000,True
+BOT,traffic_loss,time lost per held-up lap,s,follow_loss_s,0,research,average L,0.296688,0.308634,-0.119582,-0.0119462,0.00687826,-1.7368,0,False,1000,
+COL,traffic_loss,time lost per held-up lap,s,follow_loss_s,0,research,average L,0.536939,0.52933,0.120669,0.00760883,0.00668917,1.13748,0,False,1000,
+GAS,traffic_loss,time lost per held-up lap,s,follow_loss_s,-0.0075,research,strong M,0.363094,0.340058,-0.0531755,0.0230355,0.00708055,3.25335,-0.0075,True,1000,False
+HAM,traffic_loss,time lost per held-up lap,s,follow_loss_s,-0.0075,research,strong M,0.470331,0.459721,0.0540617,0.0106102,0.00781586,1.35753,-0.0075,False,1000,False
+HUL,traffic_loss,time lost per held-up lap,s,follow_loss_s,-0.0075,research,strong M,0.298394,0.297542,-0.117875,0.000852043,0.00803052,0.106101,-0.0075,False,1000,False
+LEC,traffic_loss,time lost per held-up lap,s,follow_loss_s,-0.0075,research,strong M,0.506472,0.504177,0.0902027,0.00229471,0.00791544,0.289903,-0.0075,False,1000,False
+MAG,traffic_loss,time lost per held-up lap,s,follow_loss_s,-0.0075,research,strong M,0.60274,0.608107,0.186471,-0.00536732,0.00775915,-0.691741,-0.0075,False,1000,True
+NOR,traffic_loss,time lost per held-up lap,s,follow_loss_s,0,research,average M,0.450955,0.443482,0.0346859,0.00747279,0.0111589,0.669671,0,False,1000,
+OCO,traffic_loss,time lost per held-up lap,s,follow_loss_s,-0.0075,research,strong M,0.314829,0.328297,-0.10144,-0.0134682,0.00665286,-2.02442,-0.0075,True,1000,True
+PER,traffic_loss,time lost per held-up lap,s,follow_loss_s,0.0075,research,weak M,0.462327,0.410503,0.0460583,0.0518242,0.00842001,6.15489,0.0075,True,1000,True
+PIA,traffic_loss,time lost per held-up lap,s,follow_loss_s,-0.0075,research,strong M,0.492698,0.476421,0.076429,0.016277,0.00986971,1.64919,-0.0075,False,1000,False
+RIC,traffic_loss,time lost per held-up lap,s,follow_loss_s,0,research,average L,0.538977,0.504529,0.122707,0.0344474,0.00798406,4.31451,0,True,1000,
+RUS,traffic_loss,time lost per held-up lap,s,follow_loss_s,0,research,average M,0.328402,0.325958,-0.0878666,0.00244487,0.00905147,0.270108,0,False,1000,
+SAI,traffic_loss,time lost per held-up lap,s,follow_loss_s,-0.0075,research,strong M,0.38487,0.382876,-0.0313993,0.00199359,0.00846521,0.235504,-0.0075,False,1000,False
+STR,traffic_loss,time lost per held-up lap,s,follow_loss_s,0.0075,research,weak M,0.49476,0.472696,0.0784912,0.0220648,0.00671652,3.28515,0.0075,True,1000,True
+VER,traffic_loss,time lost per held-up lap,s,follow_loss_s,-0.015,research,strong H,0.347604,0.40458,-0.0686647,-0.0569754,0.00787474,-7.23521,-0.015,True,1000,True
+ZHO,traffic_loss,time lost per held-up lap,s,follow_loss_s,0,research,average M,0.188774,0.181799,-0.227495,0.00697512,0.00774417,0.900693,0,False,1000,

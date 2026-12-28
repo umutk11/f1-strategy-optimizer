@@ -1522,6 +1522,12 @@ The mistake draws come from child streams spawned after the cars' own, drawn bef
 
 **Limits.** Only the start trait is supported by the data beyond the car. The others are research priors inside ranges the data cannot rule out. Ratings come from pundit and team sources for 2024, and drivers without a value (2023 or reserve drivers) are neutral.
 
+## Driver character (V13)
+
+`src/driver_character.py` measures what the V12 traits do on track: the same green Monza races are run with the traits on and off, and each driver's signature (lap-1 places gained, clean-air degradation slope, lap-time spread, mistakes per race, pass chance and passes made / conceded per close battle, time lost per held-up lap) is compared on the same seeds with a bootstrap SE. `python -m src.driver_character --races 1000 --workers 4` writes `outputs/driver_character.csv` (about 5 min); the full table is in [`docs/driver_character.md`](docs/driver_character.md).
+
+On 1,000 races: the **start** trait shows for all 19 drivers (median z 15, NOR −0.63 places on lap 1, VER +0.64), **consistency** for all 12 non-neutral drivers (±0.01–0.02 s of lap sd), **tyre wear** for 11 of 13 (at most 0.0024 s/lap of slope), and **traffic** and **mistakes** for about half. **Attack and defence** change the pass chance of every battle exactly as set (up to ±1 pp, ZHO +2.1 pp conceded), but the passes actually made or conceded stay within race noise for most drivers: inside the audit range they are too small to see in the result, and they are not widened beyond it. The policy tests (`tests/test_policy.py`) now run with the traits on; their hand-found scenarios were found again on new seeds.
+
 ## Dashboard (Phase 10)
 
 A Streamlit app on top of the Phase 9 run, for readers who do not use the command line. `src/dashboard.py` holds every number, table and chart as plain functions (tested without Streamlit); `app/dashboard_page.py` only wires the widgets to them, and `app/streamlit_app.py` is the entry point.
@@ -1556,6 +1562,7 @@ It opens at `http://localhost:8501`. The entry point adds the repository root to
   - every car's position lap by lap in team colours (the target bold, team-mates dashed);
   - the tyre stints and pit stops of every car (`stint_timeline_figure`).
   Every chart shades the SC laps (darker) and VSC laps (lighter), from the call lap to the last lap.
+- **Drivers** (tab, `drivers_section`; `driver_card`, `comparison_html`): a card per driver with what the research says it is known for and weaker at in plain words, and each trait with its value, basis (data, research or both), research rating and what it does in the simulated races (traits on − off ± SE, and whether that is beyond noise). Below, two drivers (by default the driver and its team-mate) side by side on each signature, as dots on a strip spanning the grid. It reads `outputs/driver_character.csv`; without it a button runs `src.driver_character`.
 - **Download**: the ranked plans (`results_csv`, the full finalist table), every simulated race (`results_csv(result, "scenarios")`) and the replayed race's classification (`timing_csv`).
 
 **Look (V8).** `.streamlit/config.toml` sets one restrained accent (timing-screen purple, `dashboard.ACCENT`), so the tyre colours (Soft red, Medium yellow, Hard white) only ever mean tyres; the toolbar is minimal. During a run the stage lines drive a progress bar (`progress_update`). The target's row in the classification is highlighted, and only a retirement is shown in red.

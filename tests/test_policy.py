@@ -8,7 +8,6 @@ import pandas as pd
 import pytest
 
 import src.race_simulator as race_simulator
-from src import driver_traits
 from src.race_simulator import build_setup, simulate_race
 from src.safety_car import Neutralisation, pit_loss_factor
 from src.stop_gain_data import STOP_GAIN_COLUMNS, THREAT_LAG_COLUMN
@@ -33,12 +32,9 @@ ALL_OFF = Reaction(window=4)
 def monza():
     # the scenarios below (a rival stopping on a given lap of a given seed)
     # were found with the race tyre life drawn from the prior; the rules they
-    # test do not depend on it. They were also found before the V12 driver
-    # traits, which move every race; the rules do not depend on the traits,
-    # so the scenarios run with them off (DRIVER_TRAITS = False)
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(driver_traits, "DRIVER_TRAITS", False)
-        setup = build_setup("monza", race_life="prior")
+    # test do not depend on it. The V12 driver traits moved every race, so the
+    # scenarios were re-found with the traits on (the real model)
+    setup = build_setup("monza", race_life="prior")
     return setup, setup_bounds(setup)
 
 
@@ -130,14 +126,15 @@ def test_no_reaction_equals_fixed_plan(monza, seed):
 
 
 def test_cover_fires_when_threatened(monza, target_features):
-    # seed 61 (seed 28 before the V3 rejoin terms changed the rivals' stops),
-    # LEC plans lap 26 (window 4): the car directly behind stops at
+    # seed 132 (seed 61 before the V12 driver traits, seed 28 before the V3
+    # rejoin terms changed the rivals' stops), LEC plans lap 26 (window 4):
+    # the car directly behind stops at
     # the end of lap 23 with a positive undercut threat on LEC
     setup, _ = monza
     base = plan(setup, ("MEDIUM", "HARD"), (26,))
-    assert stop_laps(run(setup, base, 61)) == [26]
+    assert stop_laps(run(setup, base, 132)) == [26]
 
-    covered = run(setup, policy(base, Reaction(window=4, cover=0.0)), 61)
+    covered = run(setup, policy(base, Reaction(window=4, cover=0.0)), 132)
     features = target_features[24]
     threat = value(features, THREAT_LAG_COLUMN)
     assert bool(np.asarray(features["behind_pitted_lag1"]).ravel()[0])
@@ -147,7 +144,7 @@ def test_cover_fires_when_threatened(monza, target_features):
     assert stop_laps(covered) == [24]
 
     target_features.clear()
-    not_enough = run(setup, policy(base, Reaction(window=4, cover=threat + 0.01)), 61)
+    not_enough = run(setup, policy(base, Reaction(window=4, cover=threat + 0.01)), 132)
     assert stop_laps(not_enough) == [26]
 
 
@@ -227,8 +224,9 @@ def test_sc_rule_needs_a_completable_rest_of_race(monza):
 
 
 def test_rivals_draws_unchanged(monza, monkeypatch):
-    # two policies whose stops differ on one seed: the shared race stream
-    # ends in the same state and every car's streams are the same ones
+    # two policies whose stops differ on one seed (seed 132, seed 61 before
+    # the V12 driver traits): the shared race stream ends in the same state
+    # and every car's streams are the same ones
     setup, _ = monza
     base = plan(setup, ("MEDIUM", "HARD"), (26,))
     streams = []
@@ -240,7 +238,7 @@ def test_rivals_draws_unchanged(monza, monkeypatch):
         return made
 
     monkeypatch.setattr(race_simulator, "car_streams", capture)
-    rngs = [np.random.default_rng(61), np.random.default_rng(61)]
+    rngs = [np.random.default_rng(132), np.random.default_rng(132)]
     results = [simulate_race(setup, rng, forced_strategies={DRIVER: p}) for rng, p in zip(rngs, (
         policy(base, Reaction(window=4, cover=0.0)), policy(base, ALL_OFF)))]
 
@@ -407,6 +405,7 @@ def test_dashboard_parses_policy_ids(monza):
 
 def test_dashboard_replays_a_reactive_policy_as_searched(monza, monkeypatch):
     # the replay of a reactive id is the race the search scored for that seed
+    # (seed 132, the cover scenario; seed 61 before the V12 driver traits)
     import src.optimizer as optimizer
     from src import dashboard
 
@@ -422,12 +421,12 @@ def test_dashboard_replays_a_reactive_policy_as_searched(monza, monkeypatch):
         return result
 
     monkeypatch.setattr(optimizer, "simulate_race", capture)
-    optimizer.run_strategy(setup, DRIVER, candidate, 61)
-    replay = dashboard.replay_race(setup, DRIVER, candidate, 61)
+    optimizer.run_strategy(setup, DRIVER, candidate, 132)
+    replay = dashboard.replay_race(setup, DRIVER, candidate, 132)
 
     assert stop_laps(replay) == stop_laps(searched[0]) == [24]
     # the base plan run fixed stops on its planned lap: the reaction made the difference
-    assert stop_laps(dashboard.replay_race(setup, DRIVER, dashboard.strategy_stints(setup, DRIVER, policy_id), 61)) \
+    assert stop_laps(dashboard.replay_race(setup, DRIVER, dashboard.strategy_stints(setup, DRIVER, policy_id), 132)) \
         == [26]
 
 
@@ -495,14 +494,15 @@ def test_rules_that_never_fire_replay_the_v2_policy_byte_identically(monza, seed
 
 
 def test_undercut_attempt_fires_when_projected_ahead(monza, target_features):
-    # seed 13 (green), LEC plans lap 25 (window 4): on lap 21 the projection
-    # puts it 0.47 s ahead of the car ahead after that car's stop (seed 10
-    # until the V8 follow model, docs/realism_gaps.md)
+    # seed 67 (green), LEC plans lap 25 (window 4): on lap 21 the projection
+    # puts it 0.74 s ahead of the car ahead after that car's stop (seed 13,
+    # 0.47 s, before the V12 driver traits; seed 10 until the V8 follow
+    # model, docs/realism_gaps.md)
     setup, _ = monza
     base = plan(setup, ("MEDIUM", "HARD"), (25,))
-    assert stop_laps(run(setup, base, 13, neutralisations=[])) == [25]
+    assert stop_laps(run(setup, base, 67, neutralisations=[])) == [25]
 
-    attempted = run(setup, policy(base, Reaction(window=4, undercut_attempt=0.0)), 13, neutralisations=[])
+    attempted = run(setup, policy(base, Reaction(window=4, undercut_attempt=0.0)), 67, neutralisations=[])
     margin = value(target_features[21], "undercut_projected_margin_s")
     assert margin > 0
     assert all(value(target_features[lap], "undercut_projected_margin_s") <= 0 for lap in (19, 20))
@@ -510,7 +510,7 @@ def test_undercut_attempt_fires_when_projected_ahead(monza, target_features):
 
     target_features.clear()
     threshold = margin + 0.01
-    not_enough = run(setup, policy(base, Reaction(window=4, undercut_attempt=threshold)), 13, neutralisations=[])
+    not_enough = run(setup, policy(base, Reaction(window=4, undercut_attempt=threshold)), 67, neutralisations=[])
     (lap,) = stop_laps(not_enough)
     assert value(target_features[21], "undercut_projected_margin_s") == margin
     # not on lap 21; a later attempt only where the margin clears the threshold
@@ -519,14 +519,15 @@ def test_undercut_attempt_fires_when_projected_ahead(monza, target_features):
 
 
 def test_avoid_traffic_waits_for_clear_air(monza, target_features):
-    # seed 38 (green), LEC plans lap 21: a stop on lap 21 rejoins in traffic
-    # (projected cost 2.56 s, no clear air), one a lap later in clear air
-    # (seed 4 until the V8 follow model, docs/realism_gaps.md)
+    # seed 22 (green), LEC plans lap 21: a stop on lap 21 rejoins in traffic
+    # (projected cost 2.15 s, no clear air), one a lap later in clear air
+    # (seed 38, 2.56 s, before the V12 driver traits; seed 4 until the V8
+    # follow model, docs/realism_gaps.md)
     setup, _ = monza
     base = plan(setup, ("MEDIUM", "HARD"), (21,))
-    assert stop_laps(run(setup, base, 38, neutralisations=[])) == [21]
+    assert stop_laps(run(setup, base, 22, neutralisations=[])) == [21]
 
-    waited = run(setup, policy(base, Reaction(window=4, avoid_traffic=0.5)), 38, neutralisations=[])
+    waited = run(setup, policy(base, Reaction(window=4, avoid_traffic=0.5)), 22, neutralisations=[])
     planned = target_features[21]
     cost = value(planned, "rejoin_traffic_cost_s")
     assert cost > 0.5
@@ -536,7 +537,7 @@ def test_avoid_traffic_waits_for_clear_air(monza, target_features):
     assert stop_laps(waited) == [22]
 
     target_features.clear()
-    cheap = run(setup, policy(base, Reaction(window=4, avoid_traffic=cost + 0.01)), 38, neutralisations=[])
+    cheap = run(setup, policy(base, Reaction(window=4, avoid_traffic=cost + 0.01)), 22, neutralisations=[])
     assert stop_laps(cheap) == [21]
 
 

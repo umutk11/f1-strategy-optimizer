@@ -104,6 +104,16 @@ def main():
         run_clicked = st.button("Run simulation", type="primary", icon=":material/play_arrow:", width="stretch")
 
     settings = (circuit, driver, start_compound, sc_factor, n_scenarios, int(seed))
+    strategy_tab, drivers_tab = st.tabs(["Strategy", "Drivers"])
+    # the drivers tab first: the strategy tab stops the script until a run exists
+    with drivers_tab:
+        drivers_section(setup, driver, int(workers))
+    with strategy_tab:
+        strategy_section(setup, teams, settings, run_clicked, int(workers))
+
+
+def strategy_section(setup, teams, settings, run_clicked, workers):
+    circuit, driver, start_compound, sc_factor, n_scenarios, seed = settings
 
     # ---------------------------------------------------------------- run
 
@@ -375,3 +385,76 @@ def main():
     st.caption(f"Last run: {result.races:,} races in {run['elapsed']:.0f} s. This is a learning project, "
                f"not a forecast: the model is fitted to the 2024 race and its rivals follow fixed habits.")
 
+
+
+# ---------------------------------------------------------------- drivers (V13)
+
+@st.cache_data(show_spinner=False)
+def raw_traits():
+    from src.driver_character import read_raw_traits
+    return read_raw_traits()
+
+
+def bullet_text(items, empty):
+    return "\n".join(f"- {item}" for item in items) if items else f"- {empty}"
+
+
+def drivers_section(setup, driver, workers):
+    teams = dict(zip(setup.grid["Abbreviation"], setup.grid["TeamName"]))
+    options = dashboard.drivers(setup)
+    table = dashboard.load_character()
+    st.markdown("Every driver carries seven traits beyond the car: start, tyre wear, attack, defence, consistency, "
+                "pace in traffic and mistakes. Each value comes from the 2023-24 data where it shows a signal and "
+                "from web research on the 2024 season, inside the range the data allows. Below, what each driver "
+                "is known for, and what the traits do when the race is simulated.", width=760)
+    if table is None:
+        from src.driver_character import RACES
+        with st.container(horizontal=True, vertical_alignment="center"):
+            clicked = st.button("Measure the drivers' character", icon=":material/person_search:")
+            st.caption(f"{RACES} races with the traits and the same {RACES} without, "
+                       f"{duration_text(dashboard.estimated_runtime(4 * RACES, workers))}.")
+        if clicked:
+            with st.spinner("Racing the grid with and without the traits…"):
+                table = dashboard.run_character(workers=workers)
+            st.rerun()
+
+    with st.container(border=True):
+        who = st.selectbox("Show driver", options, index=options.index(driver) if driver in options else 0,
+                           format_func=lambda d: f"{d} ({teams[d]})", key="character_driver")
+        card = dashboard.driver_card(table, raw_traits(), who)
+        strong, weak = st.columns(2)
+        with strong:
+            st.markdown("**Known for**")
+            st.markdown(bullet_text(card["strengths"], "no stand-out strength in the research"))
+        with weak:
+            st.markdown("**Weaker at**")
+            st.markdown(bullet_text(card["weaknesses"], "no clear weakness in the research"))
+        st.dataframe(card["traits"], hide_index=True, column_config={
+            "Trait": st.column_config.TextColumn(width="small"),
+            "Value": st.column_config.TextColumn(width="small"),
+            "Research": st.column_config.TextColumn(help="Rating against the 2024 grid and its confidence "
+                                                         "(H high, M medium, L low)."),
+            "In the races": st.column_config.TextColumn(
+                width="medium", help="What the trait changes, traits on minus off over the same simulated races, "
+                                     "± its standard error."),
+            "Shows": st.column_config.TextColumn(
+                width="small", help="yes: at least two standard errors, the expected way; within noise: too small "
+                                    "to tell apart from race-to-race luck; neutral: the trait is 0."),
+        })
+        if table is not None:
+            st.caption(f"Traits on minus off over the same {int(table['races'].iloc[0])} simulated Monza races. "
+                       "Attack and defence are read from the pass chance of every close battle: inside the range "
+                       "the data allows they are too small to change the passes counted in a race beyond luck "
+                       "(docs/driver_character.md).")
+
+    if table is None:
+        return
+    st.markdown("**Compare two drivers**")
+    mate = dashboard.team_mate(setup, who) or options[0]
+    with st.container(horizontal=True):
+        first = st.selectbox("First driver", options, index=options.index(who), key="compare_first")
+        second = st.selectbox("Second driver", options, index=options.index(mate), key="compare_second")
+    st.html(dashboard.comparison_html(table, first, second))
+    st.caption("Each line is the whole grid in the simulated Monza races with the traits on, from lowest to highest; "
+               "the grey ticks are the other drivers. The car counts too, so team-mates show the drivers' own "
+               "differences best.")
