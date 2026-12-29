@@ -880,3 +880,74 @@ Every calibrated point raises the first DRS laps and the 0.3–1 s/lap band and 
 - The golden hashes are recaptured. With the V13 `config/overtake_model.json` the code reproduces every earlier hash.
 
 **Next.** (1) The rejoin projection still reads the true advantage with the measured-scale rule; the same calibration there would change the pit model's inputs (refit). (2) The > 1 s/lap excess: a saturating pace term or the lap-rank weight of V9 §9, now with the measured-scale input. (3) The early passes (11.4 against 5) stay a start and lap 2–19 issue (V9, V13 §2).
+
+## 2. A saturating pace term (adopted), the rejoin projection on the measured scale (adopted), and the draw's selection behind the known gaps (measured; not the cause)
+
+V14 §1 left the > 1 s/lap band high (0.485 against 0.426) and the 0.3–1 s/lap band low (0.171 against 0.193). Sim: 40 green races per seed, seeds 0–15000 (16 seeds), paired against main (b07856f; 98ab4e6 gives the same races, and so does the adopted model rebased onto it) on the same seeds, counts like for like. Real: the pooled battle rows for the fits, the pooled geometric rows (44 races) for the rates. Scratch scripts `v14b/` (not in the repo).
+
+**Candidate terms on the real battle rows** (held-out log loss; base = V13 §2's pooled fit; *fit* = the fold fit, *cal* = the fold fit with V13 §2's calibration: `drs_laps` −0.1, `pace_low` −0.7, intercept −0.10; 5-fold by race / 2024 → 2023 / 2023 → 2024 / fitted without Monza, scored on Monza 2024 / 2023):
+
+| term added | fit: 5-fold | 2024 → 2023 | 2023 → 2024 | Monza 2024 | Monza 2023 | cal: 5-fold | 2024 → 2023 | 2023 → 2024 | Monza 2024 | Monza 2023 | coefficient (pace) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| none | 0.13600 | 0.14142 | 0.13159 | 0.09557 | **0.15560** | 0.13782 | 0.14171 | 0.13327 | 0.09228 | **0.15927** | — (1.185) |
+| `max(pace − 0.5, 0)` | 0.13565 | 0.14103 | 0.13113 | **0.09444** | 0.15708 | 0.13792 | 0.14158 | 0.13349 | **0.09138** | 0.16125 | −0.531 (1.513) |
+| `max(pace − 0.75, 0)` | 0.13547 | 0.14067 | 0.13106 | 0.09475 | 0.15743 | 0.13779 | 0.14139 | 0.13343 | 0.09172 | 0.16141 | −0.587 (1.467) |
+| **`max(pace − 1, 0)` (`pace_high`, adopted)** | **0.13515** | **0.14045** | 0.13085 | 0.09528 | 0.15772 | **0.13739** | **0.14117** | 0.13318 | 0.09233 | 0.16181 | −0.679, se 0.29 (1.423) |
+| `max(pace − 1.25, 0)` | 0.13534 | 0.14073 | 0.13115 | 0.09589 | 0.15682 | 0.13745 | 0.14125 | 0.13333 | 0.09295 | 0.16069 | −0.652 (1.348) |
+| `max(pace − 1.5, 0)` | 0.13544 | 0.14094 | 0.13147 | 0.09625 | 0.15639 | 0.13744 | 0.14138 | 0.13355 | 0.09327 | 0.16017 | −0.655 (1.307) |
+| `max(pace − 2, 0)` | 0.13571 | 0.14124 | 0.13133 | 0.09635 | 0.15562 | 0.13762 | 0.14156 | 0.13316 | 0.09314 | 0.15936 | −0.623 (1.222) |
+| `sign · log(1 + |pace|) − pace` | 0.13527 | 0.14075 | **0.13083** | 0.09493 | 0.15734 | 0.13748 | 0.14137 | **0.13298** | 0.09194 | 0.16156 | +1.446 (1.773) |
+| `max(pace, 0)²` | 0.13552 | 0.14082 | 0.13105 | 0.09542 | 0.15701 | 0.13775 | 0.14139 | 0.13339 | 0.09244 | 0.16107 | −0.180 (1.480) |
+
+Every saturating form is better than none in the 5-fold and both season splits, fitted and calibrated: the real pass rate rises with the pace advantage more steeply below about 1 s/lap and more slowly above it than one slope allows. Monza 2023 is worse with every form except the hinge at 2 s (flat), as it was with `pace_low` (V13 §2); it is one race, the one with the longest battles (V10 §3). The hinge at 1 s is the best in the three large splits (fitted 0.13600 → 0.13515, 0.14142 → 0.14045, 0.13159 → 0.13085) and better on Monza 2024 fitted (0.09557 → 0.09528; calibrated flat, 0.09228 → 0.09233), so it is adopted on four of five splits, the rule V13 §2 used. Observed against predicted on the real battle rows under 1 s by pace advantage: 1–1.5 s 0.387 (0.376 → 0.392), 1.5–2 s 0.491 (0.551 → 0.536), > 2 s 0.624 (0.629 → 0.585).
+
+**Adopted:** `pace_high` = `max(pace − PACE_HIGH_KNEE_S, 0)`, knee 1.0 s, a fitted term (`FITTED_FEATURES`; in the inline single-battle path and so in the rejoin projection). Pooled refit: pace 1.185 → 1.423, `pace_high` −0.679, `pace_gap` 0.685 → 0.838, gap −5.206 → −5.279, Monza factor 0.897 → 0.904, saved intercept 0.8844 → 0.8735 (the V13 §2 shift −0.10 kept). `overtake_model.main` now saves the coefficients in `FEATURES` order, which the inline path needs.
+
+**The rejoin projection on the measured scale (adopted).** The simulator's projection reads the pace model's expected laps, the true pace; the real-data projection (the pit model's inputs) reads the per-race clean-air fit, the measured one. The projection's pass rule (even odds) now reads a true advantage on the measured scale through `measured_pace_advantage`, as the pass draw does, without the draw's logit shift (that is the lap-rank draw's own correction): `rejoin.scalar_rules(true_pace=True)`, passed by `race_simulator`'s projection inputs and switched by `"rejoin_projection": true` in the model's `"true_pace"`. The real-data projection is unchanged, so this alone needs no refit. With the V14 §1 configs the code reproduces every V14 §1 hash.
+
+**The pit decision model** is refitted on the projection the new pass model changes (newton-cholesky). Held-out race log-likelihood with race tyre life (minus, per lap; 5-fold / 2023 → 2024 / 2024 → 2023): 0.091337 / 0.090828 / 0.092453 → **0.091331 / 0.090828 / 0.092417**, two better, one equal. Rejoin coefficients: positions lost −0.042 → −0.042, traffic cost −0.179 → −0.167, clear air +0.106 → +0.108.
+
+**In the simulator (16 seeds; rates on the geometric rows under 1 s; paired Δ against main):**
+
+| point | d1run 0 | 1 | 2 | 3 | 4 | 5+ | χ² | pace-band rates (slower / equal / 0.3–1 / > 1) | χ² | passes | early | front-6 | bias, s | paired Δ bias (se) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| real (pooled) | 0.257 | 0.242 | 0.139 | 0.123 | 0.096 | 0.072 | | 0.025 / 0.055 / 0.193 / 0.426 | | 32 | 5 | 36 | | |
+| main (V14 §1) | 0.234 | 0.173 | 0.124 | 0.114 | 0.096 | 0.097 | 17.0 | 0.028 / 0.077 / 0.171 / 0.485 | 47.7 | 30.77 | 11.42 | 69.3 | 4.10 | — |
+| `pace_high` only | 0.254 | 0.174 | 0.128 | 0.115 | 0.108 | 0.097 | 14.2 | 0.028 / 0.078 / 0.181 / 0.476 | 39.9 | 30.65 | 11.33 | 68.8 | 3.92 | −0.18 (0.15) |
+| + rejoin projection on the measured scale | 0.252 | 0.175 | 0.129 | 0.116 | 0.107 | 0.097 | 13.9 | 0.027 / 0.077 / 0.181 / 0.479 | 40.1 | 30.75 | 11.40 | 68.9 | 4.03 | −0.07 (0.13) |
+| **+ pit model refitted (adopted)** | 0.252 | 0.174 | 0.131 | 0.117 | 0.110 | 0.097 | **14.4** | 0.027 / 0.077 / 0.181 / 0.478 | **39.9** | **30.82** | **11.45** | 68.8 | **4.15** | **+0.05 (0.15)** |
+| adopted, logit shift 0 | 0.259 | 0.175 | 0.135 | 0.113 | 0.113 | 0.098 | 14.1 | 0.028 / 0.081 / 0.186 / 0.490 | 53.7 | 31.42 | 11.69 | 68.2 | 4.00 | −0.10 (0.17) |
+| adopted, logit shift −0.10 | 0.246 | 0.172 | 0.129 | 0.115 | 0.111 | 0.097 | 15.5 | 0.027 / 0.074 / 0.178 / 0.467 | 30.4 | 30.40 | 11.15 | 69.0 | 4.19 | +0.09 (0.16) |
+
+Adopted against main: passes +0.05 (se 0.13), early passes +0.03 (0.06), front-6 −0.51 (0.36), first stop +0.06 (0.06), MAE +0.04 (0.10) s, 1-stop share −0.52 (0.19) points. The rejoin mapping alone, against `pace_high` only: bias +0.11 (0.05), passes +0.10 (0.04), early +0.07 (0.02). V14 §1's logit shift −0.05 still holds the early passes at main's (0 adds +0.27, −0.10 takes −0.27 and 0.4 passes), so it stays.
+
+**Where the > 1 s/lap excess is.** In finer bands (geometric rows under 1 s; sim `pace_high` only, real pooled):
+
+| measured advantage, s | 0.3–0.6 | 0.6–1 | 1–1.5 | 1.5–2 | > 2 |
+|---|---|---|---|---|---|
+| sim rows / race, rate | 28.7, 0.150 | 20.6, 0.224 | 12.8, 0.373 | 7.1, 0.555 | 4.0, 0.668 |
+| real rows / race, rate | 23.9, 0.150 | 26.1, 0.232 | 15.6, 0.372 | 7.8, 0.484 | 5.6, 0.496 |
+
+Up to 1.5 s/lap the sim now passes at the real rate in every band. The 0.3–1 s/lap aggregate is still low (0.181 against 0.193) because the sim has more rows at 0.3–0.6 and fewer at 0.6–1 than the real races: composition, not the pass draw. What is left of the > 1 s/lap excess sits above 1.5 s/lap, about 0.7 passes per race on 4–7 rows per race; the real battle rows there pass at 0.62 above 2 s (the geometric rows 0.50), so a stronger saturation has no real-data support.
+
+**The draw's selection behind the known gaps (measured; not the cause).** The lap-rank draw was blended with a plain one, Φ(w·z + √(1 − w²)·ε) as in V9 §9, on the adopted model (16 seeds, paired against the adopted point):
+
+| w | passes | early | front-6 | bias, s | Δ bias (se) | Δ early (se) | Δ front-6 (se) |
+|---|---|---|---|---|---|---|---|
+| 1 (adopted) | 30.82 | 11.45 | 68.8 | 4.15 | — | — | — |
+| 0.8 | 31.25 | 11.68 | 66.0 | 4.18 | +0.03 (0.24) | +0.23 (0.13) | −2.87 (0.52) |
+| 0.5 | 30.50 | 11.25 | 64.9 | 4.86 | +0.71 (0.23) | −0.20 (0.13) | −3.94 (0.59) |
+| 0 | 28.98 | 10.40 | 66.4 | 6.57 | +2.42 (0.28) | −1.05 (0.12) | −2.40 (0.63) |
+
+Even a plain draw takes at most 1 early pass (in proportion to the 1.8 fewer passes in all) and 4 front-6 close laps out of excesses of 6.4 and 33, and costs 0.7–2.4 s of bias. So the draw's selection is not what keeps them high. On the battle rows (the scorecard's definition) Monza 2024 and 2023 have 5 and 6 early passes, the 45 pooled races 7.5 per race (sd 5.4), and the front-6 close laps are 36 and 41 against a pooled 38.5 (V6 §4): Monza 2024 is not an outlier on either. The front-6 excess is not at the start: per race the sim has 26.6 such laps on laps 1–10 against 23 real, and 43.8 on laps 11+ against 13. 42% of the sim's laps after lap 10 are behind a car outside the front 6 (real 8%), 23% within 5 laps of the attacker's out-lap and 38% behind a defender that has not stopped yet, with the attacker 0.3–1 s/lap faster on 17.6 of them per race (real 0). The front runners meet slower cars on offset strategies mid-race and stay within 1 s; in the real race they do not get there. That points at the stop timing and the pace spread between the stints (V6 §4), not the pass model.
+
+**Scorecard (`python -m src.realism`, 4 seeds): 22/22 in tolerance.** V14 §1 → V14 §2: race time bias 3.94 → 4.27 s (seed sd 1.03; these four seeds move +0.33 against +0.05 on 16), MAE 7.54 → 7.68 s, passes per race 31.71 → 31.61 (real 32), 1-stop share 47.7 → 47.1%, SC call-lap share 77.9 → 78.1%. Known gaps: first stop lap 18.50 → 18.50 (real 15), early passes 11.43 → 11.43 (real 5), front-6 close laps 69.22 → 69.71 (real 36). Geometric laps within 1 s per car 9.77 → 9.74 (real 9.00), faster-follower laps within 3 s 4.84 → 4.64 (real 2.50).
+
+**Reading.**
+
+- The real pass rate saturates with the pace advantage. A hinge at 1 s/lap is better out of sample in four of five splits, and with it the simulator passes at the real rate in every band up to 1.5 s/lap. The 0.3–1 s/lap band was short because one slope made it too flat there: 0.171 → 0.181 against 0.193, the rest is the band's composition. The pace-band χ² falls 47.7 → 39.9 and the `d1run` χ² 17.0 → 14.4, at the same passes and early passes and a neutral bias (+0.05 ± 0.15 s).
+- The rejoin projection now reads its pass rule on the scale its pass model is fitted on, so the simulated pit decisions see the inputs the real ones were fitted on. It is neutral within one se (+0.11 ± 0.05 s on its own).
+- The draw's selection is not the cause of the early-pass and front-6 gaps. The front-6 excess builds up after lap 10, behind cars on other strategies.
+- The golden hashes are recaptured. With the V14 §1 `config/overtake_model.json`, `config/circuits.json` and `config/pit_decision_model.json` the code reproduces every earlier hash. The `test_policy` scenario seeds all still hold.
+
+**Next.** (1) The front-6 close laps after lap 10: the strategy split of V6 §4 (real front pairs split onto one and two stops, the simulated ones stop in step), now also with faster front runners stuck behind cars on other strategies; compare the front runners' stop-lap offsets and stint pace order against the real ones, not the pass model. (2) The first two DRS laps stay short (0.252 / 0.174 against 0.257 / 0.242); lap 1 of a DRS run is now close. (3) Monza 2023 gets worse with every saturating form and with `pace_low`. A per-race random slope on the pace term could tell whether that race is noise or a different regime.

@@ -93,6 +93,11 @@ PACE_GAP_KNEE_S = 0.5
 # coefficient is set by indirect inference (realism_gaps V13 §2)
 PACE_LOW_KNEE_S = 0.3
 PACE_LOW_COEFFICIENT = -0.7
+# pace_high: how far the attacker's pace advantage is above this knee. The
+# pass rate saturates with the pace advantage: a pooled fit with this hinge
+# has a steeper slope below the knee and a flatter one above it, and it is
+# better out of sample by race and across seasons (realism_gaps V14 §2)
+PACE_HIGH_KNEE_S = 1.0
 CALIBRATED_TERMS = ("pace_low",)
 # The simulator's pass draw reads its true pace advantage on the measured
 # scale the model is fitted on (measured_pace_advantage). The points are the
@@ -109,6 +114,9 @@ TRUE_PACE_CALIBRATION = {
     "true_s": [-t for t in reversed(_TRUE_PACE_TRUE_S)] + [0.0, *_TRUE_PACE_TRUE_S],
     "measured_s": [-m for m in reversed(_TRUE_PACE_MEASURED_S)] + [0.0, *_TRUE_PACE_MEASURED_S],
     "logit_shift": -0.05,
+    # the simulator's rejoin projection reads its pass rule the same way
+    # (rejoin.scalar_rules; realism_gaps V14 §2)
+    "rejoin_projection": True,
 }
 # battles this far back are the clean-air reference for the time lost
 FAR_GAP_S = 4.0
@@ -170,6 +178,9 @@ TERMS = {
     "pace_low": (f"max({PACE_LOW_KNEE_S} - pace term, 0)",
                  lambda s: np.maximum(PACE_LOW_KNEE_S - np.minimum(np.maximum(value(s, "pace_advantage_s"), -CLIP_PACE_S),
                                                                    CLIP_PACE_S), 0)),
+    "pace_high": (f"max(pace term - {PACE_HIGH_KNEE_S}, 0)",
+                  lambda s: np.maximum(np.minimum(np.maximum(value(s, "pace_advantage_s"), -CLIP_PACE_S), CLIP_PACE_S)
+                                       - PACE_HIGH_KNEE_S, 0)),
 }
 
 FEATURE_GROUPS = {
@@ -181,6 +192,7 @@ FEATURE_GROUPS = {
     "drs laps": ["drs_laps"],
     "pace x gap": ["pace_gap"],
     "low pace": ["pace_low"],
+    "high pace": ["pace_high"],
 }
 FEATURES = [term for terms in FEATURE_GROUPS.values() for term in terms]
 # the terms the pooled fit estimates (the rest are set by calibration)
@@ -289,6 +301,7 @@ SCALAR_TERMS = {
     "pace_gap": lambda s: (min(max(float(s["pace_advantage_s"]), -CLIP_PACE_S), CLIP_PACE_S)
                            * max(float(s["gap_s"]) - PACE_GAP_KNEE_S, 0.0)),
     "pace_low": lambda s: max(PACE_LOW_KNEE_S - min(max(float(s["pace_advantage_s"]), -CLIP_PACE_S), CLIP_PACE_S), 0.0),
+    "pace_high": lambda s: max(min(max(float(s["pace_advantage_s"]), -CLIP_PACE_S), CLIP_PACE_S) - PACE_HIGH_KNEE_S, 0.0),
 }
 SCALAR_TYPES = (int, float, np.bool_)
 # id(coefficients) -> (coefficients, copy, terms, weights, scalar terms cover them)
@@ -376,7 +389,7 @@ def battle_logistic(weights, intercept, gap_s, pace_advantage_s, tyre_age_diff, 
     gap, drs = float(gap_s), float(drs_available)
     if gap > MAX_ATTACK_GAP_S:
         return 0.0
-    w_gap, w_over, w_lockout, w_train, w_pace, w_tyre, w_drs_laps, w_pace_gap, w_pace_low = weights
+    w_gap, w_over, w_lockout, w_train, w_pace, w_tyre, w_drs_laps, w_pace_gap, w_pace_low, w_pace_high = weights
     pace = min(max(float(pace_advantage_s), -CLIP_PACE_S), CLIP_PACE_S)
     dot = 0.0
     dot += gap * w_gap
@@ -388,6 +401,7 @@ def battle_logistic(weights, intercept, gap_s, pace_advantage_s, tyre_age_diff, 
     dot += float(min(drs_laps, DRS_LAPS_CAP)) * w_drs_laps
     dot += pace * max(gap - PACE_GAP_KNEE_S, 0.0) * w_pace_gap
     dot += max(PACE_LOW_KNEE_S - pace, 0.0) * w_pace_low
+    dot += max(pace - PACE_HIGH_KNEE_S, 0.0) * w_pace_high
     offset = log_factor(circuit_overtake_factor) + float(attacker_rating) - float(defender_rating)
     try:
         return 1 / (1 + math.exp(-(intercept + dot + offset)))
@@ -1069,7 +1083,9 @@ def main():
     model["intercept"] = round(model["intercept"] + INTERCEPT_SHIFT, 4)
     model["coefficients"]["drs_laps"] = DRS_LAPS_COEFFICIENT
     model["coefficients"]["pace_low"] = PACE_LOW_COEFFICIENT
-    model["terms"]["pace_low"] = TERMS["pace_low"][0]
+    # in FEATURES order, which battle_overtake_probability's inline row needs
+    model["coefficients"] = {t: model["coefficients"][t] for t in FEATURES}
+    model["terms"] = {t: TERMS[t][0] for t in FEATURES}
     model["true_pace"] = TRUE_PACE_CALIBRATION
     model["traffic"] = traffic
     model["follow"] = follow

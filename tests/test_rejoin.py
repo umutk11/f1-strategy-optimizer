@@ -3,8 +3,8 @@ import inspect
 import numpy as np
 import pytest
 
-from src.overtake_model import FOLLOW_PARAMS
-from src.rejoin import HORIZON_LAPS, RejoinProjection, project_rejoin, rejoin_bounds
+from src.overtake_model import FOLLOW_PARAMS, battle_overtake_probability, load_overtake_model, measured_pace_advantage
+from src.rejoin import HORIZON_LAPS, PASS_ODDS, RejoinProjection, project_rejoin, rejoin_bounds, scalar_rules
 
 KEYS = ("rejoin_position", "positions_lost", "cars_ahead_1s", "cars_ahead_2_5s", "cars_behind_1s",
         "drs_train_ahead", "traffic_cost_s", "clear_air")
@@ -220,3 +220,21 @@ def test_bounds_need_ordered_times_and_a_pit_loss():
     assert rejoin_bounds(order_start_s=np.array([0.0, 5.0, 2.0]), pit_loss_s=np.array([20.0]), **common) is None
     assert rejoin_bounds(order_start_s=np.array([0.0, 2.0, 5.0]), pit_loss_s=np.array([0.0]), **common) is None
     assert rejoin_bounds(order_start_s=np.array([0.0, 2.0, 5.0]), pit_loss_s=np.array([20.0]), **common) is not None
+
+
+def test_true_pace_pass_rule_reads_the_advantage_on_the_measured_scale():
+    # the simulator's projection (true_pace) reads its true pace advantage on
+    # the measured scale, as the pass draw does, when the model's "true_pace"
+    # says so; the real-data projection (measured pace) reads it as is
+    saved = load_overtake_model()
+    assert saved["true_pace"]["rejoin_projection"]
+    gap, advantages = 0.5, np.linspace(0.0, 3.0, 301)
+    rule = lambda model, true_pace: scalar_rules(FOLLOW_PARAMS, True, model, 0.9, true_pace)[0]
+    as_is = lambda advantage: battle_overtake_probability(saved, gap, advantage, 0.0, True, False, 0.9) >= PASS_ODDS
+    simulated, measured = rule(saved, True), rule(saved, False)
+    assert all(simulated(gap, a, False) == as_is(measured_pace_advantage(saved, a)) for a in advantages)
+    assert all(measured(gap, a, False) == as_is(a) for a in advantages)
+    # the measured scale is above the true one, so the simulator's rule passes at a smaller advantage
+    assert sum(simulated(gap, a, False) for a in advantages) > sum(measured(gap, a, False) for a in advantages)
+    off = {**saved, "true_pace": {**saved["true_pace"], "rejoin_projection": False}}
+    assert all(rule(off, True)(gap, a, False) == as_is(a) for a in advantages)

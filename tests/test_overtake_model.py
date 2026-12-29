@@ -14,6 +14,7 @@ from src.overtake_model import (
     GAP_LEVELS,
     MAX_ATTACK_GAP_S,
     MIN_FOLLOW_GAP_S,
+    PACE_HIGH_KNEE_S,
     PASS_GAP_QUANTILES_S,
     REJOIN_FOLLOW_LAPS,
     TRAFFIC_GAP_S,
@@ -174,6 +175,20 @@ def test_saved_pass_model_pace_gap_and_pace_low_terms():
     assert overtake_probability(battle_at(0.4, 0.0), saved) < overtake_probability(battle_at(0.4, 0.0), no_terms)
     assert overtake_probability(battle_at(0.4, 0.8), saved) == overtake_probability(battle_at(0.4, 0.8), no_terms)
     assert overtake_probability(battle_at(0.9, 1.5), saved) > overtake_probability(battle_at(0.9, 1.5), no_terms)
+
+
+def test_saved_pass_model_pace_high_term_saturates_the_pace_advantage():
+    # the pass rate rises less with the pace advantage beyond the knee
+    # (pace_high, a fitted term); below it the term is 0
+    saved = load_overtake_model()
+    assert list(saved["coefficients"]) == FEATURES and "pace_high" in FITTED_FEATURES
+    assert saved["coefficients"]["pace_high"] < 0
+    no_term = {**saved, "coefficients": {**saved["coefficients"], "pace_high": 0.0}}
+    battle_at = lambda pace: {"gap_s": 0.6, "pace_advantage_s": pace, "tyre_age_diff": 0.0, "drs_available": True}
+    below = PACE_HIGH_KNEE_S - 0.2
+    assert overtake_probability(battle_at(below), saved) == overtake_probability(battle_at(below), no_term)
+    assert overtake_probability(battle_at(2.0), saved) < overtake_probability(battle_at(2.0), no_term)
+    assert overtake_probability(battle_at(2.0), saved) > overtake_probability(battle_at(1.5), saved)
 
 
 def test_follow_loss_scalar_path_equals_the_array_path_exactly():

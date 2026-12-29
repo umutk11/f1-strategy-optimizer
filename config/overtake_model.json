@@ -1,15 +1,16 @@
 {
-  "intercept": 0.8844,
+  "intercept": 0.8735,
   "coefficients": {
-    "gap": -5.206,
-    "gap_over_1": 1.3516,
-    "drs_lockout": -1.3896,
-    "drs_train": -1.418,
-    "pace": 1.1851,
-    "tyre_age_diff": 0.5551,
+    "gap": -5.2792,
+    "gap_over_1": 1.261,
+    "drs_lockout": -1.4031,
+    "drs_train": -1.3897,
+    "pace": 1.423,
+    "tyre_age_diff": 0.5473,
     "drs_laps": -0.1,
-    "pace_gap": 0.6847,
-    "pace_low": -0.7
+    "pace_gap": 0.8377,
+    "pace_low": -0.7,
+    "pace_high": -0.6786
   },
   "terms": {
     "gap": "gap_s",
@@ -20,12 +21,13 @@
     "tyre_age_diff": "tyre_age_diff / 10, clipped to +-30 laps",
     "drs_laps": "min(drs_laps, 5)",
     "pace_gap": "pace term x max(gap_s - 0.5, 0)",
-    "pace_low": "max(0.3 - pace term, 0)"
+    "pace_low": "max(0.3 - pace term, 0)",
+    "pace_high": "max(pace term - 1.0, 0)"
   },
   "circuit_prior_sd": 0.5,
   "circuit_overtake_factors": {
     "Austin": {
-      "factor": 2.312,
+      "factor": 2.229,
       "battles": 657
     },
     "Baku": {
@@ -33,129 +35,93 @@
       "battles": 465
     },
     "Catalunya": {
-      "factor": 1.765,
+      "factor": 1.687,
       "battles": 830
     },
     "Hungaroring": {
-      "factor": 0.591,
+      "factor": 0.594,
       "battles": 900
     },
     "Imola": {
-      "factor": 0.439,
+      "factor": 0.437,
       "battles": 456
     },
     "Interlagos": {
-      "factor": 0.952,
+      "factor": 0.94,
       "battles": 312
     },
     "Jeddah": {
-      "factor": 0.829,
+      "factor": 0.822,
       "battles": 533
     },
     "Las Vegas": {
-      "factor": 2.405,
+      "factor": 2.396,
       "battles": 567
     },
     "Lusail": {
-      "factor": 1.061,
+      "factor": 1.042,
       "battles": 698
     },
     "Melbourne": {
-      "factor": 1.206,
+      "factor": 1.224,
       "battles": 364
     },
     "Mexico City": {
-      "factor": 1.352,
+      "factor": 1.317,
       "battles": 837
     },
     "Miami": {
-      "factor": 1.609,
+      "factor": 1.576,
       "battles": 706
     },
     "Monte Carlo": {
-      "factor": 0.075,
+      "factor": 0.092,
       "battles": 721
     },
     "Montreal": {
-      "factor": 0.487,
+      "factor": 0.467,
       "battles": 353
     },
     "Monza": {
-      "factor": 0.897,
+      "factor": 0.904,
       "battles": 704
     },
     "Sakhir": {
-      "factor": 1.955,
+      "factor": 1.911,
       "battles": 706
     },
     "Shanghai": {
-      "factor": 1.963,
+      "factor": 2.054,
       "battles": 109
     },
     "Silverstone": {
-      "factor": 1.48,
+      "factor": 1.515,
       "battles": 473
     },
     "Singapore": {
-      "factor": 0.423,
+      "factor": 0.461,
       "battles": 876
     },
     "Spa-Francorchamps": {
-      "factor": 1.301,
+      "factor": 1.254,
       "battles": 503
     },
     "Spielberg": {
-      "factor": 1.525,
+      "factor": 1.482,
       "battles": 827
     },
     "Suzuka": {
-      "factor": 1.106,
+      "factor": 1.079,
       "battles": 436
     },
     "Yas Marina Circuit": {
-      "factor": 3.092,
+      "factor": 3.024,
       "battles": 801
     },
     "Zandvoort": {
-      "factor": 0.798,
+      "factor": 0.766,
       "battles": 626
     }
-  },
-  "traffic": {
-    "dirty_air_gap_s": 1.0,
-    "gap_s": 2.75,
-    "dirty_air_s": 0.605,
-    "held_up_share": 1.012,
-    "min_follow_gap_s": 0.42
-  },
-  "follow": {
-    "follow_gap_s": 4.25,
-    "follow_share": 0.941,
-    "tow_share": 0.491,
-    "dirty_air_s": 0.12,
-    "covariate": "top_speed_kph",
-    "covariate_mean": 313.8261,
-    "covariate_sd": 13.707,
-    "dirty_air_per_sd_s": 0.141,
-    "slipstream_per_sd_s": -0.051,
-    "slipstream_gap_s": 2.5,
-    "circuit_prior_sd": null,
-    "circuit_residuals": {},
-    "slipstream_base_s": 0.137,
-    "rejoin_pace_share": -0.236,
-    "rejoin_laps": 5
-  },
-  "thresholds": {
-    "traffic_gap_s": 2.75,
-    "dirty_air_gap_s": 1.0,
-    "drs_gap_s": 1.0,
-    "min_follow_gap_s": 0.42,
-    "max_attack_gap_s": 2.5
-  },
-  "data": {
-    "battles": 14460,
-    "passes": 1077,
-    "races": 45
   },
   "true_pace": {
     "true_s": [
@@ -196,6 +162,43 @@
       1.721,
       2.332
     ],
-    "logit_shift": -0.05
+    "logit_shift": -0.05,
+    "rejoin_projection": true
+  },
+  "traffic": {
+    "dirty_air_gap_s": 1.0,
+    "gap_s": 2.75,
+    "dirty_air_s": 0.605,
+    "held_up_share": 1.012,
+    "min_follow_gap_s": 0.42
+  },
+  "follow": {
+    "follow_gap_s": 4.25,
+    "follow_share": 0.941,
+    "tow_share": 0.491,
+    "dirty_air_s": 0.12,
+    "covariate": "top_speed_kph",
+    "covariate_mean": 313.8261,
+    "covariate_sd": 13.707,
+    "dirty_air_per_sd_s": 0.141,
+    "slipstream_per_sd_s": -0.051,
+    "slipstream_gap_s": 2.5,
+    "circuit_prior_sd": null,
+    "circuit_residuals": {},
+    "slipstream_base_s": 0.137,
+    "rejoin_pace_share": -0.236,
+    "rejoin_laps": 5
+  },
+  "thresholds": {
+    "traffic_gap_s": 2.75,
+    "dirty_air_gap_s": 1.0,
+    "drs_gap_s": 1.0,
+    "min_follow_gap_s": 0.42,
+    "max_attack_gap_s": 2.5
+  },
+  "data": {
+    "battles": 14460,
+    "passes": 1077,
+    "races": 45
   }
 }

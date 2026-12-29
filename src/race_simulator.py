@@ -912,6 +912,8 @@ def rejoin_inputs(setup, race, cars, starts, pitted, own, state, gain, context, 
             stopping=stopping, pit_loss_s=loss,
             new_lap_s=new_lap, neutral_laps=neutral, follow=context["follow"], drs_enabled=True,
             overtake=setup.overtake_model, overtake_factor=setup.circuit.get("overtake_factor", 1.0),
+            # the pace model's laps are the true pace (rejoin.scalar_rules)
+            true_pace=True,
             # the field's rejoining cars: only the projection reads them, so
             # the deferred levels build them on first use (with_rejoining)
             rejoining=lambda: np.array([s is not None and 1 <= s + HORIZON_MIDDLE <= REJOIN_FOLLOW_LAPS

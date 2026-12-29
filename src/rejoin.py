@@ -54,7 +54,8 @@ import numpy as np
 from src.overtake_data import DRS_GAP_S
 from src.overtake_model import (DIRTY_AIR_GAP_S, FOLLOW_GAP_QUANTILES_S, GAP_LEVELS, MAX_ATTACK_GAP_S,
                                 REJOIN_FOLLOW_LAPS, SLIPSTREAM_GAP_S, battle_logistic, battle_overtake_probability,
-                                battle_weights, follow_loss, follow_weight, load_overtake_model, overtake_probability)
+                                battle_weights, follow_loss, follow_weight, load_overtake_model, measured_pace_advantage,
+                                overtake_probability)
 
 HORIZON_LAPS = 3
 # a projected pass is the pass draw's median outcome
@@ -111,18 +112,25 @@ def nearest_ahead(candidates, times, reference):
     return index, ahead.any(axis=1)
 
 
-def scalar_rules(follow, drs_enabled, overtake, overtake_factor):
+def scalar_rules(follow, drs_enabled, overtake, overtake_factor, true_pace=False):
     # (pass rule, follow loss) on one row of plain floats, with the float
-    # operations of passes and follow_loss's array form
+    # operations of passes and follow_loss's array form. true_pace: the pace
+    # advantages are the simulator's true ones, which the pass rule reads on
+    # the measured scale the pass model is fitted on, as the pass draw does
+    # (overtake_model.measured_pace_advantage; without the draw's logit
+    # shift), when the model's "true_pace" says so (rejoin_projection)
     dirty, share, reach_gap = follow["dirty_air_s"], follow["follow_share"], follow["follow_gap_s"]
     tow, slip = follow["tow_share"], follow.get("slipstream_s", 0.0)
     slip_gap, rejoin_share = follow.get("slipstream_gap_s", SLIPSTREAM_GAP_S), follow.get("rejoin_pace_share", 0.0)
     drs_enabled = bool(drs_enabled)
     weights = battle_weights(overtake["coefficients"])
+    measured = true_pace and overtake.get("true_pace", {}).get("rejoin_projection", False)
 
     def passes_one(gap, advantage, defender_in_train):
         if not gap <= MAX_ATTACK_GAP_S:
             return False
+        if measured:
+            advantage = measured_pace_advantage(overtake, advantage)
         if weights is None:
             return battle_overtake_probability(overtake, gap, advantage, 0.0, gap < DRS_GAP_S and drs_enabled,
                                                bool(defender_in_train) and drs_enabled, overtake_factor) >= PASS_ODDS
@@ -212,7 +220,7 @@ def field_losses(start, expected, holder, group, follow, drs_enabled, overtake, 
 
 def project_rejoin(order_start_s, expected_lap_s, on_lead_lap, in_pit, stopping, pit_loss_s, new_lap_s,
                    neutral_laps, follow, drs_enabled, horizon=HORIZON_LAPS, overtake=None, overtake_factor=1.0,
-                   rejoining=None):
+                   rejoining=None, true_pace=False):
     """Projected rejoin of each stopping car (see the module docstring).
 
     order_start_s, expected_lap_s, on_lead_lap, in_pit: one entry per running
@@ -225,11 +233,12 @@ def project_rejoin(order_start_s, expected_lap_s, on_lead_lap, in_pit, stopping,
     bool per running car (None = all False), the field's cars within
     REJOIN_FOLLOW_LAPS after their out-lap, for their own follow losses. The
     stopping car is always rejoining: every horizon lap is within
-    REJOIN_FOLLOW_LAPS after its out-lap.
+    REJOIN_FOLLOW_LAPS after its out-lap. true_pace: the expected laps are
+    the simulator's true pace (scalar_rules).
     """
     projection = RejoinProjection(order_start_s, expected_lap_s, on_lead_lap, in_pit, stopping, pit_loss_s,
                                   new_lap_s, neutral_laps, follow, drs_enabled, horizon, overtake, overtake_factor,
-                                  rejoining)
+                                  rejoining, true_pace)
     out = projection.outputs()
     out["traffic_cost_s"] = np.array(projection.traffic_costs(range(len(projection.cars))), dtype=float)
     return out
@@ -246,7 +255,7 @@ class RejoinProjection:
     # change its decision.
     def __init__(self, order_start_s, expected_lap_s, on_lead_lap, in_pit, stopping, pit_loss_s, new_lap_s,
                  neutral_laps, follow, drs_enabled, horizon=HORIZON_LAPS, overtake=None, overtake_factor=1.0,
-                 rejoining=None):
+                 rejoining=None, true_pace=False):
         start = np.asarray(order_start_s, dtype=float).tolist()
         expected = np.asarray(expected_lap_s, dtype=float).tolist()
         lead = np.asarray(on_lead_lap, dtype=bool).tolist()
@@ -257,7 +266,7 @@ class RejoinProjection:
         n = len(start)
         rejoining = [False] * n if rejoining is None else np.asarray(rejoining, dtype=bool).tolist()
         self.follow, self.horizon = follow, horizon
-        self.rules = rules = scalar_rules(follow, drs_enabled, overtake, overtake_factor)
+        self.rules = rules = scalar_rules(follow, drs_enabled, overtake, overtake_factor, true_pace)
         self.start, self.expected, self.cars = start, expected, cars
         self.new_lap = np.asarray(new_lap_s, dtype=float).reshape(-1).tolist()
         self.neutral = np.asarray(neutral_laps, dtype=int).reshape(-1).tolist()
