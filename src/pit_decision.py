@@ -325,10 +325,11 @@ SHARED_TERMS = {
 def design_matrix(state, terms=FEATURES):
     check_stop_gain_inputs(state, terms)
     if type(state) is dict:
-        # the simulator's per-lap state: shared inputs computed once
+        # the simulator's per-lap state: shared inputs computed once; the
+        # columns keep their dtype (the matrix fill below casts to float)
         shared = {}
-        columns = [np.asarray(SHARED_TERMS[term](state, shared) if term in SHARED_TERMS else TERMS[term][1](state),
-                              dtype=float) for term in terms]
+        columns = [np.asarray(SHARED_TERMS[term](state, shared) if term in SHARED_TERMS else TERMS[term][1](state))
+                   for term in terms]
     else:
         columns = [np.asarray(TERMS[term][1](state), dtype=float) for term in terms]
     shapes = {column.shape for column in columns}
@@ -340,7 +341,7 @@ def design_matrix(state, terms=FEATURES):
     else:
         shape = np.broadcast_shapes(*(column.shape for column in columns))
     if len(shape) > 1:
-        return np.column_stack(np.broadcast_arrays(*columns))
+        return np.column_stack(np.broadcast_arrays(*(np.asarray(column, dtype=float) for column in columns)))
     # one row per car (a scalar state is one row), filled column by column:
     # the matrix np.column_stack builds, without broadcasting each column
     matrix = np.empty((shape[0] if shape else 1, len(columns)))

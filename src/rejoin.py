@@ -53,8 +53,8 @@ import numpy as np
 
 from src.overtake_data import DRS_GAP_S
 from src.overtake_model import (DIRTY_AIR_GAP_S, FOLLOW_GAP_QUANTILES_S, GAP_LEVELS, MAX_ATTACK_GAP_S,
-                                REJOIN_FOLLOW_LAPS, SLIPSTREAM_GAP_S, battle_overtake_probability, follow_loss,
-                                follow_weight, load_overtake_model, overtake_probability)
+                                REJOIN_FOLLOW_LAPS, SLIPSTREAM_GAP_S, battle_logistic, battle_overtake_probability,
+                                battle_weights, follow_loss, follow_weight, load_overtake_model, overtake_probability)
 
 HORIZON_LAPS = 3
 # a projected pass is the pass draw's median outcome
@@ -118,12 +118,16 @@ def scalar_rules(follow, drs_enabled, overtake, overtake_factor):
     tow, slip = follow["tow_share"], follow.get("slipstream_s", 0.0)
     slip_gap, rejoin_share = follow.get("slipstream_gap_s", SLIPSTREAM_GAP_S), follow.get("rejoin_pace_share", 0.0)
     drs_enabled = bool(drs_enabled)
+    weights = battle_weights(overtake["coefficients"])
 
     def passes_one(gap, advantage, defender_in_train):
         if not gap <= MAX_ATTACK_GAP_S:
             return False
-        return battle_overtake_probability(overtake, gap, advantage, 0.0, gap < DRS_GAP_S and drs_enabled,
-                                           bool(defender_in_train) and drs_enabled, overtake_factor) >= PASS_ODDS
+        if weights is None:
+            return battle_overtake_probability(overtake, gap, advantage, 0.0, gap < DRS_GAP_S and drs_enabled,
+                                               bool(defender_in_train) and drs_enabled, overtake_factor) >= PASS_ODDS
+        return battle_logistic(weights, overtake["intercept"], gap, advantage, 0.0, gap < DRS_GAP_S and drs_enabled,
+                               bool(defender_in_train) and drs_enabled, overtake_factor, 0.0, 0.0, 0) >= PASS_ODDS
 
     def loss_one(gap, pace, defender_loss, rejoining):
         reach = min(max(1 - gap / reach_gap, 0.0), 1.0)

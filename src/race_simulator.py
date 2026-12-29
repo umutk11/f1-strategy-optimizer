@@ -1,5 +1,6 @@
 import copy
 import dataclasses
+import functools
 import math
 import time
 from collections import Counter
@@ -7,6 +8,7 @@ from functools import lru_cache
 from dataclasses import dataclass, field
 
 import numpy as np
+from numpy.random.bit_generator import ISeedSequence
 import pandas as pd
 
 from src.circuit_features import load_circuit_features
@@ -41,7 +43,9 @@ from src.overtake_model import (
     REJOIN_FOLLOW_LAPS,
     circuit_follow_params,
     follow_loss,
+    battle_logistic,
     battle_overtake_probability,
+    battle_weights,
     measured_pace_advantage,
     true_pace_logit_shift,
     follow_weight,
@@ -79,7 +83,7 @@ from src.safety_car import (
     sample_restart_gaps,
 )
 from src.race_life import race_life_of, sample_life_factor
-from src.rejoin import RejoinProjection, project_rejoin, rejoin_bounds
+from src.rejoin import RejoinProjection, project_rejoin, rejoin_bounds, scalar_rules
 from src.rejoin_data import (HORIZON_MIDDLE, REJOIN_COLUMNS, ahead_known, expected_neutral_laps, projected_ahead,
                              set_lap_delta)
 from src.stop_gain import stop_gain
@@ -187,6 +191,41 @@ class SimulatedRace:
     invalid: dict
     # the race's SC/VSC periods (safety_car.Neutralisation)
     neutralisations: list = field(default_factory=list)
+
+    def traffic_total(self, driver):
+        # the driver's summed traffic_penalty over its snapshot rows
+        snapshots = self.snapshots
+        return float(snapshots.loc[snapshots["driver"].eq(driver), "traffic_penalty"].sum())
+
+
+TRAFFIC_COLUMN = SNAPSHOT_COLUMNS.index("traffic_penalty")
+
+
+class LazySimulatedRace(SimulatedRace):
+    # race_result's SimulatedRace: its three tables are built from the run's
+    # rows on first read (the optimiser reads only the target's traffic)
+    def __init__(self, race, snapshot_rows, pit_rows, overtake_rows, strategies, invalid, neutralisations):
+        self.race, self.strategies, self.invalid, self.neutralisations = race, strategies, invalid, neutralisations
+        self._rows = snapshot_rows, pit_rows, overtake_rows
+
+    @functools.cached_property
+    def snapshots(self):
+        return pd.DataFrame(self._rows[0], columns=SNAPSHOT_COLUMNS)
+
+    @functools.cached_property
+    def pit_log(self):
+        return pd.DataFrame(self._rows[1])
+
+    @functools.cached_property
+    def overtake_log(self):
+        return pd.DataFrame(self._rows[2], columns=OVERTAKE_LOG_COLUMNS)
+
+    def traffic_total(self, driver):
+        # the column sum of the table's rows: numpy's sum of the same values
+        if "snapshots" in self.__dict__:
+            return super().traffic_total(driver)
+        values = [row[TRAFFIC_COLUMN] for row in self._rows[0] if row[3] == driver]
+        return float(np.array(values, dtype=float).sum())
 
 
 def fit_start_model(first_laps, pace_model, grid_slot):
@@ -506,6 +545,21 @@ def resolve_traffic(setup, race, lap_times, rng, on_set=None, pace=None, follow=
     racing_lap = racing_lap_index(race)
     traits = setup.driver_traits
     held_up_gap = traits["held_up_gap_s"] if traits is not None else None
+    # battle_probability's and relative_lap_rank's per-lap inputs, and
+    # follow_loss / follow_weight on plain floats (scalar_rules' loss_one:
+    # the same float operations)
+    drs_on = drs_open(circuit.get("season", 2024), racing_lap)
+    overtake_factor = circuit.get("overtake_factor", 1.0)
+    overtake, profiles = setup.overtake_model, setup.driver_profiles
+    lap_std = setup.pace_components.get("lap_std", 0.0)
+    scales = setup.driver_scale
+    loss_one = scalar_rules(follow, drs_on, overtake, overtake_factor)[1]
+    weights = battle_weights(overtake["coefficients"])
+    # battle_probability's true pace advantage on the measured scale, with the draw's logit shift
+    logit_shift = true_pace_logit_shift(overtake)
+    follow_share, follow_gap = follow["follow_share"], follow["follow_gap_s"]
+    per_car = isinstance(rng, dict)
+    mistakes = mistakes or {}
 
     by_lap = {}
     for car in running:
@@ -527,23 +581,44 @@ def resolve_traffic(setup, race, lap_times, rng, on_set=None, pace=None, follow=
             probability, drs = 0.0, False
             laps_in_drs = drs_laps(attacker, defender, gap, lap)
             if gap <= MAX_ATTACK_GAP_S:
-                probability, drs = battle_probability(setup, attacker, defender, gap, pace_advantage,
-                                                      racing_lap, defender_gap, laps_in_drs)
+                # battle_probability
+                attacker_rating, defender_rating = battle_ratings(profiles, attacker.driver, defender.driver)
+                drs = drs_on and gap < DRS_GAP_S
+                defender_drs = drs_on and defender_gap is not None and defender_gap < DRS_GAP_S
+                measured = measured_pace_advantage(overtake, pace_advantage)
+                probability = (battle_overtake_probability(overtake, gap, measured,
+                                                           defender.tyre_age - attacker.tyre_age, drs, defender_drs,
+                                                           overtake_factor, attacker_rating + logit_shift,
+                                                           defender_rating, laps_in_drs)
+                               if weights is None else
+                               battle_logistic(weights, overtake["intercept"], gap, measured,
+                                               defender.tyre_age - attacker.tyre_age, drs, defender_drs,
+                                               overtake_factor, attacker_rating + logit_shift, defender_rating,
+                                               laps_in_drs))
                 probability = min(probability * restart_multiplier, 1.0)
-            attacker_rng = car_rng(rng, attacker.driver)
-            passed = (probability > 0
-                      and relative_lap_rank(setup, attacker, defender, lap_noise, attacker_rng) < probability)
+            attacker_rng = rng[attacker.driver] if per_car else rng
+            passed = False
+            if probability > 0:
+                # relative_lap_rank
+                std = lap_std * math.hypot(scales.get(attacker.driver, 1.0), scales.get(defender.driver, 1.0))
+                if std == 0:
+                    rank = attacker_rng.random()
+                else:
+                    relative = lap_noise[attacker.driver] - lap_noise[defender.driver]
+                    rank = 0.5 * (1 + math.erf(relative / (std * math.sqrt(2))))
+                passed = rank < probability
             if passed:
-                end[attacker.driver] += follow_loss(gap, 0.0, 0.0, follow)
+                end[attacker.driver] += loss_one(float(gap), 0.0, 0.0, 0.0)
                 end[attacker.driver] = behind(end[attacker.driver], ceiling, FOLLOW_GAP_QUANTILES_S, attacker_rng)
                 end[defender.driver] = behind(end[defender.driver], end[attacker.driver], PASS_GAP_QUANTILES_S,
-                                              car_rng(rng, defender.driver))
+                                              rng[defender.driver] if per_car else rng)
             else:
                 defender_loss = end[defender.driver] - defender.total_time - expected[defender.driver]
-                weight = follow_weight(gap, follow)
-                mistake = (mistakes or {}).get(attacker.driver, 0.0)
+                weight = follow_share * min(max(1 - float(gap) / follow_gap, 0.0), 1.0)
+                mistake = mistakes.get(attacker.driver, 0.0)
                 lap_time = (expected[attacker.driver]
-                            + follow_loss(gap, pace_advantage, defender_loss, follow, rejoining(attacker, lap))
+                            + loss_one(float(gap), float(pace_advantage), float(defender_loss),
+                                       float(rejoining(attacker, lap)))
                             + math.sqrt(1 - weight**2) * (lap_noise[attacker.driver] - mistake) + mistake)
                 if held_up_gap is not None and gap <= held_up_gap:
                     lap_time += trait(traits, attacker.driver, "follow_loss_s")
@@ -1681,7 +1756,10 @@ def lap_after_stops(run, lap_number, loss_factor, stops):
             run.new_set.discard(driver)
     run.pitted[lap_number] = set(stops)
 
-    update_timing(race)
+    if stops:
+        # without a stop nothing update_timing reads has changed since
+        # lap_before_stops' last call, and it gives the same order and gaps
+        update_timing(race)
     run.snapshots.extend(timing_rows(race, run.scenario_id, run.report_drivers))
 
 
@@ -1704,17 +1782,11 @@ def race_result(run):
         if problems:
             invalid[car.driver] = problems
 
-    return SimulatedRace(
-        race=race,
-        snapshots=pd.DataFrame(run.snapshots, columns=SNAPSHOT_COLUMNS),
-        pit_log=pd.DataFrame(race.pit_log if keep is None else [r for r in race.pit_log if r["driver"] in keep]),
-        overtake_log=pd.DataFrame(race.overtake_log if keep is None else
-                                  [r for r in race.overtake_log if r["attacker"] in keep or r["defender"] in keep],
-                                  columns=OVERTAKE_LOG_COLUMNS),
-        strategies=strategies,
-        invalid=invalid,
-        neutralisations=run.periods,
-    )
+    return LazySimulatedRace(
+        race, run.snapshots, race.pit_log if keep is None else [r for r in race.pit_log if r["driver"] in keep],
+        race.overtake_log if keep is None else
+        [r for r in race.overtake_log if r["attacker"] in keep or r["defender"] in keep],
+        strategies, invalid, run.periods)
 
 
 def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario_id="sim", neutralisations=None):
@@ -1734,14 +1806,23 @@ def simulate_race(setup, rng, forced_strategies=None, retirements=None, scenario
 
 # ---------------------------------------------------------------- shared prefixes
 
+class BlankSeed(ISeedSequence):
+    # a seed for a bit generator whose state is set right after (copy_generator)
+    def generate_state(self, n_words, dtype=np.uint32):
+        return np.zeros(n_words, dtype=dtype)
+
+
+BLANK_SEED = BlankSeed()
+
+
 def copy_generator(generator):
-    # copy.deepcopy(generator) at about half the cost: the bit generator's
-    # state and a copy of its seed sequence (spawn reads its child count)
+    # copy.deepcopy(generator) at about a fifth of the cost: the bit
+    # generator's state and a shallow copy of its seed sequence (spawn reads
+    # and advances its own child count; the entropy pool is never written).
+    # The twin is built on a blank seed, as its state is replaced at once.
     bits = generator.bit_generator
-    seeds = bits.seed_seq
-    twin = type(bits)(np.random.SeedSequence(seeds.entropy, spawn_key=seeds.spawn_key, pool_size=seeds.pool_size,
-                                             n_children_spawned=seeds.n_children_spawned))
-    twin.state = bits.state
+    twin = type(bits)(BLANK_SEED)
+    twin.__setstate__((bits.state, copy.copy(bits.seed_seq)))
     return np.random.Generator(twin)
 
 
@@ -1755,8 +1836,13 @@ def copy_run(run):
         twin.pending_stop = None if car.pending_stop is None else dict(car.pending_stop)
         race.cars.append(twin)
     race.pit_log, race.overtake_log = list(run.race.pit_log), list(run.race.overtake_log)
+    # a stop's stream is drawn only while the stop is the car's next one
+    # (stop_rng(pit_stops + 1)), so the streams of the stops already made
+    # are shared, not copied
+    made = {car.driver: car.pit_stops for car in run.race.cars}
     streams = {driver: CarStreams(s.pit_draws, copy_generator(s.traffic), s.stops,
-                                  {k: copy_generator(v) for k, v in s._stop_streams.items()}, s._fresh_streams)
+                                  {k: v if k <= made.get(driver, 0) else copy_generator(v)
+                                   for k, v in s._stop_streams.items()}, s._fresh_streams)
                for driver, s in run.streams.items()}
     return dataclasses.replace(
         run, rng=copy_generator(run.rng), race=race, sc_rng=copy_generator(run.sc_rng), streams=streams,

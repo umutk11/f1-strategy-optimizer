@@ -366,6 +366,13 @@ def battle_overtake_probability(model, gap_s, pace_advantage_s, tyre_age_diff, d
             "drs_available": drs_available, "defender_drs_available": defender_drs_available,
             "circuit_overtake_factor": circuit_overtake_factor, "attacker_rating": attacker_rating,
             "defender_rating": defender_rating, "drs_laps": drs_laps}, model)
+    return battle_logistic(weights, model["intercept"], gap_s, pace_advantage_s, tyre_age_diff, drs_available,
+                           defender_drs_available, circuit_overtake_factor, attacker_rating, defender_rating, drs_laps)
+
+
+def battle_logistic(weights, intercept, gap_s, pace_advantage_s, tyre_age_diff, drs_available,
+                    defender_drs_available, circuit_overtake_factor, attacker_rating, defender_rating, drs_laps):
+    # battle_overtake_probability with the model's battle_weights (not None)
     gap, drs = float(gap_s), float(drs_available)
     if gap > MAX_ATTACK_GAP_S:
         return 0.0
@@ -383,7 +390,7 @@ def battle_overtake_probability(model, gap_s, pace_advantage_s, tyre_age_diff, d
     dot += max(PACE_LOW_KNEE_S - pace, 0.0) * w_pace_low
     offset = log_factor(circuit_overtake_factor) + float(attacker_rating) - float(defender_rating)
     try:
-        return 1 / (1 + math.exp(-(model["intercept"] + dot + offset)))
+        return 1 / (1 + math.exp(-(intercept + dot + offset)))
     except OverflowError:
         return 0.0
 

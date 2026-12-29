@@ -114,7 +114,6 @@ def row_of(result, driver, seed):
     leader_lap = classified[0].total_time / result.race.total_laps
     times = {car.driver: race_time(car, leader_lap) for car in classified}
     own = times.pop(driver)
-    snapshots = result.snapshots
     car = next(car for car in classified if car.driver == driver)
     return {
         "seed": seed,
@@ -122,7 +121,7 @@ def row_of(result, driver, seed):
         # vs the median other car: free of the time every car loses to an SC
         "time_vs_field": own - float(np.median(list(times.values()))),
         "position": car.position,
-        "traffic_s": float(snapshots.loc[snapshots["driver"].eq(driver), "traffic_penalty"].sum()),
+        "traffic_s": result.traffic_total(driver),
         "kind": race_kind(result.neutralisations),
         "valid": driver not in result.invalid,
     }
