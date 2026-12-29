@@ -438,38 +438,50 @@ def rejoin_bounds(order_start_s, expected_lap_s, on_lead_lap, in_pit, stopping, 
     # latest earlier block of equal times)
     loss_low = 0.0
     state = {}  # group -> (expected lap, loss bound) of the holder of the cars behind
-    i = 0
-    while i < n:
-        block = i
-        while block < n and start[block] == start[i]:
-            block += 1
-        firsts = {}
-        for k in range(i, block):
-            if pit[k]:
-                continue
-            ahead = state.get(lead[k])
-            low = 0.0 if ahead is None else (fixed + tow * min(ahead[0] - expected[k], 0.0)
-                                             + share * min(ahead[1], 0.0))
-            firsts.setdefault(lead[k], (expected[k], low))
-            loss_low = min(loss_low, low)
-        state.update(firsts)
-        i = block
-    # the two smallest expected laps of each group's holders (the fastest
-    # holder of a car is the group's fastest other car)
+    firsts = {}  # the current block's first holder per group
+    block_time = None
+    # the two smallest (expected lap, index) of each group's holders (the
+    # fastest holder of a car is the group's fastest other car)
     smallest = {}
-    for j in range(n):
-        if not pit[j]:
-            best = smallest.setdefault(lead[j], [])
-            best.append((expected[j], j))
-            best.sort()
-            del best[2:]
-    lapped_before, before, low_lost, floors = [], 0, [], []
-    for j in range(n):
+    lapped_before, before = [], 0
+    for k in range(n):
         lapped_before.append(before)
-        before += not pit[j] and not lead[j]
+        if start[k] != block_time:
+            if firsts:
+                state.update(firsts)
+                firsts = {}
+            block_time = start[k]
+        if pit[k]:
+            continue
+        group, value = lead[k], expected[k]
+        before += not group
+        ahead = state.get(group)
+        if ahead is None:
+            low = 0.0
+        else:
+            low = fixed + tow * min(ahead[0] - value, 0.0) + share * min(ahead[1], 0.0)
+            if low < loss_low:
+                loss_low = low
+        if group not in firsts:
+            firsts[group] = (value, low)
+        # indices come in order, so a tie keeps the earlier car
+        best = smallest.get(group)
+        if best is None:
+            smallest[group] = [(value, k)]
+        elif len(best) == 1:
+            if value < best[0][0]:
+                best.insert(0, (value, k))
+            else:
+                best.append((value, k))
+        elif value < best[1][0]:
+            best[1] = (value, k)
+            if value < best[0][0]:
+                best[0], best[1] = best[1], best[0]
+    low_lost, floors = [], []
     for r, car in enumerate(cars):
-        low_lost.append(-lapped_before[car] if lead[car] else 0)
-        others = [value for value, j in smallest.get(lead[car], []) if j != car]
+        group = lead[car]
+        low_lost.append(-lapped_before[car] if group else 0)
+        others = [value for value, j in smallest.get(group, ()) if j != car]
         if not others:
             floors.append(-margin)
             continue

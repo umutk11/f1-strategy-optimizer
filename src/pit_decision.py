@@ -277,10 +277,68 @@ def check_stop_gain_inputs(state, terms):
             raise KeyError(f"model uses {term}; pass {column}")
 
 
+def shared_life(s, shared):
+    # life_ratio, computed once per design_matrix call
+    life = shared.get("life")
+    if life is None:
+        life = shared["life"] = life_ratio(s)
+    return life
+
+
+def shared_capped_life(s, shared):
+    capped = shared.get("capped")
+    if capped is None:
+        capped = shared["capped"] = np.minimum(shared_life(s, shared), 1.5)
+    return capped
+
+
+def shared_status(s, shared, status, first, last=np.inf):
+    # is_status, computed once per design_matrix call
+    key = (status, first, last)
+    flag = shared.get(key)
+    if flag is None:
+        flag = shared[key] = is_status(s, status, first, last)
+    return flag
+
+
+# TERMS' terms that share life_ratio / is_status, with the same operations
+# (design_matrix of a dict state)
+SHARED_TERMS = {
+    "life": shared_life,
+    "life_over_0.5": lambda s, h: np.maximum(shared_life(s, h) - LIFE_KNOTS[0], 0),
+    "life_over_1": lambda s, h: np.maximum(shared_life(s, h) - LIFE_KNOTS[1], 0),
+    "sc_lap_1": lambda s, h: shared_status(s, h, "sc", 1, 1),
+    "sc_lap_1_x_life": lambda s, h: shared_status(s, h, "sc", 1, 1) * shared_capped_life(s, h),
+    "sc_lap_2": lambda s, h: shared_status(s, h, "sc", 2, 2),
+    "sc_later": lambda s, h: shared_status(s, h, "sc", 3),
+    "sc_lap_2+": lambda s, h: shared_status(s, h, "sc", 2),
+    "vsc_lap_1": lambda s, h: shared_status(s, h, "vsc", 1, 1),
+    "vsc_lap_1_x_life": lambda s, h: shared_status(s, h, "vsc", 1, 1) * shared_capped_life(s, h),
+    "vsc_lap_2+": lambda s, h: shared_status(s, h, "vsc", 2),
+    "sc_first_2_laps": lambda s, h: shared_status(s, h, "sc", 1, 2),
+    "sc_first_2_laps_x_life": lambda s, h: shared_status(s, h, "sc", 1, 2) * shared_capped_life(s, h),
+    "vsc_first_2_laps": lambda s, h: shared_status(s, h, "vsc", 1, 2),
+    "vsc_first_2_laps_x_life": lambda s, h: shared_status(s, h, "vsc", 1, 2) * shared_capped_life(s, h),
+}
+
+
 def design_matrix(state, terms=FEATURES):
     check_stop_gain_inputs(state, terms)
-    columns = [np.asarray(TERMS[term][1](state), dtype=float) for term in terms]
-    shape = np.broadcast_shapes(*(column.shape for column in columns))
+    if type(state) is dict:
+        # the simulator's per-lap state: shared inputs computed once
+        shared = {}
+        columns = [np.asarray(SHARED_TERMS[term](state, shared) if term in SHARED_TERMS else TERMS[term][1](state),
+                              dtype=float) for term in terms]
+    else:
+        columns = [np.asarray(TERMS[term][1](state), dtype=float) for term in terms]
+    shapes = {column.shape for column in columns}
+    shapes.discard(())
+    if not shapes:
+        shape = ()
+    elif len(shapes) == 1 and len(next(iter(shapes))) == 1:
+        shape = next(iter(shapes))
+    else:
+        shape = np.broadcast_shapes(*(column.shape for column in columns))
     if len(shape) > 1:
         return np.column_stack(np.broadcast_arrays(*columns))
     # one row per car (a scalar state is one row), filled column by column:
@@ -537,7 +595,42 @@ def stops_still_needed(features, model):
     return rule
 
 
+def forced_and_blocked_rows(features, model):
+    # forced_and_blocked of the simulator's per-lap state (a dict of 1-D
+    # arrays, one entry per car), car by car on Python scalars with the same
+    # comparisons; None for any other state
+    keys = ("laps_remaining", "total_laps", "dry_compounds_used", "tyre_life", "compound")
+    if type(features) is not dict or model["constraints"].get("min_stops") is not None:
+        return None
+    columns = [features.get(key) for key in keys]
+    if not all(type(column) is np.ndarray and column.ndim == 1 for column in columns):
+        return None
+    n = len(columns[0])
+    race_laps = features.get("race_laps_remaining")
+    max_stint = model["constraints"].get("max_stint_laps")
+    if (any(len(column) != n for column in columns) or (race_laps is not None and np.ndim(race_laps) != 0)
+            or not (max_stint is None or isinstance(max_stint, dict))):
+        return None
+    remaining, total, used, life, compound = (column.tolist() for column in columns)
+    race_over = (remaining if race_laps is None else [race_laps] * n)
+    forced_out, blocked_out = [], []
+    for k in range(n):
+        lap_number = total[k] - remaining[k]
+        blocked = lap_number <= 1 or remaining[k] <= 0
+        forced = (1 if used[k] < 2 else 0) >= remaining[k]
+        if max_stint is not None:
+            worn = life[k] >= max_stint.get(compound[k], np.inf)
+            forced = forced or worn
+            blocked = blocked and not (worn and lap_number > 1 and not race_over[k] <= 0)
+        forced_out.append(forced and not blocked)
+        blocked_out.append(blocked)
+    return np.array(forced_out, dtype=bool), np.array(blocked_out, dtype=bool)
+
+
 def forced_and_blocked(features, model):
+    rows = forced_and_blocked_rows(features, model)
+    if rows is not None:
+        return rows
     laps_remaining = np.asarray(features["laps_remaining"])
     lap_number = np.asarray(features["total_laps"]) - laps_remaining
     # no stop on lap 1 (damage aside) or at the flag

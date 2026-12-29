@@ -334,11 +334,17 @@ def test_projection_only_for_cars_inside_their_pit_window(monkeypatch, monza_set
 
     projected = []
     real_project = simulator.project_rejoin
+    real_bounds = simulator.rejoin_bounds
     real_forced = simulator.forced_and_blocked
 
     def project(*args, **kwargs):
         projected.append(len(np.atleast_1d(kwargs["stopping"])))
         return real_project(*args, **kwargs)
+
+    def bounds(*args, **kwargs):
+        # the deciding cars' rejoin starts at its bounds (DeferredRejoin)
+        projected.append(len(np.atleast_1d(args[4])))
+        return real_bounds(*args, **kwargs)
 
     def forced_every_other(features, model):
         forced, blocked = real_forced(features, model)
@@ -347,6 +353,7 @@ def test_projection_only_for_cars_inside_their_pit_window(monkeypatch, monza_set
         return forced, blocked
 
     monkeypatch.setattr(simulator, "project_rejoin", project)
+    monkeypatch.setattr(simulator, "rejoin_bounds", bounds)
     monkeypatch.setattr(simulator, "forced_and_blocked", forced_every_other)
     simulate_race(replace(monza_setup, strategist=None), np.random.default_rng(2))
     assert projected and all(n <= 10 for n in projected)

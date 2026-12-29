@@ -184,10 +184,12 @@ def add_pace_diffs(laps, contexts):
 
 # ---------------------------------------------------------------- stop gain
 
-def expected_compounds(compound, laps_remaining, dry_compounds_used, model):
-    # expected_next_compound per car (cached: few distinct inputs)
-    cache = {}
-    shape = np.broadcast_shapes(np.shape(compound), np.shape(laps_remaining), np.shape(dry_compounds_used))
+def expected_compounds(compound, laps_remaining, dry_compounds_used, model, cache=None):
+    # expected_next_compound per car (cached: few distinct inputs); cache: a
+    # dict kept by the caller across calls with the same model
+    cache = {} if cache is None else cache
+    shapes = (np.shape(compound), np.shape(laps_remaining), np.shape(dry_compounds_used))
+    shape = shapes[0] if shapes[0] == shapes[1] == shapes[2] else np.broadcast_shapes(*shapes)
 
     def flat(values, dtype=None):
         # the values broadcast to shape as a list of Python scalars (np.broadcast_to
@@ -195,13 +197,16 @@ def expected_compounds(compound, laps_remaining, dry_compounds_used, model):
         values = np.asarray(values, dtype=dtype)
         return (values if values.shape == shape else np.broadcast_to(values, shape)).ravel().tolist()
 
-    out = np.empty(shape, dtype=object)
-    for i, (c, n, u) in enumerate(zip(flat(compound, object), flat(laps_remaining), flat(dry_compounds_used))):
+    values = []
+    for c, n, u in zip(flat(compound, object), flat(laps_remaining), flat(dry_compounds_used)):
         key = (c, n, u if u == u else None)
-        if key not in cache:
-            cache[key] = expected_next_compound(c, n, u if u == u else 1, model) if isinstance(c, str) else c
-        out.flat[i] = cache[key]
-    return out
+        value = cache.get(key, cache)
+        if value is cache:
+            value = cache[key] = expected_next_compound(c, n, u if u == u else 1, model) if isinstance(c, str) else c
+        values.append(value)
+    out = np.empty(len(values), dtype=object)
+    out[:] = values
+    return out.reshape(shape)
 
 
 def stop_gain_state(own, model):

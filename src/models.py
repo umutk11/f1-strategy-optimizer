@@ -232,6 +232,9 @@ def update_timing(race):
         if leader.lap >= 2 else leader.total_time
     )
 
+    # time_behind inlined: the line times of the leader and the car ahead
+    leader_ends = leader.lap_end_times
+    ahead = None
     for index, car in enumerate(race.cars):
         car.position = index + 1
 
@@ -239,17 +242,24 @@ def update_timing(race):
             car.gap_to_leader = float("nan") if car.status == RETIRED else 0.0
             car.interval_to_ahead = car.gap_to_leader
             car.laps_down = 0
+            ahead = car
             continue
 
-        car.gap_to_leader = time_behind(car, leader) if index > 0 else 0.0
-        car.interval_to_ahead = time_behind(car, race.cars[index - 1]) if index > 0 else 0.0
+        if index > 0:
+            line = car.lap - 1
+            car.gap_to_leader = gap = car.total_time - leader_ends[line]
+            car.interval_to_ahead = car.total_time - ahead.lap_end_times[line]
+        else:
+            car.gap_to_leader = gap = 0.0
+            car.interval_to_ahead = 0.0
         if car.status == FINISHED:
             # at the flag laps down is a lap count; the gap can exceed a
             # leader lap after a late stop or slow last lap
             car.laps_down = leader.lap - car.lap
         else:
             # a car is a lap down when it is a full leader lap behind on the same line
-            car.laps_down = int(car.gap_to_leader // leader_lap_time)
+            car.laps_down = int(gap // leader_lap_time)
+        ahead = car
 
 
 def format_gap(gap, laps_down, status=RUNNING):
