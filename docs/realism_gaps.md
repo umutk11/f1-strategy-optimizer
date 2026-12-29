@@ -748,3 +748,87 @@ The grid points used the pit model refitted at the pooled point. The adopted row
 - The golden hashes are recaptured. With the previous configs the code reproduces every earlier hash.
 
 **Next.** (1) Find where the extra passes sit outside the `d1run` rows, and take them out with a term, not the level, so that the first DRS laps can rise within the 32-pass budget. (2) `closing_s` as a pass term, calibrated the same way. (3) The early-pass excess (12.5 against 5) is a start and lap-1 issue (V9), not a pass-model level issue.
+
+## 2. Where the extra passes are, and a low-pace term against the pass draw's selection (adopted)
+
+V13 §1 left the first two DRS laps short (0.21 / 0.16 against 0.26 / 0.24) because raising them added passes elsewhere. This round locates those passes. Sim: 16 seeds (0–15000) × 40 green races of main (13eaaee; a64ed1d gives the same races). Real: Monza 2024 and the pooled races (44), all on the geometric rows of V10 §3 (`traffic_geometry` definition, measured pace advantage). Paired bias against main on the same seeds. Scratch scripts `v13b/` (not in the repo).
+
+**First, the pass count is not like for like.** The scorecard's "passes per race" counts every success in the simulator's overtake log, against the passes on the real battle rows. Battle rows (and geometric rows) drop any lap where either car is on an in-lap or out-lap. The simulator logs in-lap battles ("in-laps fight"): 2.16 passes per race of a car on its in-lap and 0.39 by one, so 2.55 of main's 33.28. In the real timing a car on its in-lap is behind at the line in 13 of 14 such Monza 2024 rows, which is the pit lane, not a pass, and it is filtered out. On the same rows both sides:
+
+| per race | sim main | Monza 2024 | pooled |
+|---|---|---|---|
+| log passes / battle-row passes | 33.28 | 32 | — |
+| log passes without an in-lap car | 30.78 | 32 | — |
+| geometric passes | **30.30** (seed sd 0.89) | **34** | 29.8 |
+| — laps 2–19 | 11.65 | 7 | 10.0 |
+| — laps 20+ | 18.65 | 27 | 19.8 |
+
+So the simulator is not above the real pass count: like for like it runs 1–4 passes per race *below* Monza 2024, and the 32 ± 3 budget of V13 §1 was tighter than it looked by about 2.5 passes. The scorecard row is unchanged (it is the check the earlier rounds were judged on); the comparison above should be used for any future budget.
+
+**Where the sim passes differ (geometric rows, start gap < 1 s, rate per row):**
+
+| | sim rows / race | sim rate | Monza 2024 rows / rate | pooled rows / rate |
+|---|---|---|---|---|
+| attacker slower (< −0.3 s/lap) | 49.7 | **0.042** | 42 / 0.000 | 52.0 / **0.025** |
+| equal pace (±0.3) | 82.5 | **0.079** | 79 / 0.051 | 66.4 / **0.055** |
+| 0.3–1 s/lap faster | 53.8 | **0.156** | 23 / 0.348 | 50.4 / **0.192** |
+| > 1 s/lap faster | 25.0 | 0.463 | 36 / 0.611 | 29.1 / 0.427 |
+| gap 1–2.5 s, any pace (passes / race) | 1.76 | 0.008 | 0 | 2.61 / 0.012 |
+
+- **Not the > 1 s/lap followers, the 1–2.5 s gaps or the race phase.** Against pooled, the > 1 s/lap rate is 8% high (0.95 passes per race), the 1–2.5 s band is below real, and by phase the rates match (laps 2–19: 0.050 vs 0.050; 20+: 0.076 vs 0.072). An early-lap term on the real rows is worse out of sample (2024 → 2023 0.14195 → 0.14321). The early-pass excess against Monza 2024 (11.7 vs 7 geometric) is that race's own low early rate (0.032 per row against 0.050 pooled), as V9 found.
+- **The equal-pace and slower-attacker passes are the excess:** 0.079 vs 0.055 and 0.042 vs 0.025, about 2.9 passes per race at the pooled rates. Two causes multiply. (i) The pass model itself over-predicts equal-pace passes on the real rows: observed / predicted 0.78 pooled (0.63 at 0.5–1 s, 0.46 at 1–2.5 s; laps 2–19 0.67). (ii) The lap-rank draw (V8 §7) passes more often than the model's own probability, and mostly where the pace advantage is small, since such a pair is close only because the attacker is on quick laps: realised / model probability 1.51 (slower), 1.43 (equal), 1.20 (0.3–1), 1.00 (> 1 s/lap); 33.3 realised against 28.8 predicted per race. 1.43 / 0.78 ≈ 1.8 is V9's "equal-pace passes about twice too frequent".
+- **The 0.3–1 s/lap rows are short for a third reason: the model is fed the true pace advantage.** In those rows (by measured advantage) the true advantage averages 0.46 s against the measured 0.58 (corr 0.93, error sd 0.28 s), so the model gives them 0.126 against 0.190 on the real rows of the same band. That is the errors-in-variables effect of V9 §6. A steeper pace coefficient (1.185 → 1.6) raises this band only to 0.17 and sends the > 1 s/lap band to 0.54, so it was not used.
+
+**Candidate terms on the real battle rows** (held-out log loss; the base is the pooled fit with `drs_laps`; 5-fold by race / 2024 → 2023 / 2023 → 2024 / fitted without Monza, scored on Monza 2024 / 2023):
+
+| term added | 5-fold | 2024 → 2023 | 2023 → 2024 | Monza 2024 | Monza 2023 | coefficient |
+|---|---|---|---|---|---|---|
+| none | 0.13692 | 0.14195 | 0.13238 | 0.09665 | 0.15706 | — |
+| `pace × max(gap − 0.5, 0)` (`pace_gap`) | **0.13600** | **0.14142** | **0.13159** | **0.09557** | **0.15560** | +0.685 (se 0.18) |
+| `pace × gap` | 0.13631 | 0.14152 | 0.13206 | 0.09546 | 0.15526 | +0.543 |
+| equal pace `|pace| < 0.3` | 0.13662 | 0.14148 | 0.13211 | 0.09649 | 0.15847 | −0.404 |
+| laps 2–19 | 0.13707 | 0.14321 | 0.13288 | 0.09627 | 0.15701 | −0.141 |
+| on top of `pace_gap`: `max(0.3 − pace, 0)` (`pace_low`) | 0.13594 | 0.14131 | 0.13132 | 0.09482 | 0.15641 | −0.385 |
+| on top of `pace_gap`: equal pace | 0.13567 | 0.14090 | 0.13122 | 0.09537 | 0.15645 | −0.418 |
+
+`pace_gap` is better in every split: the pace advantage counts for more the further back the attacker starts, so an equal-pace car passes less from 0.5–1 s. It does not touch equal-pace pairs in the simulator, though (its value is 0 at equal pace): at the pooled point the sim's equal-pace rate is 0.084 and the bias −0.21 (0.13). The simulator's excess there is the draw's selection, which no real-data fit can see. `pace_low` acts on exactly those pairs (0 from 0.3 s/lap up) and is better than `pace_gap` alone in four splits (Monza 2023 is worse).
+
+**Indirect inference.** `pace_gap` stays at its pooled fit. `pace_low` is not fitted: its coefficient and the intercept are chosen in the simulator (16 seeds per point) against the pooled geometric rates by pace band and the `d1run` curve, with the passes and early passes held at main's. `drs_laps` stays −0.1 (−0.25 put the 3+ bins at 0.065–0.073, below real). Selected rows (intercept shift over the pooled `pace_gap` fit; V13 §1's shift was −0.15):
+
+| point | d1run 0 | 1 | 2 | 3 | 4 | 5+ | χ² | pace-band rates < 1 s (slower / equal / 0.3–1 / > 1) | χ² | passes | early | bias, s | paired Δ (se) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| real (pooled) | 0.257 | 0.242 | 0.139 | 0.123 | 0.096 | 0.072 | | 0.025 / 0.055 / 0.193 / 0.426 | | 32 | 5 | | |
+| main | 0.210 | 0.163 | 0.110 | 0.107 | 0.096 | 0.097 | 29.1 | 0.042 / 0.079 / 0.156 / 0.464 | 76.9 | 33.28 | 12.49 | 4.74 | — |
+| `pace_gap` pooled, −0.15 | 0.209 | 0.155 | 0.112 | 0.114 | 0.096 | 0.093 | 31.3 | 0.046 / 0.084 / 0.154 / 0.442 | 96.0 | 33.44 | 12.74 | 4.54 | −0.21 (0.13) |
+| `pace_low` −0.5, −0.10 | 0.214 | 0.161 | 0.114 | 0.104 | 0.097 | 0.101 | 29.0 | 0.040 / 0.078 / 0.158 / 0.453 | 63.3 | 32.97 | 12.37 | 4.44 | −0.31 (0.11) |
+| **`pace_low` −0.7, −0.10 (adopted)** | 0.216 | 0.157 | 0.113 | 0.100 | 0.094 | 0.099 | 30.2 | 0.037 / 0.076 / 0.156 / 0.460 | **57.0** | 32.63 | **12.09** | **4.27** | **−0.47 (0.14)** |
+| `pace_low` −0.7, −0.05 | 0.224 | 0.163 | 0.115 | 0.108 | 0.091 | 0.101 | 25.1 | 0.037 / 0.079 / 0.162 / 0.461 | 57.9 | 33.24 | 12.37 | 4.30 | −0.45 (0.14) |
+| `pace_low` −1.0, −0.05 | 0.222 | 0.162 | 0.115 | 0.104 | 0.090 | 0.097 | 24.8 | 0.034 / 0.074 / 0.160 / 0.459 | 44.4 | 32.59 | 11.92 | 4.37 | −0.38 (0.18) |
+| `pace_low` −1.5, +0 | 0.229 | 0.162 | 0.121 | 0.104 | 0.096 | 0.095 | 22.2 | 0.029 / 0.073 / 0.164 / 0.471 | 37.5 | 32.37 | 11.64 | 4.28 | −0.47 (0.12) |
+| `pace_low` −2.0, +0.15 | 0.238 | 0.176 | 0.123 | 0.110 | 0.101 | 0.098 | 15.6 | 0.026 / 0.075 / 0.173 / 0.511 | 59.1 | 33.35 | 11.97 | 4.08 | −0.67 (0.16) |
+| **adopted, pit model refitted (final)** | 0.215 | 0.158 | 0.112 | 0.099 | 0.097 | 0.096 | 29.6 | 0.036 / 0.077 / 0.156 / 0.461 | 57.9 | **32.61** | **12.07** | **4.30** | **−0.44 (0.14)** |
+
+Every `pace_low` point lowers the bias by 0.3–0.7 s with no more passes than main: fewer equal-pace passes, at the same total, leave more of the pass budget to the faster followers. Stronger `pace_low` and a higher level fit the `d1run` curve better (χ² down to 15.6) but are worse on the real rows. The adopted point is the strongest one whose calibrated model still beats V13 §1's on the real data in four of the five splits (fold fit, then the calibration):
+
+| calibrated pass model | 5-fold | 2024 → 2023 | 2023 → 2024 | Monza 2024 | Monza 2023 |
+|---|---|---|---|---|---|
+| V13 §1 (main) | 0.13842 | 0.14282 | 0.13344 | 0.09458 | **0.15758** |
+| `pace_gap` pooled, shift −0.15 | **0.13750** | 0.14226 | **0.13265** | 0.09358 | 0.15647 |
+| **adopted: + `pace_low` −0.7, shift −0.10** | 0.13782 | **0.14171** | 0.13327 | **0.09228** | 0.15927 |
+| `pace_low` −0.7, shift −0.05 | 0.13788 | 0.14158 | 0.13394 | 0.09265 | 0.15955 |
+| `pace_low` −1.0, shift −0.05 | 0.13825 | 0.14173 | 0.13419 | 0.09219 | 0.16076 |
+| `pace_low` −1.5, shift 0 | 0.13922 | 0.14222 | 0.13559 | 0.09208 | 0.16320 |
+
+Monza 2023 is worse with any `pace_low`, fitted or calibrated (0.15560 → 0.15641 already in the pooled fit). It is the race where V10 §3 found the longest battles; Monza 2024, the target race, improves the most.
+
+**Adopted.** `src/overtake_model.py`: `pace_gap` (`PACE_GAP_KNEE_S` 0.5, pooled fit +0.685) and `pace_low` (`PACE_LOW_KNEE_S` 0.3, `PACE_LOW_COEFFICIENT` −0.7, in `CALIBRATED_TERMS`, so the pooled fit estimates `FITTED_FEATURES` only), intercept shift `INTERCEPT_SHIFT` −0.10 (was `DRS_LAPS_INTERCEPT_SHIFT` −0.15), `drs_laps` −0.1. Saved intercept 0.8844; gap −5.206, gap over 1 s +1.352, pace 1.185, tyre age 0.555, Monza factor 0.897. Both terms are in the inline single-battle path and so in the rejoin projection. The pit decision model is refitted on that projection: held-out race log-likelihood 0.091358 / 0.090860 / 0.092401 → 0.091337 / 0.090828 / 0.092453 (5-fold / 2023 → 2024 / 2024 → 2023; two better, one 5e-5 worse, at the fit's noise); rejoin coefficients −0.042 / −0.171 / +0.115 → −0.042 / −0.179 / +0.106.
+
+**Scorecard (`python -m src.realism`, 4 seeds): 22/22 in tolerance.** V13 §1 → V13 §2: race time bias 4.45 → 4.06 s, MAE 7.59 → 7.22 s, passes per race 33.76 → 33.15, 1-stop share 47.5%. Known gaps: first stop lap 18.50 → 18.50 (real 15), early passes 12.47 → 12.04 (real 5), front-6 close laps 74.38 → 73.44 (real 36). Geometric laps within 1 s per car 9.92 (real 9.00).
+
+**Reading.**
+
+- The excess passes outside the first DRS laps are equal-pace and slower-attacker passes, not fast followers, long gaps or the early laps. The pass model over-predicts them on real rows by about a fifth, and the lap-rank draw adds about two fifths in the simulator.
+- `pace_low` takes that excess out by about a third (equal 0.079 → 0.077, slower 0.042 → 0.036 at the adopted point; pace-band χ² 76.9 → 57.9) and lowers the 16-seed bias by 0.44 s (3 se) at fewer passes. The first DRS laps are not raised (d1run χ² 29.1 → 29.6): within the real-data rule the freed budget goes to the faster followers in general, and the 0.3–1 s/lap band stays at 0.156 against 0.193.
+- What keeps that band low is the true-vs-measured pace advantage (errors in variables), not the budget. With the like-for-like count the budget also has 2–4 more passes than the scorecard row says.
+
+**Next.** (1) Count the scorecard's passes without in-lap cars (both sides like for like) or report the geometric count next to it. (2) The pass model on the true pace advantage: a regression-calibrated pace term (V9 §6) together with `pace_low`, judged by the pace-band rates above, since the steeper slope alone overshoots the > 1 s/lap band. (3) The draw's selection: a `pace_low` fitted jointly with the lap-rank weight w of V9 §9, which reached the same bias cost at w < 1 before `drs_laps` and `pace_low` existed.

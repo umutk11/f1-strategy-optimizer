@@ -8,6 +8,7 @@ from src.overtake_model import (
     DIRTY_AIR_GAP_S,
     DRS_LAPS_CAP,
     FEATURES,
+    FITTED_FEATURES,
     FOLLOW_GAP_QUANTILES_S,
     FOLLOW_PARAMS,
     GAP_LEVELS,
@@ -71,7 +72,7 @@ def battle(**overrides):
 
 
 def test_fit_stores_terms_and_circuit_factors(model):
-    assert list(model["coefficients"]) == FEATURES
+    assert list(model["coefficients"]) == FITTED_FEATURES
     factors = model["circuit_overtake_factors"]
     assert factors["Tight"]["factor"] < 0.5 < 1 < factors["Open"]["factor"]
     assert circuit_overtake_factor(model, "Unknown") == 1.0
@@ -157,6 +158,20 @@ def test_saved_pass_model_falls_with_the_laps_in_drs_range():
     assert overtake_probability({**base, "drs_laps": 2}, saved) < first
     assert overtake_probability({**base, "drs_laps": DRS_LAPS_CAP + 4}, saved) == pytest.approx(
         overtake_probability({**base, "drs_laps": DRS_LAPS_CAP}, saved))
+
+
+def test_saved_pass_model_pace_gap_and_pace_low_terms():
+    # a slower or equal-pace attacker passes less than the linear pace term
+    # says (pace_low), and the pace advantage counts more beyond 0.5 s (pace_gap)
+    saved = load_overtake_model()
+    coefficients = saved["coefficients"]
+    assert coefficients["pace_low"] < 0 < coefficients["pace_gap"]
+    no_terms = {**saved, "coefficients": {**coefficients, "pace_low": 0.0, "pace_gap": 0.0}}
+    battle_at = lambda gap, pace: {"gap_s": gap, "pace_advantage_s": pace, "tyre_age_diff": 0.0,
+                                   "drs_available": True}
+    assert overtake_probability(battle_at(0.4, 0.0), saved) < overtake_probability(battle_at(0.4, 0.0), no_terms)
+    assert overtake_probability(battle_at(0.4, 0.8), saved) == overtake_probability(battle_at(0.4, 0.8), no_terms)
+    assert overtake_probability(battle_at(0.9, 1.5), saved) > overtake_probability(battle_at(0.9, 1.5), no_terms)
 
 
 def test_follow_loss_scalar_path_equals_the_array_path_exactly():

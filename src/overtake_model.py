@@ -77,9 +77,22 @@ DRS_LAPS_CAP = 5
 # the saved model takes the coefficient and intercept shift at which the
 # simulated pass rate by laps within 1 s comes closest to the real one with
 # the passes per race and the early passes held near main's (indirect
-# inference under constraints, realism_gaps V13 §1)
+# inference under constraints, realism_gaps V13 §1; the shift is -0.15 of
+# V13 §1 plus +0.05 of V13 §2)
 DRS_LAPS_COEFFICIENT = -0.1
-DRS_LAPS_INTERCEPT_SHIFT = -0.15
+INTERCEPT_SHIFT = -0.1
+# pace_gap: the pace advantage matters more the further back the attacker
+# starts beyond this gap, so a car of equal pace passes less from 0.5-1 s
+# than the pace and gap terms alone say (pooled fit, realism_gaps V13 §2)
+PACE_GAP_KNEE_S = 0.5
+# pace_low: how far the attacker's pace advantage is below this knee. Not
+# fitted: the pooled fit gives -0.38, but the simulator's lap-rank pass draw
+# already passes 1.4x the model's probability for cars of equal or lower
+# pace (the pair is close because the attacker is on quick laps), so the
+# coefficient is set by indirect inference (realism_gaps V13 §2)
+PACE_LOW_KNEE_S = 0.3
+PACE_LOW_COEFFICIENT = -0.7
+CALIBRATED_TERMS = ("pace_low",)
 # battles this far back are the clean-air reference for the time lost
 FAR_GAP_S = 4.0
 TRAFFIC_BINS = [0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0, 3.5, 4.0]
@@ -134,6 +147,12 @@ TERMS = {
     # range: the first DRS laps after closing in pass most (V10 §5, V13 §1).
     "drs_laps": (f"min(drs_laps, {DRS_LAPS_CAP})",
                  lambda s: np.minimum(optional_value(s, "drs_laps"), DRS_LAPS_CAP)),
+    "pace_gap": (f"pace term x max(gap_s - {PACE_GAP_KNEE_S}, 0)",
+                 lambda s: np.minimum(np.maximum(value(s, "pace_advantage_s"), -CLIP_PACE_S), CLIP_PACE_S)
+                 * np.maximum(value(s, "gap_s") - PACE_GAP_KNEE_S, 0)),
+    "pace_low": (f"max({PACE_LOW_KNEE_S} - pace term, 0)",
+                 lambda s: np.maximum(PACE_LOW_KNEE_S - np.minimum(np.maximum(value(s, "pace_advantage_s"), -CLIP_PACE_S),
+                                                                   CLIP_PACE_S), 0)),
 }
 
 FEATURE_GROUPS = {
@@ -143,8 +162,12 @@ FEATURE_GROUPS = {
     "pace advantage": ["pace"],
     "tyre age": ["tyre_age_diff"],
     "drs laps": ["drs_laps"],
+    "pace x gap": ["pace_gap"],
+    "low pace": ["pace_low"],
 }
 FEATURES = [term for terms in FEATURE_GROUPS.values() for term in terms]
+# the terms the pooled fit estimates (the rest are set by calibration)
+FITTED_FEATURES = [term for term in FEATURES if term not in CALIBRATED_TERMS]
 
 
 def design_matrix(state, terms=FEATURES):
@@ -190,7 +213,7 @@ def model_battles(battles):
     return battles[battles["gap_s"] <= MAX_ATTACK_GAP_S].reset_index(drop=True)
 
 
-def fit_overtake_model(battles, terms=FEATURES, prior_sd=1.0, c=REGULARISATION_C):
+def fit_overtake_model(battles, terms=FITTED_FEATURES, prior_sd=1.0, c=REGULARISATION_C):
     # Logistic regression with one log-odds shift per circuit. The circuit
     # columns are scaled so that the ridge penalty acts as a Normal(0,
     # prior_sd) prior on each shift: circuits with few battles stay near average.
@@ -246,6 +269,9 @@ SCALAR_TERMS = {
     "tyre_age_diff": lambda s: min(max(float(s["tyre_age_diff"]), -CLIP_TYRE_AGE_LAPS), CLIP_TYRE_AGE_LAPS) / 10,
     "compound_step": lambda s: float(s["compound_step"]),
     "drs_laps": lambda s: float(min(s.get("drs_laps", 0), DRS_LAPS_CAP)),
+    "pace_gap": lambda s: (min(max(float(s["pace_advantage_s"]), -CLIP_PACE_S), CLIP_PACE_S)
+                           * max(float(s["gap_s"]) - PACE_GAP_KNEE_S, 0.0)),
+    "pace_low": lambda s: max(PACE_LOW_KNEE_S - min(max(float(s["pace_advantage_s"]), -CLIP_PACE_S), CLIP_PACE_S), 0.0),
 }
 SCALAR_TYPES = (int, float, np.bool_)
 # id(coefficients) -> (coefficients, copy, terms, weights, scalar terms cover them)
@@ -326,15 +352,18 @@ def battle_overtake_probability(model, gap_s, pace_advantage_s, tyre_age_diff, d
     gap, drs = float(gap_s), float(drs_available)
     if gap > MAX_ATTACK_GAP_S:
         return 0.0
-    w_gap, w_over, w_lockout, w_train, w_pace, w_tyre, w_drs_laps = weights
+    w_gap, w_over, w_lockout, w_train, w_pace, w_tyre, w_drs_laps, w_pace_gap, w_pace_low = weights
+    pace = min(max(float(pace_advantage_s), -CLIP_PACE_S), CLIP_PACE_S)
     dot = 0.0
     dot += gap * w_gap
     dot += max(gap - 1, 0.0) * w_over
     dot += float(gap < DRS_GAP_S and drs == 0) * w_lockout
     dot += drs * float(defender_drs_available) * w_train
-    dot += min(max(float(pace_advantage_s), -CLIP_PACE_S), CLIP_PACE_S) * w_pace
+    dot += pace * w_pace
     dot += min(max(float(tyre_age_diff), -CLIP_TYRE_AGE_LAPS), CLIP_TYRE_AGE_LAPS) / 10 * w_tyre
     dot += float(min(drs_laps, DRS_LAPS_CAP)) * w_drs_laps
+    dot += pace * max(gap - PACE_GAP_KNEE_S, 0.0) * w_pace_gap
+    dot += max(PACE_LOW_KNEE_S - pace, 0.0) * w_pace_low
     offset = log_factor(circuit_overtake_factor) + float(attacker_rating) - float(defender_rating)
     try:
         return 1 / (1 + math.exp(-(model["intercept"] + dot + offset)))
@@ -877,7 +906,7 @@ def circuit_table(battles, model):
 
 # ---------------------------------------------------------------- validation
 
-def cross_validated_predictions(battles, terms=FEATURES, prior_sd=1.0, folds=CV_FOLDS, use_circuit=True):
+def cross_validated_predictions(battles, terms=FITTED_FEATURES, prior_sd=1.0, folds=CV_FOLDS, use_circuit=True):
     # whole races go to either train or test
     battles = model_battles(battles)
     predictions = np.zeros(len(battles))
@@ -917,12 +946,14 @@ def group_ablation(battles, prior_sd, full):
     y = battles["passed"]
     rows = {}
     for group, group_terms in FEATURE_GROUPS.items():
-        terms = [t for t in FEATURES if t not in group_terms]
+        if not set(group_terms) & set(FITTED_FEATURES):
+            continue
+        terms = [t for t in FITTED_FEATURES if t not in group_terms]
         dropped = scores(y, cross_validated_predictions(battles, terms, prior_sd)[0])["log_loss"]
         rows[group] = {"log_loss_without": dropped, "increase_x1000": 1000 * (dropped - full)}
     dropped = scores(y, cross_validated_predictions(battles, prior_sd=prior_sd, use_circuit=False)[0])["log_loss"]
     rows["circuit factor"] = {"log_loss_without": dropped, "increase_x1000": 1000 * (dropped - full)}
-    dropped = scores(y, cross_validated_predictions(battles, FEATURES + ["compound_step"], prior_sd)[0])["log_loss"]
+    dropped = scores(y, cross_validated_predictions(battles, FITTED_FEATURES + ["compound_step"], prior_sd)[0])["log_loss"]
     rows["+ compound step (not used)"] = {"log_loss_without": dropped, "increase_x1000": 1000 * (dropped - full)}
     return pd.DataFrame(rows).T
 
@@ -981,9 +1012,12 @@ def main():
 
     model = fit_overtake_model(data, prior_sd=prior_sd)
     print(f"\nPooled fit: intercept {model['intercept']}, drs_laps {model['coefficients']['drs_laps']}; saved "
-          f"with drs_laps {DRS_LAPS_COEFFICIENT} and the intercept {DRS_LAPS_INTERCEPT_SHIFT:+} (V13 §1)")
-    model["intercept"] = round(model["intercept"] + DRS_LAPS_INTERCEPT_SHIFT, 4)
+          f"with drs_laps {DRS_LAPS_COEFFICIENT}, pace_low {PACE_LOW_COEFFICIENT} and the intercept "
+          f"{INTERCEPT_SHIFT:+} (V13 §1-2)")
+    model["intercept"] = round(model["intercept"] + INTERCEPT_SHIFT, 4)
     model["coefficients"]["drs_laps"] = DRS_LAPS_COEFFICIENT
+    model["coefficients"]["pace_low"] = PACE_LOW_COEFFICIENT
+    model["terms"]["pace_low"] = TERMS["pace_low"][0]
     model["traffic"] = traffic
     model["follow"] = follow
     model["thresholds"] = {"traffic_gap_s": traffic["gap_s"], "dirty_air_gap_s": DIRTY_AIR_GAP_S,

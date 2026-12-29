@@ -12,7 +12,7 @@
     "pit_loss_in_lap_s": 5.0,
     "pit_model_pit_lane_s": 24.6,
     "pit_model_circuit": "Monza",
-    "overtake_factor": 0.914
+    "overtake_factor": 0.897
   },
   "monza_2023": {
     "circuit_name": "Autodromo Nazionale Monza",
@@ -27,6 +27,6 @@
     "pit_loss_in_lap_s": 5.0,
     "pit_model_pit_lane_s": 24.6,
     "pit_model_circuit": "Monza",
-    "overtake_factor": 0.914
+    "overtake_factor": 0.897
   }
 }
