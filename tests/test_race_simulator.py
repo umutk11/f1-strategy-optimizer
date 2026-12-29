@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -8,10 +10,13 @@ from src.overtake_model import (
     MAX_ATTACK_GAP_S,
     PASS_GAP_QUANTILES_S,
     REJOIN_FOLLOW_LAPS,
+    battle_overtake_probability,
     circuit_follow_params,
     circuit_overtake_factor,
     follow_loss,
     load_overtake_model,
+    measured_pace_advantage,
+    true_pace_logit_shift,
 )
 from src.pace_model import PaceModel, load_circuit
 from src.pace_variability import PaceDeviation, sample_pace_deviation
@@ -28,6 +33,7 @@ from src.race_simulator import (
     pace_drop,
     centred_deviation,
     race_periods,
+    racing_battles,
     raw_lap_time,
     resolve_traffic,
     restrict_compound_choice,
@@ -1148,3 +1154,26 @@ def test_matched_sc_share_removes_the_difference_in_sc_frequency():
     # many more SC races, the same stops per SC: the matched share is the same
     assert share([0, 1, 1, 1, 2, 2], mix) == pytest.approx(100 * 24 / 80)
     assert np.isnan(share([0, 0], mix))
+
+
+def test_racing_battles_drop_the_laps_where_either_car_is_on_its_in_lap():
+    # like the real battle rows: a car on its in-lap is in the pit lane at the line
+    log = pd.DataFrame({"lap": [10, 10, 10, 11], "attacker": ["A", "C", "E", "A"],
+                        "defender": ["B", "D", "F", "B"], "success": [True, True, True, True]})
+    pit_log = pd.DataFrame({"driver": ["A", "D"], "lap": [10, 10]})
+    kept = racing_battles(log, pit_log)
+    assert kept[["lap", "attacker"]].values.tolist() == [[10, "E"], [11, "A"]]
+    assert racing_battles(log, pd.DataFrame()).equals(log)
+
+
+def test_battle_probability_reads_the_true_pace_advantage_on_the_measured_scale():
+    setup = synthetic_setup(base_pace=PAIR_PACE)
+    defender, attacker = lap_start(setup, [0.6]).cars
+    model = setup.overtake_model
+    calibrated, _ = battle_probability(setup, attacker, defender, 0.6, 0.5, 5)
+    assert calibrated == battle_overtake_probability(
+        model, 0.6, measured_pace_advantage(model, 0.5), defender.tyre_age - attacker.tyre_age, True, False,
+        1.0, true_pace_logit_shift(model))
+    plain = replace(setup, overtake_model={k: v for k, v in model.items() if k != "true_pace"})
+    # a measured 0.5 s/lap overstates the true advantage, so a true 0.5 passes more
+    assert calibrated > battle_probability(plain, attacker, defender, 0.6, 0.5, 5)[0]

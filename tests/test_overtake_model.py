@@ -18,6 +18,7 @@ from src.overtake_model import (
     REJOIN_FOLLOW_LAPS,
     TRAFFIC_GAP_S,
     TRAFFIC_PARAMS,
+    TRUE_PACE_CALIBRATION,
     add_drs_laps,
     circuit_follow_params,
     circuit_overtake_factor,
@@ -29,6 +30,7 @@ from src.overtake_model import (
     follow_weight,
     held_up_gaps,
     load_overtake_model,
+    measured_pace_advantage,
     overtake_probability,
     passed_gaps,
     rejoining,
@@ -421,3 +423,21 @@ def test_saved_follow_model_has_the_pooled_slipstream_level():
     assert 0.05 < follow["slipstream_base_s"] < 0.25
     average = circuit_follow_params(follow, "Nowhere", 2024, load_circuit_features())
     assert follow_loss(1.5, 0.0, 0.0, average) > 0
+
+
+def test_true_pace_calibration_maps_a_true_advantage_onto_the_measured_scale():
+    saved = load_overtake_model()
+    assert saved["true_pace"] == TRUE_PACE_CALIBRATION
+    true, measured = np.array(saved["true_pace"]["true_s"]), np.array(saved["true_pace"]["measured_s"])
+    assert (np.diff(true) > 0).all() and (np.diff(measured) > 0).all()
+    assert true == pytest.approx(-true[::-1]) and measured == pytest.approx(-measured[::-1])
+    # a measured advantage overstates the true one (regression to the mean)
+    assert (np.abs(measured) >= np.abs(true)).all()
+    assert measured_pace_advantage(saved, 0.0) == 0.0
+    assert measured_pace_advantage(saved, true[10]) == pytest.approx(measured[10])
+    midpoint = (true[10] + true[11]) / 2
+    assert measured_pace_advantage(saved, midpoint) == pytest.approx((measured[10] + measured[11]) / 2)
+    assert measured_pace_advantage(saved, true[-1] + 1) == pytest.approx(measured[-1] + 1)
+    assert measured_pace_advantage(saved, true[0] - 1) == pytest.approx(measured[0] - 1)
+    # without a calibration (the real battle rows) the value is used as is
+    assert measured_pace_advantage({}, 0.37) == 0.37

@@ -494,16 +494,17 @@ def test_rules_that_never_fire_replay_the_v2_policy_byte_identically(monza, seed
 
 
 def test_undercut_attempt_fires_when_projected_ahead(monza, target_features):
-    # seed 124 (green), LEC plans lap 25 (window 4): on lap 21 the projection
-    # puts it 0.12 s ahead of the car ahead after that car's stop (seed 67
+    # seed 119 (green), LEC plans lap 25 (window 4): on lap 21 the projection
+    # puts it 0.32 s ahead of the car ahead after that car's stop (seed 124
+    # until the V14 pass draw on the measured pace scale; seed 67
     # until a held-up car kept its whole mistake and degradation trait;
     # seed 13 before the V12 driver traits; seed 10 until the V8 follow
     # model, docs/realism_gaps.md)
     setup, _ = monza
     base = plan(setup, ("MEDIUM", "HARD"), (25,))
-    assert stop_laps(run(setup, base, 124, neutralisations=[])) == [25]
+    assert stop_laps(run(setup, base, 119, neutralisations=[])) == [25]
 
-    attempted = run(setup, policy(base, Reaction(window=4, undercut_attempt=0.0)), 124, neutralisations=[])
+    attempted = run(setup, policy(base, Reaction(window=4, undercut_attempt=0.0)), 119, neutralisations=[])
     margin = value(target_features[21], "undercut_projected_margin_s")
     assert margin > 0
     assert all(value(target_features[lap], "undercut_projected_margin_s") <= 0 for lap in (19, 20))
@@ -511,7 +512,7 @@ def test_undercut_attempt_fires_when_projected_ahead(monza, target_features):
 
     target_features.clear()
     threshold = margin + 0.01
-    not_enough = run(setup, policy(base, Reaction(window=4, undercut_attempt=threshold)), 124, neutralisations=[])
+    not_enough = run(setup, policy(base, Reaction(window=4, undercut_attempt=threshold)), 119, neutralisations=[])
     (lap,) = stop_laps(not_enough)
     assert value(target_features[21], "undercut_projected_margin_s") == margin
     # not on lap 21; a later attempt only where the margin clears the threshold

@@ -832,3 +832,51 @@ Monza 2023 is worse with any `pace_low`, fitted or calibrated (0.15560 → 0.156
 - What keeps that band low is the true-vs-measured pace advantage (errors in variables), not the budget. With the like-for-like count the budget also has 2–4 more passes than the scorecard row says.
 
 **Next.** (1) Count the scorecard's passes without in-lap cars (both sides like for like) or report the geometric count next to it. (2) The pass model on the true pace advantage: a regression-calibrated pace term (V9 §6) together with `pace_low`, judged by the pace-band rates above, since the steeper slope alone overshoots the > 1 s/lap band. (3) The draw's selection: a `pace_low` fitted jointly with the lap-rank weight w of V9 §9, which reached the same bias cost at w < 1 before `drs_laps` and `pace_low` existed.
+
+# V14: the pass count like for like, and the true pace advantage on the measured scale
+
+## 1. In-lap passes out of the scorecard count (adopted); the pass draw on the measured pace advantage (adopted)
+
+V13 §2 found two things this round fixes: the scorecard's pass rows count passes the real count drops, and the simulator feeds the pass model the true pace advantage although the model is fitted on the measured one. Sim: 40 green races per seed, seeds 0–15000 (16 seeds), paired against main (eca230a) on the same seeds, every count already like for like. Real: the pooled geometric rows of V10 §3 (44 races) for the rates by pace band and by DRS lap (`d1run`). Scratch scripts `v14/` (not in the repo).
+
+**The count, like for like.** The real pass rows (`real_passes`) are the battle dataset's (`overtake_data.extract_battles`), which drops every lap on which either car is on an in-lap or an out-lap. A simulated car on its out-lap never fights (it is in the pit lane), but in-laps do, and the overtake log counts their passes. `race_simulator.racing_battles` now drops the log rows in which the attacker or the defender is on its in-lap (the pit log's stop laps) before the validation summary counts the passes, the early passes and the front-6 laps within 1 s; the overtake log itself is unchanged. On seed 0 that removes 2.55 passes per race (32.93 → 30.38), 0.50 early passes (12.48 → 11.98) and 4.6 front-6 close laps (75.7 → 71.1), the in-lap passes V13 §2 counted. On the V13 model (4 seeds): passes per race 33.15 → **30.67** (real 32), early passes 12.04 → **11.49** (real 5), front-6 close laps 73.44 → **69.40** (real 36). No race changes, so the golden hashes do not either. The tolerances stay: the pass row is within its 10 either way, and the two known gaps stay well outside (early passes 6.5 against 3, front-6 33 against 20), so their strict xfails stay honest.
+
+**The measurement error.** On the simulated battle rows (gap ≤ 2.5 s, both cars with a clean-air pace; 254,896 rows) the measured advantage (`add_expected_pace` on the simulated laps) against the true one the simulator draws with: corr 0.941, error sd 0.263 s, true = 0.008 + 0.891 × measured. Binned, the mean true advantage is the measured one shrunk toward 0 by up to 0.15 s, most at 0.5–1 s and less in the tails, so the shrinkage is not proportional:
+
+| measured, abs, s | 0–0.15 | 0.15–0.3 | 0.3–0.5 | 0.5–0.7 | 0.7–1 | 1–1.5 | 1.5–2 | > 2 |
+|---|---|---|---|---|---|---|---|---|
+| mean measured | 0.075 | 0.224 | 0.395 | 0.591 | 0.834 | 1.216 | 1.721 | 2.332 |
+| mean true | 0.054 | 0.170 | 0.295 | 0.438 | 0.678 | 1.099 | 1.670 | 2.196 |
+
+In the 0.3–1 s/lap band (measured) the true advantage averages 0.46 s, so the model, fitted on the measured 0.58, gave those rows 0.156 against the real 0.193.
+
+**The fix: regression calibration in the draw.** Fitted on measured values, the model is P(pass | measured) ≈ g(E[true | measured]), so a true advantage x belongs where the mean true advantage is x: the simulator's draw reads x on the measured scale through the inverse of the table above (`overtake_model.measured_pace_advantage`, linear between the points, `"true_pace"` in `config/overtake_model.json`). That moves every pace term together (`pace`, `pace_gap`, `pace_low`). Its logit shift (`true_pace_logit_shift`) is added to the attacker's rating in the draw. Neither touches the fitted model: the real-data predictions, the held-out log loss and the rejoin projection (and so the pit decision model's inputs) are unchanged, so nothing is refitted.
+
+**How large the real error is.** The table is the simulator's own error, and the real one is likely larger. A split-half check fits the clean-air pace on the odd and on the even laps of each race and compares the two advantages on the same rows (clipped to ±3 s): the sampling sd of the full-race advantage is 0.182 s on the pooled real races (0.166 at Monza 2024) against 0.123 s in the simulator, 2.2 times the variance. The sampling part is 0.123 of the simulator's 0.263 total; with the rest equal, the real error variance is 1.26 times the simulator's, and with the rest scaled alike 2.2 times. So the shrinkage (measured − true) was scaled by α from 1 to 2 and the logit shift set to hold the early passes at main's.
+
+| point (16 seeds) | d1run 0 | 1 | 2 | 3 | 4 | 5+ | χ² | pace-band rates < 1 s (slower / equal / 0.3–1 / > 1) | χ² | passes | early | front-6 | bias, s | paired Δ bias (se) | Δ early (se) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| real (pooled) | 0.257 | 0.242 | 0.139 | 0.123 | 0.096 | 0.072 | | 0.025 / 0.055 / 0.193 / 0.426 | | 32 | 5 | 36 | | | |
+| main | 0.215 | 0.158 | 0.112 | 0.099 | 0.097 | 0.096 | 29.6 | 0.036 / 0.077 / 0.156 / 0.461 | 57.9 | 30.15 | 11.42 | 69.7 | 4.30 | — | — |
+| linear, slope 1 / 0.891 | 0.225 | 0.164 | 0.120 | 0.110 | 0.092 | 0.098 | 22.9 | 0.033 / 0.076 / 0.163 / 0.481 | 54.3 | 30.81 | 11.52 | 69.3 | 3.98 | −0.32 (0.09) | +0.11 (0.05) |
+| table, α 1, shift 0 | 0.229 | 0.167 | 0.122 | 0.112 | 0.100 | 0.095 | 19.9 | 0.032 / 0.079 / 0.167 / 0.485 | 58.1 | 30.88 | 11.56 | 69.3 | 4.16 | −0.14 (0.10) | +0.15 (0.06) |
+| α 1, −0.04 | 0.226 | 0.167 | 0.116 | 0.110 | 0.100 | 0.095 | 21.2 | 0.032 / 0.076 / 0.164 / 0.473 | 47.8 | 30.44 | 11.35 | 69.6 | 4.31 | +0.01 (0.09) | −0.06 (0.06) |
+| α 1.25, −0.04 | 0.230 | 0.171 | 0.121 | 0.113 | 0.102 | 0.093 | 18.0 | 0.031 / 0.077 / 0.168 / 0.480 | 49.0 | 30.60 | 11.42 | 69.2 | 4.15 | −0.15 (0.11) | +0.00 (0.07) |
+| α 1.5, 0 | 0.241 | 0.176 | 0.131 | 0.106 | 0.097 | 0.095 | 14.3 | 0.029 / 0.080 / 0.174 / 0.489 | 56.6 | 31.23 | 11.75 | 69.0 | 4.00 | −0.30 (0.11) | +0.33 (0.08) |
+| **α 1.5, −0.05 (adopted)** | 0.234 | 0.173 | 0.124 | 0.114 | 0.096 | 0.097 | **17.0** | 0.028 / 0.077 / 0.171 / 0.485 | **47.7** | **30.77** | **11.42** | 69.3 | **4.10** | **−0.20 (0.13)** | **+0.00 (0.07)** |
+| α 1.75, −0.065 | 0.239 | 0.175 | 0.123 | 0.111 | 0.099 | 0.094 | 14.8 | 0.027 / 0.077 / 0.173 / 0.487 | 47.1 | 30.75 | 11.36 | 68.9 | 4.11 | −0.19 (0.14) | −0.06 (0.09) |
+| α 2, −0.08 | 0.245 | 0.175 | 0.124 | 0.111 | 0.101 | 0.095 | 14.6 | 0.027 / 0.077 / 0.175 / 0.491 | 48.5 | 30.80 | 11.37 | 68.5 | 4.04 | −0.26 (0.15) | −0.05 (0.08) |
+| α 2, −0.11 | 0.238 | 0.174 | 0.124 | 0.113 | 0.101 | 0.097 | 15.7 | 0.026 / 0.076 / 0.173 / 0.481 | 41.4 | 30.53 | 11.19 | 68.5 | 4.11 | −0.19 (0.15) | −0.23 (0.09) |
+
+Every calibrated point raises the first DRS laps and the 0.3–1 s/lap band and lowers the slower-attacker rate toward real, at the same early passes and 0.3–0.7 more passes per race (real 32). Without a shift the early passes rise (+0.15 to +0.33). The curve χ² stops improving past α 1.5–1.75, the middle of the range the split-half check allows. Adopted: α 1.5, logit shift −0.05 (`TRUE_PACE_CALIBRATION` in `src/overtake_model.py`, written by its `main()`). Against main: passes +0.62 (se 0.18), early passes +0.00 (0.07), front-6 −0.39 (0.55), first stop +0.06 (0.06), 1-stop share +0.10 (0.28) points, MAE +0.03 (0.13) s. The config run reproduces the grid point exactly.
+
+**Scorecard (`python -m src.realism`, 4 seeds): 22/22 in tolerance.** V13 (old count) → V13 counted like for like → V14: passes per race 33.15 → 30.67 → **31.71** (real 32), race time bias 4.06 → 4.06 → **3.94** s (seed sd 0.73), MAE 7.22 → 7.22 → 7.54 s, winner time −0.53 → −1.26 s, P10 gap +5.00 → +3.71 s, Spearman 0.87 → 0.88, 1-stop share 47.5 → 47.7%, SC stops 10.2 → 10.4%, SC call-lap share 78.5 → 77.9%. Known gaps: first stop lap 18.50 → 18.50 → 18.50 (real 15), early passes 12.04 → 11.49 → 11.43 (real 5), front-6 close laps 73.44 → 69.40 → 69.22 (real 36). Geometric laps within 1 s per car 9.92 → 9.77 (real 9.00), faster-follower laps within 3 s 4.98 → 4.84 (real 2.50).
+
+**Reading.**
+
+- Like for like the simulator has 1–1.5 fewer passes per race than Monza 2024, not 1 more; the early-pass and front-6 gaps are 0.5 and 4 smaller than the old count said, and still well outside.
+- Feeding the true advantage on the measured scale closes about 40% of the `d1run` χ² (29.6 → 17.0) and a sixth of the pace-band χ² (57.9 → 47.7), lowers the 16-seed bias by 0.20 s (1.5 se) and leaves the early passes where they were. The first DRS laps rise from 0.215 / 0.158 to 0.234 / 0.173 (real 0.257 / 0.242).
+- What it does not fix: the 0.3–1 s/lap band is still short (0.171 against 0.193), and the > 1 s/lap band was already high and rises (0.461 → 0.485 against 0.426). So the remaining shortfall is not the measurement error; per V13 §2 the draw's selection (realised / model 1.20 in the 0.3–1 band, 1.00 above 1 s/lap) and the longer simulated DRS runs are the candidates.
+- The golden hashes are recaptured. With the V13 `config/overtake_model.json` the code reproduces every earlier hash.
+
+**Next.** (1) The rejoin projection still reads the true advantage with the measured-scale rule; the same calibration there would change the pit model's inputs (refit). (2) The > 1 s/lap excess: a saturating pace term or the lap-rank weight of V9 §9, now with the measured-scale input. (3) The early passes (11.4 against 5) stay a start and lap 2–19 issue (V9, V13 §2).

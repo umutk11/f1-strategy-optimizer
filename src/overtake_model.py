@@ -1,5 +1,6 @@
 import json
 import math
+from bisect import bisect_right
 from functools import lru_cache
 from itertools import repeat
 
@@ -93,6 +94,22 @@ PACE_GAP_KNEE_S = 0.5
 PACE_LOW_KNEE_S = 0.3
 PACE_LOW_COEFFICIENT = -0.7
 CALIBRATED_TERMS = ("pace_low",)
+# The simulator's pass draw reads its true pace advantage on the measured
+# scale the model is fitted on (measured_pace_advantage). The points are the
+# mean true advantage at given measured ones on the simulated battle rows
+# (gap <= MAX_ATTACK_GAP_S, overtake_data's clean-air fit on the simulated
+# laps), symmetrised, with the shrinkage (measured - true) scaled by 1.5:
+# a split-half check puts the real measurement error at 1.3-2.2 times the
+# simulated one in variance. The scale and the logit shift (the early
+# passes held at V13's) are set by indirect inference against
+# the real pass rate by pace band and by laps within 1 s (realism_gaps V14 §1).
+_TRUE_PACE_MEASURED_S = (0.075, 0.224, 0.395, 0.591, 0.834, 1.216, 1.721, 2.332)
+_TRUE_PACE_TRUE_S = (0.044, 0.144, 0.246, 0.362, 0.6, 1.04, 1.644, 2.128)
+TRUE_PACE_CALIBRATION = {
+    "true_s": [-t for t in reversed(_TRUE_PACE_TRUE_S)] + [0.0, *_TRUE_PACE_TRUE_S],
+    "measured_s": [-m for m in reversed(_TRUE_PACE_MEASURED_S)] + [0.0, *_TRUE_PACE_MEASURED_S],
+    "logit_shift": -0.05,
+}
 # battles this far back are the clean-air reference for the time lost
 FAR_GAP_S = 4.0
 TRAFFIC_BINS = [0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0, 3.5, 4.0]
@@ -369,6 +386,34 @@ def battle_overtake_probability(model, gap_s, pace_advantage_s, tyre_age_diff, d
         return 1 / (1 + math.exp(-(model["intercept"] + dot + offset)))
     except OverflowError:
         return 0.0
+
+
+def measured_pace_advantage(model, pace_advantage_s):
+    # The model is fitted on the measured pace advantage (overtake_data's
+    # per-race clean-air fit), the simulator knows the true one, and a
+    # measured advantage overstates the true one on average (regression to
+    # the mean). Regression calibration: "true_pace" holds the mean true
+    # advantage at given measured ones (true_s, measured_s, increasing), and
+    # a true advantage enters the model as the measured one it is the mean
+    # of, linear between the points and shifted like the end points beyond
+    # them (realism_gaps V14 §1). Without "true_pace" the value is returned as is.
+    calibration = model.get("true_pace")
+    if calibration is None:
+        return pace_advantage_s
+    true, measured = calibration["true_s"], calibration["measured_s"]
+    x = float(pace_advantage_s)
+    if x <= true[0]:
+        return x + measured[0] - true[0]
+    if x >= true[-1]:
+        return x + measured[-1] - true[-1]
+    k = bisect_right(true, x)
+    return measured[k - 1] + (x - true[k - 1]) * (measured[k] - measured[k - 1]) / (true[k] - true[k - 1])
+
+
+def true_pace_logit_shift(model):
+    # the simulator's pass draw on the true pace advantage: a logit shift set
+    # by indirect inference with "true_pace" (realism_gaps V14 §1), 0 without it
+    return model.get("true_pace", {}).get("logit_shift", 0.0)
 
 
 def predict_battles(battles, model):
@@ -1018,6 +1063,7 @@ def main():
     model["coefficients"]["drs_laps"] = DRS_LAPS_COEFFICIENT
     model["coefficients"]["pace_low"] = PACE_LOW_COEFFICIENT
     model["terms"]["pace_low"] = TERMS["pace_low"][0]
+    model["true_pace"] = TRUE_PACE_CALIBRATION
     model["traffic"] = traffic
     model["follow"] = follow
     model["thresholds"] = {"traffic_gap_s": traffic["gap_s"], "dirty_air_gap_s": DIRTY_AIR_GAP_S,

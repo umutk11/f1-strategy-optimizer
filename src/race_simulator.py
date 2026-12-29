@@ -42,6 +42,8 @@ from src.overtake_model import (
     circuit_follow_params,
     follow_loss,
     battle_overtake_probability,
+    measured_pace_advantage,
+    true_pace_logit_shift,
     follow_weight,
     load_overtake_model,
     overtake_probability,
@@ -391,10 +393,14 @@ def battle_probability(setup, attacker, defender, gap, pace_advantage, lap_numbe
     enabled = drs_open(setup.circuit.get("season", 2024), lap_number)
     drs = enabled and gap < DRS_GAP_S
     defender_drs = enabled and defender_gap is not None and defender_gap < DRS_GAP_S
-    probability = battle_overtake_probability(setup.overtake_model, gap, pace_advantage,
+    # pace_advantage is the true one: the model reads it on the measured
+    # scale, with the draw's own logit shift (overtake_model.measured_pace_advantage)
+    model = setup.overtake_model
+    probability = battle_overtake_probability(model, gap, measured_pace_advantage(model, pace_advantage),
                                               defender.tyre_age - attacker.tyre_age, drs, defender_drs,
-                                              setup.circuit.get("overtake_factor", 1.0), attacker_rating,
-                                              defender_rating, drs_laps)
+                                              setup.circuit.get("overtake_factor", 1.0),
+                                              attacker_rating + true_pace_logit_shift(model), defender_rating,
+                                              drs_laps)
     return probability, drs
 
 
@@ -1980,18 +1986,33 @@ def matched_sc_share(sc_counts, sc_stops, stops, mix=REAL_SC_COUNT_MIX):
     return 100 * float(weight @ np.asarray(sc_stops) / (weight @ np.asarray(stops)))
 
 
+def racing_battles(log, pit_log):
+    # the overtake log's battles in which neither car is on its in-lap. The
+    # real battle rows (overtake_data.extract_battles) drop every lap on which
+    # either car is on an in-lap or an out-lap (a car on its out-lap never
+    # fights here), so the pass counts compare like for like; at the line a
+    # real car on its in-lap is in the pit lane (realism_gaps V13 §2, V14 §1)
+    if log.empty or pit_log.empty:
+        return log
+    in_laps = pd.MultiIndex.from_arrays([pit_log["driver"], pit_log["lap"]])
+    on_in_lap = (pd.MultiIndex.from_arrays([log["attacker"], log["lap"]]).isin(in_laps)
+                 | pd.MultiIndex.from_arrays([log["defender"], log["lap"]]).isin(in_laps))
+    return log[~on_in_lap]
+
+
 def race_record(result, official, front):
     # everything the validation summary needs from one simulated race
     log, pit_log = result.overtake_log, result.pit_log
+    racing = racing_battles(log, pit_log)
     return {
         "kind": race_kind(result.neutralisations),
         "sc_count": sum(period.kind == "sc" for period in result.neutralisations),
         "row": {
             **race_summary(result.race, official),
-            "passes": log["success"].sum(),
-            "early_passes": log.query(f"lap < {EARLY_PASS_LAPS}")["success"].sum(),
+            "passes": racing["success"].sum(),
+            "early_passes": racing.query(f"lap < {EARLY_PASS_LAPS}")["success"].sum(),
             "traffic_s_per_car": result.snapshots["traffic_penalty"].sum() / len(result.race.cars),
-            "front_close_laps": front_close_laps(log["attacker"], log["gap"], front),
+            "front_close_laps": front_close_laps(racing["attacker"], racing["gap"], front),
         },
         "stop_counts": [len(strategy) - 1 for strategy in result.strategies.values()],
         "first_stops": [strategy[0].laps for strategy in result.strategies.values() if len(strategy) > 1],

@@ -13,52 +13,52 @@
 
 Every row is the mean over four seeds of 40 green races and 60 SC/VSC races each (seeds 0, 1000, 2000, 3000: 160 + 240 races; `--seeds` and `--workers` on the CLI, `SEEDS` in `src/realism.py`); `seed sd` is the spread between the four. The tolerances are the single-seed ones, so the mean makes each check stricter, not looser. Reason: one 40-race seed's race-time bias has an sd of 0.89 s and is ≥ 5 s (the tolerance) on 3 of 16 seeds ([`realism_gaps.md`](realism_gaps.md) V9 §10); the 4-seed mean has an sd of about 0.45 s. On the four disjoint blocks of seeds 0–15000 the 4-seed bias is 4.06 / 4.73 / 4.34 / 4.12 s and every block passes 22 of 22 with the three known gaps still outside (first stop 18.0–18.75 against 15, early passes 11.0–11.5 against 5, front-6 close laps 70.7–72.7 against 36). Seed 0 alone gives the V8 table exactly (`--seeds 0`).
 
-## Result (2026-12-29, mean of seeds 0, 1000, 2000, 3000; final V13 model)
+## Result (2026-12-29, mean of seeds 0, 1000, 2000, 3000; V14 model)
 
-`python -m src.realism` on the final V13 model (V12 driver traits, V13 stint length, the held-up mistake fix, the `drs_laps`, `pace_gap` and `pace_low` pass terms, the converged pit-model refit): 10.8 s with one process per seed.
+`python -m src.realism` on the V14 model (the V13 model, the pass counts like for like and the pass draw on the measured pace scale, [`realism_gaps.md`](realism_gaps.md) V14 §1): 26.2 s with one process per seed. Since V14 the simulated passes, early passes and front-6 close laps leave out the battles in which either car is on its in-lap, as the real battle rows do (`race_simulator.racing_battles`).
 
 ```
                                             real     sim  seed sd  difference  tolerance     ok  known_gap
 metric                                                                                                    
-green lap median, s                        84.85   84.89     0.01        0.04       0.30   True      False
-green lap p10, s                           83.27   83.31     0.02        0.04       0.50   True      False
-green lap p90, s                           86.36   86.59     0.02        0.23       0.50   True      False
-HARD lap median, s                         84.71   84.62     0.03       -0.09       0.30   True      False
-MEDIUM lap median, s                       85.21   85.27     0.02        0.05       0.30   True      False
-best lap per driver, median, s             83.23   83.04     0.03       -0.19       0.50   True      False
+green lap median, s                        84.85   84.89     0.02        0.04       0.30   True      False
+green lap p10, s                           83.27   83.30     0.02        0.03       0.50   True      False
+green lap p90, s                           86.36   86.58     0.02        0.22       0.50   True      False
+HARD lap median, s                         84.71   84.61     0.04       -0.09       0.30   True      False
+MEDIUM lap median, s                       85.21   85.26     0.01        0.05       0.30   True      False
+best lap per driver, median, s             83.23   83.04     0.01       -0.18       0.50   True      False
 lap 1 median, s                            92.41   92.65     0.06        0.24       1.50   True      False
-in-lap median, s                           90.06   90.29     0.04        0.23       1.00   True      False
-out-lap median, s                         105.53  105.43     0.02       -0.10       1.50   True      False
-race time bias, lead-lap drivers, s         0.00    4.06     1.16        4.06       5.00   True      False
-race time MAE, lead-lap drivers, s          0.00    7.22     0.94        7.22      10.00   True      False
-winner time, s                           4480.73 4480.20     0.57       -0.53      15.00   True      False
-P10 gap, s                                 67.46   72.46     1.33        5.00      15.00   True      False
-Spearman vs official order                  1.00    0.87     0.01       -0.12       0.15   True      False
-mean stops                                  1.58    1.55     0.03       -0.02       0.35   True      False
-passes per race                            32.00   33.15     0.99        1.15      10.00   True      False
+in-lap median, s                           90.06   90.29     0.06        0.23       1.00   True      False
+out-lap median, s                         105.53  105.44     0.02       -0.09       1.50   True      False
+race time bias, lead-lap drivers, s         0.00    3.94     0.73        3.94       5.00   True      False
+race time MAE, lead-lap drivers, s          0.00    7.54     0.32        7.54      10.00   True      False
+winner time, s                           4480.73 4479.46     1.06       -1.26      15.00   True      False
+P10 gap, s                                 67.46   71.17     2.25        3.71      15.00   True      False
+Spearman vs official order                  1.00    0.88     0.01       -0.12       0.15   True      False
+mean stops                                  1.58    1.55     0.02       -0.03       0.35   True      False
+passes per race                            32.00   31.71     0.86       -0.29      10.00   True      False
 invalid strategies %                        0.00    0.00     0.00        0.00       0.00   True      False
-1-stop share %                             47.37   47.47     2.73        0.10      10.00   True      False
+1-stop share %                             47.37   47.66     2.83        0.30      10.00   True      False
 first stop lap median                      15.00   18.50     0.58        3.50       2.50  False       True
-passes, laps 1-19                           5.00   12.04     0.54        7.04       3.00  False       True
-front 6 laps within 1 s of the car ahead   36.00   73.44     1.77       37.44      20.00  False       True
+passes, laps 1-19                           5.00   11.43     0.78        6.43       3.00  False       True
+front 6 laps within 1 s of the car ahead   36.00   69.22     1.06       33.22      20.00  False       True
 
 Informational (no tolerance):
                                                       real  sim  seed sd  difference
 metric                                                                              
-laps within 1 s of the car ahead per car (geometric)  9.00 9.92     0.13        0.92
-faster-follower laps within 3 s per car (geometric)   2.50 4.98     0.28        2.48
+laps within 1 s of the car ahead per car (geometric)  9.00 9.77     0.16        0.77
+faster-follower laps within 3 s per car (geometric)   2.50 4.84     0.18        2.34
 
                                real   sim  seed sd  difference  tolerance    ok  known_gap
 metric                                                                                    
-stops under SC %, real SC mix 10.40 10.18     1.11       -0.22       3.00  True      False
-stops under VSC %              3.90  2.83     0.45       -1.07       3.00  True      False
-SC stops on the call lap %    73.70 78.50     1.33        4.80      10.00  True      False
-stops per SC                   6.53  6.92     0.83        0.39       2.50  True      False
+stops under SC %, real SC mix 10.40 10.37     1.09       -0.03       3.00  True      False
+stops under VSC %              3.90  2.78     0.49       -1.12       3.00  True      False
+SC stops on the call lap %    73.70 77.91     0.95        4.21      10.00  True      False
+stops per SC                   6.53  7.04     0.79        0.51       2.50  True      False
 
 22/22 checks in tolerance; known gaps in tolerance: 0/3
 ```
 
-Against the V8-model table below: race time bias 4.06 → 4.06 s (seed sd 0.57 → 1.16 s), MAE 7.60 → 7.22 s, winner time −1.25 → −0.53 s, P10 gap +3.73 → +5.00 s, passes 32.24 → 33.15, 1-stop share 47.2 → 47.5%, SC call-lap share 80.8 → 78.5%; the lap rows move by ≤ 0.05 s. The three known gaps stay outside: first stop lap 18.25 → 18.50, early passes 11.51 → 12.04, front-6 close laps 72.7 → 73.4. The 4-seed bias is one draw of a noisy mean: on 16 seeds the V13 pass terms and pit refit lower it from 4.74 to 4.30 s ([`realism_gaps.md`](realism_gaps.md) V13 §2).
+Against the V13 model (old count): race time bias 4.06 → 3.94 s (seed sd 1.16 → 0.73 s), MAE 7.22 → 7.54 s, winner time −0.53 → −1.26 s, P10 gap +5.00 → +3.71 s, passes 33.15 → 31.71 (30.67 on the V13 model counted like for like), 1-stop share 47.5 → 47.7%, SC call-lap share 78.5 → 77.9%; the lap rows move by ≤ 0.01 s. The three known gaps stay outside: first stop lap 18.50 → 18.50, early passes 12.04 → 11.43 (11.49 with the new count alone), front-6 close laps 73.4 → 69.2 (69.4 with the new count alone). On 16 seeds the pass draw on the measured scale lowers the bias from 4.30 to 4.10 s (paired −0.20, se 0.13) at the same early passes (V14 §1).
 
 ## Result before V12 (2026-12-25, mean of seeds 0, 1000, 2000, 3000; model as V8)
 
