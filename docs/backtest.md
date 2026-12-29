@@ -6,9 +6,38 @@
 python -m src.backtest [--races monza_2024 monza_2023] [--scenarios 100] [--sim-races 100] [--seed 0] [--workers 8]
 ```
 
-V2 run (`--workers 12`, both races, 100 Monte Carlo scenarios per target driver, 100 seeded races per whole-field simulation, 16-CPU development machine): **614 s** in total. Monza 2024: whole-field simulations 20 s, LEC optimiser run 5,690 races in 199 s. Monza 2023: whole-field simulations 17 s, VER 5,120 races in 173 s, SAI 5,010 races in 165 s. The V4 results are in [V4 results](#v4-results-calibration), the V3 results in [V3 results](#v3-results-track-position), the V2 results in [V2 results](#v2-results-reactive-policies); the sections after it are the V1 (Phase 11) results.
+V2 run (`--workers 12`, both races, 100 Monte Carlo scenarios per target driver, 100 seeded races per whole-field simulation, 16-CPU development machine): **614 s** in total. Monza 2024: whole-field simulations 20 s, LEC optimiser run 5,690 races in 199 s. Monza 2023: whole-field simulations 17 s, VER 5,120 races in 173 s, SAI 5,010 races in 165 s. The V13 results (final model) are in [V13 results](#v13-results-final-model), the V4 results in [V4 results](#v4-results-calibration), the V3 results in [V3 results](#v3-results-track-position), the V2 results in [V2 results](#v2-results-reactive-policies); the sections after it are the V1 (Phase 11) results.
 
 V1 run (Phase 11): default run (both races, 100 Monte Carlo scenarios per target driver, 100 seeded races per whole-field simulation, 8 workers, 16-CPU development machine with other jobs running): **574 s** in total. Monza 2024: whole-field simulations 30 s, LEC optimiser run 4,000 races in 191 s. Monza 2023: whole-field simulations 27 s, VER 3,070 races in 140 s, SAI 2,860 races in 134 s. Two runs gave the same Monza 2024 numbers to the last digit.
+
+## V13 results (final model)
+
+The V13 model (V12 driver traits, V13 stint length, the held-up mistake fix, the `drs_laps`, `pace_gap` and `pace_low` pass terms and the converged pit-model refit; README [Driver traits (V12)](../README.md#driver-traits-v12), [Pass timing (V13)](../README.md#pass-timing-v13)). No backtest outcome chose a parameter.
+
+V13 run (`python -m src.backtest --workers 8`, same settings as V2): **105 s** in total (V8 774 s with 8 workers, V4 1,078 s with 12). Monza 2024: whole-field simulations 7 s, LEC 6,740 races in 27 s. Monza 2023: whole-field simulations 7 s, VER 5,960 races in 24 s, SAI 6,030 races in 24 s.
+
+### Finishing order and race time (100 green races each), V13
+
+| Race | Mode | Spearman | Mean abs. position error | Sim winner (share) | Lead-lap time bias / MAE | Top-6 bias |
+|---|---|---|---|---|---|---|
+| Monza 2024 | free | 0.88 | 2.09 | PIA 41% (LEC 24%) | +3.7 / 6.7 s | +7.5 s |
+| Monza 2024 | forced_real | 0.96 | 1.10 | LEC 70% | +6.2 / 7.2 s | +7.5 s |
+| Monza 2023 | free | 0.86 | 2.03 | VER 58% | +9.9 / 11.7 s | +16.2 s |
+| Monza 2023 | forced_real | 0.95 | 1.19 | VER 69% | +11.9 / 11.9 s | +13.1 s |
+
+V8 (2026-12-23): 2024 free 0.87 / 2.13, PIA 38% (LEC 22%), +4.5 / 7.3 s; forced 0.96 / 1.12, LEC 66%, +6.4 / 7.5 s; 2023 free 0.86 / 2.04, VER 49%, +10.6 / 12.0 s; forced 0.95 / 1.16, VER 59%, +12.7 s.
+
+### Real strategy against the recommended one (100 scenarios, seeds 0–99, sampled SC/VSC), V13
+
+| Target | Real plan | Recommended | Real plan's rank | Time gap (SE) | Green-only gap (SE) | Position gap (SE) |
+|---|---|---|---|---|---|---|
+| Monza 2024, LEC | M15 → H38 | `M-H_p25~w2c0n0a0t1` (M25 → H28) | 12 of 13 | +7.3 s (0.7) | +4.3 s (0.8) | +0.51 (0.12) |
+| Monza 2023, VER | M20 → H31 | `M-H_p26~w0n0` (M26 → H25) | 16 of 17 | +4.0 s (1.0) | −0.5 s (0.9) | +0.56 (0.20) |
+| Monza 2023, SAI | M19 → H32 | `M-H_p25~w2c0n0a0t1` (M25 → H26) | 13 of 14 | +4.1 s (0.9) | +0.4 s (1.0) | +0.53 (0.21) |
+
+- **The whole-field numbers move within noise**, except that the simulated winners now match the real ones more often (Monza 2024 forced LEC 66 → 70%, Monza 2023 free VER 49 → 58%, forced 59 → 69%) and the 2024 free lead-lap bias falls from +4.5 to +3.7 s.
+- **The first stop is still late:** LEC +10 laps (V8 +11; the 100-scenario run picks the lap-25 policy, the 1000-scenario `final` run lap 26 with a 0.1 s tie), VER +6 (V8 +5), SAI +6 (V8 +5). The real plans still lose 4.0–7.3 s, but in the green scenarios alone the 2023 gaps are within noise (−0.5 and +0.4 s): there the loss is the SC/VSC rule waiting for a cheap stop.
+- The tables are from `outputs/backtest_summary.csv` and `outputs/backtest_strategies.csv`.
 
 ## V4 results (calibration)
 
