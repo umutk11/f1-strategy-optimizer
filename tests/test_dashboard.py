@@ -803,20 +803,22 @@ def test_estimated_races_of_a_debug_run_is_every_candidate_on_every_race():
 
 
 def test_estimated_races_follows_the_monza_stages():
-    # 136 x 10, 47 x 20 (+15 refined and 60 policies x 30), 34 x 60, then 13
-    # finalists, plus the best policy and its base plan on up to 200 fresh seeds
+    # 136 x 10, 47 x 20 (+15 refined and 60 policies x 30), 30 x 60, then
+    # about 7 finalists per seed up to 300 and 5 past it, plus the best policy
+    # and its base plan on up to 200 fresh seeds
     assert dashboard.estimated_races(136, 30) == 1360 + 47 * 20
     assert dashboard.STAGE_RACES_TO_30 == 1360 + 940 + 450 + 1800
-    assert dashboard.estimated_races(136, 90) == 4550 + 34 * 60 + 180 == 6770
-    assert dashboard.estimated_races(136, 100) == 6590 + 13 * 10 + 200 == 6920
-    assert dashboard.estimated_races(136, 1000) == 6590 + 13 * 910 + 400 == 18_820
+    assert dashboard.estimated_races(136, 90) == 4550 + 30 * 60 + 180 == 6530
+    assert dashboard.estimated_races(136, 100) == 6350 + 7 * 10 + 200 == 6620
+    assert dashboard.estimated_races(136, 300) == 6350 + 7 * 210 + 400 == 8220
+    assert dashboard.estimated_races(136, 1000) == 6350 + 7 * 210 + 5 * 700 + 400 == 11_720
     # in proportion to the candidates
-    assert dashboard.estimated_races(68, 1000) == 18_820 // 2
+    assert dashboard.estimated_races(68, 1000) == 11_720 // 2
 
 
 def test_estimated_races_is_close_to_the_measured_monza_runs():
-    # V10 CLI runs of LEC (136 candidates): 1360, 6970 and 18,570 races
-    measured = {10: 1360, 100: 6970, 1000: 18_570}
+    # final V14 model, CLI runs of LEC (136 candidates), 2026-12-30
+    measured = {10: 1360, 30: 2300, 90: 6530, 100: 6670, 1000: 11_600}
     for n, races in measured.items():
         assert dashboard.estimated_races(136, n) == pytest.approx(races, rel=0.02)
 
@@ -839,9 +841,12 @@ def test_estimated_runtime_serial_and_pool():
     # fewer workers: slower than 8, faster than 1 on a big run
     four = dashboard.estimated_runtime(13_900, workers=4)
     assert dashboard.estimated_runtime(13_900, 8) < four < dashboard.estimated_runtime(13_900, 1)
-    # the measured 8-worker runs (19 s, 87 s, 206 s) within 10%
-    for races, seconds in ((1360, 19), (6970, 87), (18_570, 206)):
+    # the measured 8-worker runs (final V14 model: 10 / 30 / 90 / 100 / 1000
+    # scenarios in 13 / 21 / 45 / 46 / 83 s) within 10%, and the one-process
+    # 100-scenario run (6,670 races in 603 s)
+    for races, seconds in ((1360, 13), (2300, 21), (6530, 45), (6670, 46), (11_600, 83)):
         assert dashboard.estimated_runtime(races, 8) == pytest.approx(seconds, rel=0.10)
+    assert dashboard.estimated_runtime(6670, 1) == pytest.approx(603, rel=0.10)
     # a tiny run is quicker without the pool start
     assert dashboard.estimated_runtime(20, 1) < dashboard.estimated_runtime(20, 8)
     assert dashboard.estimated_runtime(0, 1) == 0.0

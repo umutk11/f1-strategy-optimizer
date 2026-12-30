@@ -48,10 +48,10 @@ row reads directly against the baseline row.
   setups cost one pool start. Each row depends only on (setup, plan, seed),
   so pooled rows equal in-process rows (tested).
 
-## Results (LEC, V14 model, 2026-12-30: 100 fresh scenarios 11,000-11,099, 8 workers, 5,600 races in 275 s)
+## Results (LEC, V14 model, 2026-12-30: 100 fresh scenarios 11,000-11,099, 8 workers, 5,600 races in 164 s)
 
-The run time is with the one-process optimiser and the pit window running
-alongside, on a machine about 1.5x slower than on 2026-12-29 (V13 90 s).
+The run time is timed alone on an idle machine (the first V14 run, 275 s,
+shared the machine with other runs; V13 90 s on 2026-12-29).
 
 Recommendation: **M-H_p26~w0n0** (M26 -> H27, stop on an SC/VSC call lap if the gain on the plan > 0 s), the same as V8 and V13.
 

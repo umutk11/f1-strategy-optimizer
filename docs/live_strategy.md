@@ -33,7 +33,7 @@ python -m src.live_strategy --at-lap 12 --event pace --degradation-delta 0.15
 python -m src.live_strategy --study --scenarios 200 --workers 4                      # writes outputs/live_study_LEC.csv
 ```
 
-**Runtime.** At 100 scenarios plus 100 fresh, an SC on lap 20 is 5,070 races in 57 s with 3 workers on a machine shared with other runs (29 s with 4 workers on the earlier model, a quieter machine). Rerun on the final V14 model with the final V14 pre-race table (2026-12-30): 34 s wall with 8 workers, and `outputs/live_LEC_sc_L20.csv` comes out byte-identical. In the study (200 + 200 scenarios, 3 workers, shared machine) a case took 41–134 s, 5,240–9,730 races, 20 minutes in all. An early decision lap has the most candidates (215 at lap 10) and is the slowest. The dashboard's Live call tab defaults to 40 scenarios, roughly 15–40 s.
+**Runtime.** At 100 scenarios plus 100 fresh, an SC on lap 20 is 5,070 races in 57 s with 3 workers on a machine shared with other runs (29 s with 4 workers on the earlier model, a quieter machine). Rerun on the final V14 model with the final V14 pre-race table (2026-12-30): 25 s for the search with 8 workers on an idle machine (27 s wall with the setup), and `outputs/live_LEC_sc_L20.csv` comes out byte-identical. In the study (200 + 200 scenarios, 3 workers, shared machine) a case took 41–134 s, 5,240–9,730 races, 20 minutes in all. An early decision lap has the most candidates (215 at lap 10) and is the slowest. The dashboard's Live call tab defaults to 40 scenarios, roughly 15–40 s.
 
 ## Study: when does re-optimising pay?
 

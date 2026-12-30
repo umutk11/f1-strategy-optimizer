@@ -3,7 +3,7 @@
 The V12 traits and the V13 stint length (`config/driver_traits.json`, [driver research](driver_research_2024.md), [audit](driver_traits_audit.md)) are inputs. This note measures what they do on track: `src/driver_character.py` races the same 1,000 green Monza 2024 seeds twice, traits on and traits off, and sums each driver's signature per race. The effect of a trait is the on-minus-off signature on the same seeds (paired), its SE a bootstrap over seeds (400 resamples). The expected effect is what the trait value alone predicts. A trait is **visible** when |effect| ≥ 2 SE.
 
 ```
-python -m src.driver_character --races 1000 --workers 8    # 2 x 1,000 races, about 40 s with 8 processes (V13 final model); 138 s on 2026-12-30 (V14 model, with the backtest running alongside on a slower machine)
+python -m src.driver_character --races 1000 --workers 8    # 2 x 1,000 races, about 40 s with 8 processes (V13 final model); 86 s on 2026-12-30 (V14 model, timed alone on an idle machine)
 ```
 
 Output: `outputs/driver_character.csv` (one row per driver and metric: trait value and basis, the signature with the traits on and off, its gap to the field, effect, SE, z, expected effect). The dashboard's **Drivers** tab reads it.

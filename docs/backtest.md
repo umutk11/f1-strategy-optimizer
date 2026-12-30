@@ -14,7 +14,7 @@ V1 run (Phase 11): default run (both races, 100 Monte Carlo scenarios per target
 
 The V14 model (V14 §1 like-for-like pass counts and the pass draw on the measured pace scale, V14 §2 saturating `pace_high` pass term, the rejoin projection on the measured scale and the pit-model refit; [`realism_gaps.md`](realism_gaps.md) V14 §1–2). No backtest outcome chose a parameter.
 
-V14 run (`python -m src.backtest --workers 8`, same settings as V2, 2026-12-30): **279 s** in total, with the driver-character run and the one-process optimiser running alongside on a machine about 1.5x slower than on 2026-12-29. Monza 2024: whole-field simulations 32 s, LEC 6,670 races in 110 s. Monza 2023: whole-field simulations 11 s, VER 6,020 races in 47 s, SAI 5,890 races in 51 s.
+V14 run (`python -m src.backtest --workers 8`, same settings as V2, 2026-12-30): **167 s** in total, timed again alone on an idle machine (the first V14 run, 279 s, shared the machine with other runs; the outputs are the same to the byte). Monza 2024: whole-field simulations 9 s, LEC 6,670 races in 47 s. Monza 2023: whole-field simulations 10 s, VER 6,020 races in 40 s, SAI 5,890 races in 38 s.
 
 ### Finishing order and race time (100 green races each), V14
 

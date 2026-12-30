@@ -42,9 +42,9 @@ Output: `outputs/pit_window_<driver>.csv`, one row per plan (`COLUMNS`).
 
 ## Result (LEC, V14 model, 200 races per lap, seeds 12,000–12,199)
 
-12,000 races in **227 s with 4 workers** (228 s with the setup build, with
-the sensitivity check and the one-process optimiser running alongside on a
-machine about 1.5x slower than on 2026-12-29; V13 51 s, V9 336 s).
+12,000 races in **66 s with 4 workers** (timed alone on an idle machine on
+2026-12-30; the first V14 run, 227 s, shared the machine with other runs;
+V13 51 s, V9 336 s).
 
 | first stop | M-H fixed | M-H + SC rule | | first stop | H-M fixed | H-M + SC rule |
 |---|---|---|---|---|---|---|

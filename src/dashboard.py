@@ -45,15 +45,17 @@ TEAM_COLOURS = {
 PERIOD_STYLE = {"sc": ("#F5B700", 0.30, "SC"), "vsc": ("#F5B700", 0.24, "VSC")}
 TARGET_COLOUR = ACCENT
 INK = "#1C1E24"   # the theme's text colour
-# wall time per race on the development machine since the V9 speed-ups
-# (V10 CLI runs of LEC, other jobs on the CPU): one process 0.087 s (10
-# scenarios); a pool of 8 ~0.0115 s, about flat with the scenario count
-# (0.012 s at 100, 0.011 s on the 1000-scenario run), plus ~3 s to start the
-# pool. Throughput is flat from about 6 workers up (the V8 hardware
-# ceiling), so more workers than that are no faster. A rough guide for the
-# runtime hint only.
-SECONDS_PER_RACE = {1: 0.087, 8: 0.0115}
-POOL_START_S = 3.0
+# wall time per race on the development machine, final V14 model (LEC
+# CLI runs on 2026-12-30, nothing else running): one process 0.074 s at 10
+# scenarios and 0.090 s at 100 (the later stages race more reactive
+# policies); a pool of 8 about 0.0068 s per race plus ~4 s to start the pool
+# and its first chunk (measured 13 / 21 / 45 / 46 / 83 s for 1,360 / 2,300 /
+# 6,530 / 6,670 / 11,600 races at 10 / 30 / 90 / 100 / 1000 scenarios).
+# Throughput is flat from about 6 workers up (the V8 hardware ceiling), so
+# more workers than that are no faster. A rough guide for the runtime hint
+# only.
+SECONDS_PER_RACE = {1: 0.088, 8: 0.0068}
+POOL_START_S = 4.0
 SATURATION_WORKERS = 6
 # near tie: a plan whose paired time gap to rank 1 is within NEAR_TIE_S
 # (practically the same race time) or within NEAR_TIE_SE paired standard
@@ -73,14 +75,17 @@ OPTIONAL_COLUMNS = {"time_gap_se": "± SE (s)", "scenarios": "Races", "reaction"
 # the robustness check (src.sensitivity): races per assumption when the app
 # runs it, short names for the chart, and the noise band (paired SEs)
 ROBUSTNESS_SCENARIOS = 30
-# races of the Monza search's stages (136 candidates, V10 CLI runs), for
-# estimated_races: stage 1 136 x 10, stage 2 47 x 20, 15 refined plans x 30,
-# 60 reactive policies x 30 (42 + the V8 sweep's SC/VSC rule on the best
-# base plan's other pit laps), stage 3 34 x 60, then about 13 finalists on
-# every further seed (18 at 100 scenarios, 12.7 over the 1000-scenario run)
+# races of the Monza search's stages (136 candidates, final V14 model, CLI
+# runs of LEC), for estimated_races: stage 1 136 x 10, stage 2 47 x 20, 15
+# refined plans x 30, 60 reactive policies x 30 (42 + the V8 sweep's SC/VSC
+# rule on the best base plan's other pit laps), stage 3 30 x 60, then the
+# sequential finalists: about 7 per further seed up to 300 scenarios (12 at
+# 100; on the 1000-scenario run stage 3 drops 3 plans at 60 and stage 4 races
+# 1,590 in all) and 5 per seed past 300 (stage 5 keeps 5 finalists)
 STAGE_RACES_TO_30 = 1360 + 940 + 450 + 60 * 30
-STAGE_3_PLANS = 34
-FINALISTS = 13
+STAGE_3_PLANS = 30
+FINALISTS_TO_300 = 7
+FINALISTS = 5
 ROBUSTNESS_NOISE_SE = 2.0
 ASSUMPTION_NAMES = {
     "baseline": "As modelled", "sc_x0": "No Safety Car", "sc_x2": "Safety Car x2",
@@ -143,9 +148,10 @@ def estimated_races(n_candidates, n_scenarios):
     # Races of a staged search (optimizer.search), scaled from the Monza run
     # of 136 candidates (STAGE_RACES_TO_30 and below), plus the best policy
     # and its base plan on up to 200 fresh seeds (optimizer.fresh_policy_gain).
-    # Refined plans and policies run only past 30 scenarios. Within ~1% of
-    # the measured 6,970 (100) and 18,570 (1000) races; for the runtime hint
-    # only (the sequential stages keep more or fewer finalists by the field).
+    # Refined plans and policies run only past 30 scenarios. Exact at the
+    # measured 1,360 / 2,300 / 6,530 races (10 / 30 / 90) and within ~1% of
+    # 6,670 (100) and 11,600 (1000); for the runtime hint only (the sequential
+    # stages keep more or fewer finalists by the field).
     n = int(n_scenarios)
     if n <= 10:
         return n_candidates * n
@@ -154,7 +160,8 @@ def estimated_races(n_candidates, n_scenarios):
     elif n <= 90:
         races = STAGE_RACES_TO_30 + STAGE_3_PLANS * (n - 30) + 2 * min(n, 200)
     else:
-        races = STAGE_RACES_TO_30 + STAGE_3_PLANS * 60 + FINALISTS * (n - 90) + 2 * min(n, 200)
+        races = (STAGE_RACES_TO_30 + STAGE_3_PLANS * 60 + FINALISTS_TO_300 * (min(n, 300) - 90)
+                 + FINALISTS * max(n - 300, 0) + 2 * min(n, 200))
     return int(round(races * n_candidates / 136))
 
 
