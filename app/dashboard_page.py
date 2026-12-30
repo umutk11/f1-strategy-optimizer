@@ -52,6 +52,8 @@ def main():
     if "run" not in st.session_state:
         st.session_state.run = None        # the last search: its settings and MonteCarloResult
         st.session_state.replays = {}      # (settings, plan, seed) -> SimulatedRace
+    if "live" not in st.session_state:
+        st.session_state.live = None       # the last live call: its inputs and LiveResult
 
     st.title("Pit strategy optimiser")
     st.markdown(
@@ -104,10 +106,12 @@ def main():
         run_clicked = st.button("Run simulation", type="primary", icon=":material/play_arrow:", width="stretch")
 
     settings = (circuit, driver, start_compound, sc_factor, n_scenarios, int(seed))
-    strategy_tab, drivers_tab = st.tabs(["Strategy", "Drivers"])
-    # the drivers tab first: the strategy tab stops the script until a run exists
+    strategy_tab, drivers_tab, live_tab = st.tabs(["Strategy", "Drivers", "Live call"])
+    # the other tabs first: the strategy tab stops the script until a run exists
     with drivers_tab:
         drivers_section(setup, driver, int(workers))
+    with live_tab:
+        live_section(setup, teams, driver, sc_factor, int(workers), int(seed))
     with strategy_tab:
         strategy_section(setup, teams, settings, run_clicked, int(workers))
 
@@ -458,3 +462,110 @@ def drivers_section(setup, driver, workers):
     st.caption("Each line is the whole grid in the simulated Monza races with the traits on, from lowest to highest; "
                "the grey ticks are the other drivers. The car counts too, so team-mates show the drivers' own "
                "differences best.")
+
+
+# ---------------------------------------------------------------- live call (V14)
+
+def live_section(setup, teams, driver, sc_factor, workers, seed):
+    from src.live_strategy import LiveScenario, plan_from_id
+
+    total = setup.circuit["total_laps"]
+    st.markdown(f"A call during {driver}'s race: at the end of a lap something happens, and the simulator searches "
+                "again for the best plan over the laps left, keeping the stops already made. The answer is compared "
+                "with simply continuing the pre-race plan on fresh races. The car, Safety Car likelihood, processes "
+                "and seed come from the sidebar.", width=760)
+    stored = dashboard.live_plan_id(driver)
+    with st.container(border=True):
+        with st.container(horizontal=True):
+            at_lap = st.number_input("Decision lap", 1, total - 1, min(20, total - 1), key="live_lap",
+                                     help="The call is made at the end of this lap, before its pit stops.")
+            event = st.selectbox("Event", list(dashboard.LIVE_EVENTS), format_func=dashboard.LIVE_EVENTS.get,
+                                 key="live_event",
+                                 help="Safety Car or Virtual Safety Car called on the decision lap (its length "
+                                      "drawn per race), a rival stopping at the end of it, or a change of your "
+                                      "own pace from the next lap.")
+            n_scenarios = st.number_input("Scenarios", 10, 500, dashboard.LIVE_SCENARIOS, 10, key="live_scenarios",
+                                          help="Races the search uses; as many fresh races check the answer.")
+        rival, rival_compound, pace_delta, degradation_delta = None, "HARD", 0.0, 0.0
+        if event == "rival":
+            others = [d for d in dashboard.drivers(setup) if d != driver]
+            with st.container(horizontal=True):
+                rival = st.selectbox("Rival", others, format_func=lambda d: f"{d} ({teams[d]})", key="live_rival")
+                rival_compound = st.selectbox("Rival's new tyre", dashboard.live_rival_compounds(setup),
+                                              format_func=dashboard.COMPOUND_NAMES.get, key="live_rival_tyre",
+                                              help="It must differ from the tyre the rival started on.")
+        elif event == "pace":
+            with st.container(horizontal=True):
+                pace_delta = st.number_input("Pace change (s/lap)", -3.0, 3.0, 0.5, 0.1, key="live_pace",
+                                             help="Added to every lap from the next one: positive is slower.")
+                degradation_delta = st.number_input("Extra degradation (s/lap per tyre lap)", -0.2, 0.2, 0.0,
+                                                    0.01, format="%.2f", key="live_degradation",
+                                                    help="Added per lap of tyre life: positive wears faster.")
+        plan_id = st.text_input("Pre-race plan", stored or "", key=f"live_plan_{driver}",
+                                help="The plan the car started the race on, as an optimiser id (e.g. M-H_p26). "
+                                     "Defaults to the stored pre-race run's best plan.")
+        with st.container(horizontal=True, vertical_alignment="center"):
+            clicked = st.button("Run live call", type="primary", icon=":material/bolt:", key="live_run")
+            st.caption(f"{duration_text(dashboard.live_call_runtime(int(n_scenarios), workers))} with {workers} "
+                       f"process{'es' if workers > 1 else ''} (a rough guide).")
+
+    inputs = (driver, sc_factor, seed, int(at_lap), event, rival, rival_compound, pace_delta, degradation_delta,
+              plan_id.strip(), int(n_scenarios))
+    if clicked:
+        sim_setup = dashboard.with_sc_scale(setup, sc_factor)
+        try:
+            if not plan_id.strip():
+                raise ValueError("Enter the pre-race plan: no stored run of this driver to take it from.")
+            scenario = LiveScenario(driver=driver, at_lap=int(at_lap), plan=plan_from_id(plan_id.strip(), sim_setup,
+                                                                                          driver),
+                                    event=event, rival=rival, rival_compound=rival_compound,
+                                    pace_delta=float(pace_delta), degradation_delta=float(degradation_delta))
+            with st.status(f"Searching {driver}'s plans from lap {int(at_lap)}…", expanded=True) as status:
+                bar = st.progress(0.0, text="Starting…")
+
+                def log(message):
+                    update = dashboard.progress_update(message)
+                    if update is None:
+                        status.caption(message)
+                    else:
+                        bar.progress(*update)
+
+                result = dashboard.run_live_call(sim_setup, scenario, int(n_scenarios), seed=seed, workers=workers,
+                                                 log=log)
+                bar.empty()
+                status.update(label=f"Done: {result.races:,} races in {result.elapsed:.0f} s", state="complete",
+                              expanded=False)
+        except (ValueError, StopIteration) as error:
+            st.error(f"The live call could not run: {error}")
+            return
+        st.session_state.live = {"inputs": inputs, "result": result}
+
+    live = st.session_state.live
+    if live is None:
+        st.info("Set the decision lap and the event, then press **Run live call**.", icon=":material/bolt:",
+                width=760)
+        return
+    result = live["result"]
+    if live["inputs"] != inputs:
+        st.warning("The inputs have changed since this call. Press **Run live call** to update it.",
+                   icon=":material/sync_problem:")
+    from src.live_strategy import event_text
+    st.subheader(f"{result.scenario.driver}, lap {result.scenario.at_lap}: {event_text(result.scenario)}")
+    with st.container(horizontal=True):
+        for label, value, help_text in dashboard.live_call_metrics(result):
+            st.metric(label, value, help=help_text)
+    st.markdown(result.explanation)
+    st.dataframe(dashboard.live_call_table(result.table), hide_index=True, column_config={
+        "Rank": st.column_config.NumberColumn(width=48),
+        "From the decision lap": st.column_config.TextColumn(width="large"),
+        "Gain vs plan (s)": st.column_config.NumberColumn(format="%+.1f",
+                                                          help="Race time saved against the pre-race plan over the "
+                                                               "search's races (paired)."),
+        "± SE (s)": st.column_config.NumberColumn(format="%.1f"),
+        "Win %": st.column_config.NumberColumn(format="%.1f%%"),
+        "Podium %": st.column_config.NumberColumn(format="%.1f%%"),
+        "Mean finish": st.column_config.NumberColumn(format="%.2f"),
+        "Mean race time (s)": st.column_config.NumberColumn(format="%.1f"),
+    })
+    st.caption(f"{result.candidates} plans searched, {result.races:,} races in {result.elapsed:.0f} s. The table's "
+               "gains are on the search's races; the headline gain is on fresh races.")

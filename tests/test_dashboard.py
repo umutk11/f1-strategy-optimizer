@@ -1155,3 +1155,96 @@ def test_comparison_html_has_a_strip_per_signature():
     assert "LEC" in page and "SAI" in page and dashboard.ACCENT in page
     # a driver missing from the table: nothing to draw
     assert "role='img'" not in dashboard.comparison_html(character_table(), "LEC", "VER")
+
+
+# ---------------------------------------------------------------- live call (V14)
+
+def live_result(best_is_plan=False, **extra):
+    from src.live_strategy import LiveResult, LiveScenario
+
+    plan = make_candidate(["MEDIUM", "HARD"], [26], 53, 0)
+    scenario = LiveScenario(driver="LEC", at_lap=20, plan=plan, event="sc")
+    ids = ["M-H_p20", plan.id, "M-H-M_p20-40", "M-S_p20", "H-M_p30", "M-H_p22", "M-H_p24", "M-H_p28", "M-H_p30"]
+    if best_is_plan:
+        ids[0], ids[1] = ids[1], ids[0]
+    n = len(ids)
+    table = pd.DataFrame({
+        "rank": range(1, n + 1), "id": ids, "stops": 1,
+        "from_lap": [f"stops lap {20 + i} -> Hard" for i in range(n)],
+        "scenarios": 40, "mean_race_time": [4689.5961 + i for i in range(n)],
+        "gain_vs_plan_s": [6.04 - i for i in range(n)], "gain_vs_plan_se_s": [1.234] * n,
+        "mean_position": [1.666 + 0.1 * i for i in range(n)], "p_win": [0.5412 - 0.01 * i for i in range(n)],
+        "p_podium": [0.9649] * n, "score": range(n), "pre_race_plan": [i == plan.id for i in ids],
+    })
+    gains = (0.0, 0.0, 0.0, 0.0) if best_is_plan else (5.43, 1.27, 0.456, 0.123)
+    return LiveResult(scenario, table, ids[0], *gains, 40, 6.04, 1.23, 0.25, 1.0, 120, 4800, 16.0,
+                      explanation="text", **extra)
+
+
+def test_live_call_metrics_headline():
+    metrics = dashboard.live_call_metrics(live_result())
+
+    assert [label for label, _, _ in metrics] == ["Best plan from here", "Gain vs the pre-race plan",
+                                                  "Position gain", "Plan stops on lap 20"]
+    values = {label: value for label, value, _ in metrics}
+    assert values["Best plan from here"] == "M-H_p20"
+    assert values["Gain vs the pre-race plan"] == "+5.4 s ± 1.3"
+    assert values["Position gain"] == "+0.46 ± 0.12"
+    assert values["Plan stops on lap 20"] == "25%"
+    helps = {label: text for label, _, text in metrics}
+    # the best plan's continuation, the fresh-race count and the best plan's share are in the help
+    assert "stops lap 20 -> Hard" in helps["Best plan from here"]
+    assert "40 fresh races" in helps["Gain vs the pre-race plan"]
+    assert "100%" in helps["Plan stops on lap 20"]
+
+
+def test_live_call_metrics_when_the_plan_is_kept():
+    metrics = dashboard.live_call_metrics(live_result(best_is_plan=True))
+
+    best = metrics[0]
+    assert best[1] == "M-H_p26"
+    assert "kept" in best[2] and "stops lap 20 -> Hard" in best[2]
+    assert metrics[1][1] == "+0.0 s ± 0.0"
+
+
+def test_live_call_metrics_show_the_reaction_gain_when_measured():
+    metrics = dashboard.live_call_metrics(live_result(reaction_gain_s=2.06, reaction_gain_se_s=0.44))
+
+    assert metrics[-1][:2] == ("Plan's pit rules worth", "+2.1 s ± 0.4")
+    assert len(dashboard.live_call_metrics(live_result())) == 4
+
+
+def test_live_call_table_is_the_top_rows_with_readable_columns():
+    result = live_result()
+    shown = dashboard.live_call_table(result.table)
+
+    assert len(shown) == 8
+    assert shown.columns.tolist() == ["Rank", "Plan", "From the decision lap", "Gain vs plan (s)", "± SE (s)",
+                                      "Mean finish", "Win %", "Podium %", "Mean race time (s)", "Races",
+                                      "Pre-race plan"]
+    assert shown["Plan"].tolist() == result.table["id"].head(8).tolist()
+    assert shown.loc[0, "Gain vs plan (s)"] == pytest.approx(6.0)
+    assert shown.loc[0, "± SE (s)"] == pytest.approx(1.2)
+    assert shown.loc[0, "Win %"] == pytest.approx(54.1)
+    assert shown.loc[0, "Mean finish"] == pytest.approx(1.67)
+    assert shown["Pre-race plan"].tolist() == ["", "yes"] + [""] * 6
+    assert len(dashboard.live_call_table(result.table, top=3)) == 3
+    # missing optional columns are skipped
+    assert "Races" not in dashboard.live_call_table(result.table.drop(columns=["scenarios"]))
+
+
+def test_live_call_runtime_scales_with_workers():
+    assert dashboard.live_call_runtime(40, 4) == pytest.approx(16.0)
+    assert dashboard.live_call_runtime(40, 1) == pytest.approx(64.0)
+    assert dashboard.live_call_runtime(40, 32) == dashboard.live_call_runtime(40, dashboard.SATURATION_WORKERS)
+
+
+def test_live_plan_id_is_none_without_a_stored_run():
+    assert dashboard.live_plan_id("NOBODY") is None
+
+
+def test_live_rival_compounds_are_the_ones_the_pace_model_knows():
+    from src.race_simulator import build_setup
+    setup = build_setup("monza")
+    compounds = dashboard.live_rival_compounds(setup)
+    assert compounds[0] == "HARD" and set(compounds) == set(setup.pace_model.compound_offset)

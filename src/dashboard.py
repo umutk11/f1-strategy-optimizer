@@ -988,3 +988,90 @@ def run_character(races=None, workers=1):
     table = driver_character.compute(races or driver_character.RACES, workers=workers)
     table.to_csv(character_path(), index=False, float_format="%.6g")
     return table
+
+
+# ---------------------------------------------------------------- live call (V14)
+
+LIVE_EVENTS = {"sc": "Safety Car", "vsc": "Virtual Safety Car", "rival": "A rival stops",
+               "pace": "Pace change", "none": "No event"}
+LIVE_SCENARIOS = 40
+# measured: about 0.4 s of wall time per scenario with 4 workers (a rough guide)
+LIVE_SECONDS_PER_SCENARIO = 0.4
+LIVE_TABLE_COLUMNS = {
+    "rank": "Rank", "id": "Plan", "from_lap": "From the decision lap", "gain_vs_plan_s": "Gain vs plan (s)",
+    "gain_vs_plan_se_s": "± SE (s)", "mean_position": "Mean finish", "p_win": "Win %", "p_podium": "Podium %",
+    "mean_race_time": "Mean race time (s)", "scenarios": "Races", "pre_race_plan": "Pre-race plan",
+}
+
+
+def live_plan_id(driver):
+    # the stored pre-race run's rank 1, or None when no run is stored
+    from src.live_strategy import stored_plan_id
+    try:
+        return stored_plan_id(driver)
+    except FileNotFoundError:
+        return None
+
+
+def live_rival_compounds(setup):
+    # the tyres a rival can stop for: the dry compounds the pace model knows, Hard first
+    known = set(setup.pace_model.compound_offset)
+    return [c for c in ("HARD", "MEDIUM", "SOFT") if c in known]
+
+
+def run_live_call(setup, scenario, n_scenarios, seed=0, workers=1, log=None):
+    from src.live_strategy import make_runner, reoptimise
+    runner = make_runner(setup, scenario, workers)
+    try:
+        return reoptimise(setup, scenario, n_scenarios, seed, runner=runner, log=log or (lambda *_: None))
+    finally:
+        runner.close()
+
+
+def live_call_runtime(n_scenarios, workers=1):
+    # scaled from the 4-worker measurement; no faster beyond SATURATION_WORKERS
+    return LIVE_SECONDS_PER_SCENARIO * n_scenarios * 4 / max(1, min(workers, SATURATION_WORKERS))
+
+
+def live_call_metrics(result):
+    # [(label, value, help)] of the headline: the plan found, its paired gains
+    # over continuing the pre-race plan on fresh seeds, the plan's stop share
+    lap = result.scenario.at_lap
+    best = result.table[result.table["id"].eq(result.best_id)].iloc[0]
+    kept = result.best_id == result.scenario.plan.id
+    fresh = f"{result.fresh_scenarios} fresh races that took no part in the search"
+    metrics = [
+        ("Best plan from here", result.best_id,
+         f"{'The pre-race plan, kept' if kept else 'A new plan'}: {best['from_lap']}."),
+        ("Gain vs the pre-race plan", f"{result.gain_s:+.1f} s ± {result.gain_se_s:.1f}",
+         f"Race time saved by switching instead of continuing the pre-race plan, on {fresh}. ± is the paired "
+         f"standard error (same races for both plans). Positive: switching is faster."),
+        ("Position gain", f"{result.position_gain:+.2f} ± {result.position_gain_se:.2f}",
+         f"Places gained on average by switching, on the same {result.fresh_scenarios} fresh races."),
+        (f"Plan stops on lap {lap}", f"{100 * result.plan_stop_share:.0f}%",
+         f"Share of the fresh races in which the pre-race plan (with its pit rules) already stops at the end of "
+         f"lap {lap}; the best plan does in {100 * result.best_stop_share:.0f}%."),
+    ]
+    reaction = getattr(result, "reaction_gain_s", float("nan"))
+    if not np.isnan(reaction):
+        metrics.append(("Plan's pit rules worth", f"{reaction:+.1f} s ± {result.reaction_gain_se_s:.1f}",
+                        f"The pre-race plan with its pit rules against its base plan run as fixed, on the same "
+                        f"{result.fresh_scenarios} fresh races: what its reactions already capture here."))
+    return metrics
+
+
+def live_call_table(table, top=8):
+    head = table.head(top)
+    columns = {key: label for key, label in LIVE_TABLE_COLUMNS.items() if key in head}
+    shown = head[list(columns)].rename(columns=columns).reset_index(drop=True)
+    for column in ("Win %", "Podium %"):
+        if column in shown:
+            shown[column] = (100 * shown[column]).round(1)
+    for column in ("Gain vs plan (s)", "± SE (s)", "Mean race time (s)"):
+        if column in shown:
+            shown[column] = shown[column].round(1)
+    if "Mean finish" in shown:
+        shown["Mean finish"] = shown["Mean finish"].round(2)
+    if "Pre-race plan" in shown:
+        shown["Pre-race plan"] = ["yes" if bool(v) else "" for v in shown["Pre-race plan"]]
+    return shown

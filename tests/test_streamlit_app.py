@@ -30,6 +30,11 @@ def tiny_candidates(total, bounds, start_age=0, step=3, **_):
     return tiny
 
 
+def workers_input(at):
+    # by label: the live call tab has number inputs of its own
+    return next(n for n in at.number_input if n.label == "Parallel processes")
+
+
 def strategy_frames(at):
     # the strategy tab's tables (the drivers tab has its trait card)
     return [frame for frame in at.dataframe if "Trait" not in frame.value.columns]
@@ -50,10 +55,10 @@ def app():
             "segmented": [s.label for s in at.segmented_control],
             "info": [i.value for i in at.info],
             "plotly": len(at.get("plotly_chart")),
-            "workers": at.number_input[0].value,
+            "workers": workers_input(at).value,
         }
         at.select_slider[0].set_value(10)
-        at.number_input[0].set_value(1)   # one process: no pool start in the test
+        workers_input(at).set_value(1)   # one process: no pool start in the test
         at.segmented_control[0].set_value("Any")
         next(b for b in at.button if b.label == "Run simulation").click().run()
         yield first, at
@@ -215,7 +220,7 @@ def test_changed_settings_after_a_run_show_a_warning(app):
 def test_drivers_tab_shows_a_card_and_a_comparison(app):
     _, at = app
 
-    assert [t.label for t in at.tabs] == ["Strategy", "Drivers"]
+    assert [t.label for t in at.tabs] == ["Strategy", "Drivers", "Live call"]
     labels = [s.label for s in at.selectbox]
     assert "Show driver" in labels
     frames = [d.value for d in at.dataframe]
@@ -228,3 +233,15 @@ def test_drivers_tab_shows_a_card_and_a_comparison(app):
         assert (values["First driver"], values["Second driver"]) == ("LEC", "SAI")
     else:
         assert "Measure the drivers' character" in [b.label for b in at.button]
+
+
+def test_live_call_tab_renders_without_running_the_search(app):
+    _, at = app
+
+    assert not at.exception
+    assert "Event" in [s.label for s in at.selectbox]
+    assert "Run live call" in [b.label for b in at.button]
+    assert {"Decision lap", "Scenarios"} <= {n.label for n in at.number_input}
+    assert at.session_state["live"] is None
+    plan = next(t for t in at.text_input if t.label == "Pre-race plan")
+    assert plan.value == (dashboard.live_plan_id("LEC") or "")
