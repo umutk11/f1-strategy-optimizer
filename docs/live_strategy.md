@@ -33,11 +33,11 @@ python -m src.live_strategy --at-lap 12 --event pace --degradation-delta 0.15
 python -m src.live_strategy --study --scenarios 200 --workers 4                      # writes outputs/live_study_LEC.csv
 ```
 
-**Runtime.** At 100 scenarios plus 100 fresh, an SC on lap 20 is 5,070 races in 57 s with 3 workers on a machine shared with other runs (29 s with 4 workers on the earlier model, a quieter machine). In the study (200 + 200 scenarios, 3 workers, shared machine) a case took 41–134 s, 5,240–9,730 races, 20 minutes in all. An early decision lap has the most candidates (215 at lap 10) and is the slowest. The dashboard's Live call tab defaults to 40 scenarios, roughly 15–40 s.
+**Runtime.** At 100 scenarios plus 100 fresh, an SC on lap 20 is 5,070 races in 57 s with 3 workers on a machine shared with other runs (29 s with 4 workers on the earlier model, a quieter machine). Rerun on the final V14 model with the final V14 pre-race table (2026-12-30): 34 s wall with 8 workers, and `outputs/live_LEC_sc_L20.csv` comes out byte-identical. In the study (200 + 200 scenarios, 3 workers, shared machine) a case took 41–134 s, 5,240–9,730 races, 20 minutes in all. An early decision lap has the most candidates (215 at lap 10) and is the slowest. The dashboard's Live call tab defaults to 40 scenarios, roughly 15–40 s.
 
 ## Study: when does re-optimising pay?
 
-Setup: LEC, pre-race plan `M-H_p26~w0n0`, 200 search seeds and 200 fresh seeds per case. The study was rerun on the model of main `a44845e` (V14 pass terms, rejoin projection on the measured scale, refitted pit model); the pre-race plan is still the stored V13 final run's rank 1.
+Setup: LEC, pre-race plan `M-H_p26~w0n0`, 200 search seeds and 200 fresh seeds per case. The study was rerun on the model of main `a44845e` (V14 pass terms, rejoin projection on the measured scale, refitted pit model); the pre-race plan is the stored V13 final run's rank 1. The model has not changed since (`711b14a` added only this module and `src/rival_response.py`), and the final V14 1000-scenario run on that model keeps `M-H_p26~w0n0` as rank 1, so the study stands as it is on the final V14 model; it was not rerun.
 
 - **Gain**: the race time saved by the best plan over continuing the pre-race plan, on the fresh seeds (> 0: re-optimising is faster).
 - **Rules worth**: the pre-race plan's reactions against its base plan run as fixed, on the same fresh seeds.

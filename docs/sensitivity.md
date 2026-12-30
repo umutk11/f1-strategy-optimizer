@@ -9,15 +9,15 @@ row reads directly against the baseline row.
 
 ## Method
 
-- **Short list, not a new search.** The full staged search costs about 14,400
-  races at 1000 scenarios (V13; 18,600 in V8). Here the plans come from the
-  baseline result (`outputs/mc_table_LEC_1000.csv`, the V13 final run of
-  2026-12-29). The list holds its best 3, the best of every stop count, and the
+- **Short list, not a new search.** The full staged search costs about 11,600
+  races at 1000 scenarios (V14; 14,400 in V13, 18,600 in V8). Here the plans
+  come from the baseline result (`outputs/mc_table_LEC_1000.csv`, the V14 final
+  run of 2026-12-30). The list holds its best 3, the best of every stop count, and the
   recommendation with its first stop moved by -6, -3, +3 and +6 laps. It keeps
   the recommendation's pit rules and only keeps moves that stay inside the
   stint bounds. The recommendation stops on lap 26, the Medium's maximum
   stint, so +3 and +6 are dropped: that gives 7 plans (M-H_p26~w0n0,
-  M-H_p25~w2c0n0a0t1, M-H_p25~w2c0n0a0, M-H-H_p15-36, M-M-H-H_p12-24-39,
+  M-H_p25~w0n0, M-H_p24~w0n0, H-H-M_p18-39, M-M-H-H_p12-24-39,
   M-H_p20~w0n0, M-H_p23~w0n0).
 - **Common fresh seeds.** Every setup runs the 7 plans on the same seeds, and
   `src.optimizer.rank` ranks them with the usual score (mean race time + 0.5 x
@@ -48,48 +48,54 @@ row reads directly against the baseline row.
   setups cost one pool start. Each row depends only on (setup, plan, seed),
   so pooled rows equal in-process rows (tested).
 
-## Results (LEC, V13 model, 2026-12-29: 100 fresh scenarios 11,000-11,099, 8 workers, 5,600 races in 90 s)
+## Results (LEC, V14 model, 2026-12-30: 100 fresh scenarios 11,000-11,099, 8 workers, 5,600 races in 275 s)
 
-Recommendation: **M-H_p26~w0n0** (M26 -> H27, stop on an SC/VSC call lap if the gain on the plan > 0 s), the same as V8.
+The run time is with the one-process optimiser and the pit window running
+alongside, on a machine about 1.5x slower than on 2026-12-29 (V13 90 s).
+
+Recommendation: **M-H_p26~w0n0** (M26 -> H27, stop on an SC/VSC call lap if the gain on the plan > 0 s), the same as V8 and V13.
 
 | perturbation | best plan | best first stop | recommendation's rank (of 7) | its gap to the best (paired SE) | SC share |
 |---|---|---|---|---|---|
 | baseline | M-H_p26~w0n0 | 26 | 1 | 0 | 48% |
-| sc_x0 | M-H_p25~w2c0n0a0 | 25 | 5 | +0.78 s (0.33) | 0% |
+| sc_x0 | M-H_p23~w0n0 | 23 | 4 | +0.52 s (0.34) | 0% |
 | sc_x2 | M-H_p26~w0n0 | 26 | 1 | 0 | 80% |
-| pit_loss_-2s | M-H_p25~w2c0n0a0t1 | 25 | 3 | +0.27 s (0.37) | 48% |
+| pit_loss_-2s | M-H_p24~w0n0 | 24 | 3 | +0.46 s (0.44) | 48% |
 | pit_loss_+2s | M-H_p26~w0n0 | 26 | 1 | 0 | 48% |
 | deg_x0.8 | M-H_p26~w0n0 | 26 | 1 | 0 | 48% |
 | deg_x1.2 | M-H_p26~w0n0 | 26 | 1 | 0 | 48% |
-| life_prior | M-H_p26~w0n0 | 26 | 1 | 0 | 48% |
+| life_prior | M-H_p24~w0n0 | 24 | 2 | +0.28 s (0.32) | 48% |
 
 In the baseline row the other one-stops are within noise of the
-recommendation: M-H_p25~w2c0n0a0 −0.00 s (0.40), M-H_p25~w2c0n0a0t1
-+0.05 s (0.40), M-H_p23~w0n0 +0.09 s (0.54); the V7 recommendation
-M-H_p20~w0n0 is +0.63 s (0.55).
+recommendation: M-H_p24~w0n0 −0.01 s (0.40), M-H_p23~w0n0 +0.07 s (0.47),
+M-H_p25~w0n0 +0.37 s (0.38); the V7 recommendation M-H_p20~w0n0 is +1.30 s
+(0.56).
 
-V8 (2026-12-23, same seeds, 144 s): the recommendation was first in six of
-eight setups; with no SC `M-H_p20~w0n0` was best (+0.66 s, SE 0.58) and with
-the prior tyre life `M-H_p25~w2c0u0sn0` (+0.49 s, SE 0.37). In V13 the prior
-tyre life no longer moves it, and with no SC the best plan is the lap-25
-policy instead of lap 20.
+V13 (2026-12-29, same seeds, 90 s): the recommendation was first in six of
+eight setups; with no SC the lap-25 policy `M-H_p25~w2c0n0a0` was best
+(+0.78 s, SE 0.33) and with a 2 s shorter pit loss `M-H_p25~w2c0n0a0t1`
+(+0.27 s, SE 0.37). V8: with no SC `M-H_p20~w0n0` (+0.66 s, SE 0.58) and with
+the prior tyre life `M-H_p25~w2c0u0sn0` (+0.49 s, SE 0.37). In V14 the short
+list holds only the SC/VSC rule (the V14 search's top 5 are laps 22-26 with
+that rule), and every gap to the recommendation is within 2 SE.
 
 **In-sample vs fresh seeds.** The first version of this table (V7
 recommendation M-H_p20~w0n0) ran on seeds 0-99, inside the 1000-seed search;
 on those seeds the baseline gap of lap 20 to lap 26 was +1.28 s (0.53), on the
 fresh seeds 11,000-11,099 +1.02 s (0.51) with the V7 model, +1.02 s (0.51)
-again with the V8 model, and +0.63 s (0.55) with the V13 model above. The V8 search, which now tries the SC/VSC rule
+again with the V8 model, +0.63 s (0.55) with the V13 model, and +1.30 s
+(0.56) with the V14 model above. The V8 search, which now tries the SC/VSC rule
 on every pit lap of the best base plan, finds lap 26 itself.
 
-Every row uses 1 stop, Medium then Hard. The 2-stop (M-H-H_p15-36, +18.8 to
-+22.7 s; V8 H-H-M_p18-39, +15.6 to +21.8 s) and 3-stop plans (+42.0 to
-+51.6 s) stay well behind under every perturbation, including degradation
+Every row uses 1 stop, Medium then Hard. The 2-stop (H-H-M_p18-39, +16.2 to
++20.8 s; V13 M-H-H_p15-36, +18.8 to +22.7 s; V8 H-H-M_p18-39, +15.6 to
++21.8 s) and 3-stop plans (+43.4 to +51.7 s; V13 +42.0 to +51.6 s) stay well behind under every perturbation, including degradation
 x1.2.
 
 The per-row summaries (`summary` column of `outputs/sensitivity_LEC.csv`) read
-like this: "With no Safety Car or VSC the best first stop moves to lap 25,
-M-H_p25~w2c0n0a0 (M25 -> H28); the recommendation M-H_p26~w0n0 ranks 5 of 7,
-0.8 s (SE 0.3) slower." Every plan under every perturbation is
+like this: "With no Safety Car or VSC the best first stop moves to lap 23,
+M-H_p23~w0n0 (M23 -> H30); the recommendation M-H_p26~w0n0 ranks 4 of 7,
+0.5 s (SE 0.3) slower (within noise)." Every plan under every perturbation is
 in `outputs/sensitivity_LEC_plans.csv`.
 
 ## Interpretation
@@ -98,12 +104,12 @@ in `outputs/sensitivity_LEC_plans.csv`.
   rule wins under all 8 setups. No perturbation in this range brings a 2-stop
   close.
 - **The pit lap is settled within the one-stops' noise.** The recommendation
-  ranks first under six of eight setups (V13). With a 2 s shorter pit loss
-  the lap-25 policy leads within noise (+0.27 s, SE 0.37). Only with no SC at
-  all does another plan lead by more than 2 SE (the rule never fires, lap 25
-  best, lap 26 +0.78 s, SE 0.33), and that gap is under a second. V8: no SC
-  lap 20 best (+0.66 s, SE 0.58), prior tyre life lap 25 best (+0.49 s,
-  SE 0.37). In V7 the staged search built the reactive
+  ranks first under five of eight setups (V14) and is within noise under all
+  eight. With no SC lap 23 leads (+0.52 s, SE 0.34), with a 2 s shorter pit
+  loss lap 24 (+0.46 s, SE 0.44) and with the prior tyre life lap 24
+  (+0.28 s, SE 0.32). V13: first under six, no SC the lap-25 policy best by
+  +0.78 s (SE 0.33), just over 2 SE. V8: no SC lap 20 best (+0.66 s, SE 0.58),
+  prior tyre life lap 25 best (+0.49 s, SE 0.37). In V7 the staged search built the reactive
   policies only on the top 3 *fixed* base plans after stage 2, so the SC-call
   rule was only tried on lap 20 and this check found lap 26 better; V8 sweeps
   the rule over every pit lap of the best base plan. A later planned stop
@@ -128,17 +134,18 @@ in `outputs/sensitivity_LEC_plans.csv`.
   maximum stint at Monza (stint bounds Medium 10-26, Hard 13-41). Laps 29 and
   32 would break that bound, and they are slower anyway: +0.45 s (0.18) and
   +1.68 s (0.29) on seeds 100-299.
-- **Pit loss and degradation do not change the best plan type.** In V13
-  lap 20's gap to lap 26 is +0.6 to +1.5 s across the setups with an SC
-  (V8 +0.7 to +1.7 s), +1.2 s with a 2x SC likelihood, so the late stop with
-  the SC rule matters more the more neutralisations are expected. With no SC
-  at all the rule never fires and lap 25 is best, laps 20-26 within 0.8 s
-  (V8: lap 20 best, laps 23-26 within noise).
+- **Pit loss and degradation do not change the best plan type.** In V14
+  lap 20's gap to lap 26 is +1.0 to +1.8 s across the setups with an SC
+  (V13 +0.6 to +1.5 s, V8 +0.7 to +1.7 s), +2.1 s with a 2x SC likelihood, so
+  the late stop with the SC rule matters more the more neutralisations are
+  expected. With no SC at all the rule never fires and lap 23 is best, laps
+  20-26 within 1.1 s (V13: lap 25 best; V8: lap 20 best, laps 23-26 within
+  noise).
 
 ## Limits
 
 - 100 scenarios per setup. Gaps under about 1 s (2 SE) are not resolved;
-  the 1000-scenario search (V8, again in V13) and the V7 out-of-sample check above are what
+  the 1000-scenario search (V8, again in V13 and V14) and the V7 out-of-sample check above are what
   settle the lap-26 result.
 - The short list holds only the plans named above. A perturbation that favours
   a plan outside it (another compound order, a reaction other than the 3 in the

@@ -15,7 +15,7 @@ Every row is the mean over four seeds of 40 green races and 60 SC/VSC races each
 
 ## Result (2026-12-29, mean of seeds 0, 1000, 2000, 3000; V14 §2 model)
 
-`python -m src.realism` on the V14 §2 model (V14 §1, a fitted saturating pace term in the pass model, the rejoin projection's pass rule on the measured pace scale and the pit-model refit, [`realism_gaps.md`](realism_gaps.md) V14 §1–2): 70.5 s with three workers. Since V14 the simulated passes, early passes and front-6 close laps leave out the battles in which either car is on its in-lap, as the real battle rows do (`race_simulator.racing_battles`).
+`python -m src.realism` on the V14 §2 model (V14 §1, a fitted saturating pace term in the pass model, the rejoin projection's pass rule on the measured pace scale and the pit-model refit, [`realism_gaps.md`](realism_gaps.md) V14 §1–2): 70.5 s with three workers. The final V14 model (the live re-optimisation and the reactive rivals add no core change) gives the same table to the last digit: rerun on 2026-12-30, 27.2 s with the default workers. Since V14 the simulated passes, early passes and front-6 close laps leave out the battles in which either car is on its in-lap, as the real battle rows do (`race_simulator.racing_battles`).
 
 ```
                                             real     sim  seed sd  difference  tolerance     ok  known_gap

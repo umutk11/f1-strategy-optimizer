@@ -951,3 +951,85 @@ Even a plain draw takes at most 1 early pass (in proportion to the 1.8 fewer pas
 - The golden hashes are recaptured. With the V14 §1 `config/overtake_model.json`, `config/circuits.json` and `config/pit_decision_model.json` the code reproduces every earlier hash. The `test_policy` scenario seeds all still hold.
 
 **Next.** (1) The front-6 close laps after lap 10: the strategy split of V6 §4 (real front pairs split onto one and two stops, the simulated ones stop in step), now also with faster front runners stuck behind cars on other strategies; compare the front runners' stop-lap offsets and stint pace order against the real ones, not the pass model. (2) The first two DRS laps stay short (0.252 / 0.174 against 0.257 / 0.242); lap 1 of a DRS run is now close. (3) Monza 2023 gets worse with every saturating form and with `pace_low`. A per-race random slope on the pace term could tell whether that race is noise or a different regime.
+
+## 3. The front-6 excess and the late first stop in the pit-decision layer (measured; race-phase terms not adopted)
+
+Sim: 40 green races per seed of the V14 §2 model, seeds 0–15000 (16 seeds) unless stated, paired against main (a44845e) on the same seeds. Real: Monza 2024 (laps, battle rows) and the pit dataset (44,460 model laps, 41 races). Scratch scripts `v14c/` (not in the repo); the candidate code and configs are kept there as a diff.
+
+**How much of the front-6 excess the stop plans carry.** Seed 0, 40 races, front-6 laps within 1 s of the car ahead (battle rows, no in-lap battles):
+
+| | all | laps 1–10 | laps 11+ | 11+: defender outside the top 6 | 11+: defender not stopped yet | first stop median, top 6 / rest | mean rank of the top 6's first stops (1–20) |
+|---|---|---|---|---|---|---|---|
+| real Monza 2024 | 36 | 23 | 13 | 3 | 4 | 15.5 / 15.5 | — |
+| sim, pit model | 71.3 | 27.1 | 44.3 | 18.6 | 16.7 | 19.0 / 18.0 | 10.5 |
+| sim, every car on its real strategy | 63.7 | 28.2 | 35.5 | 10.3 | 9.8 | 15.5 / 15.0 | 11.0 |
+
+- With every real stop forced, the laps after lap 10 fall by 9 of the 31 in excess, and the laps behind cars outside the top 6 halve. The other 22 laps are there with the real stop laps and compounds, so most of the excess is not the pit-decision layer (V8 §1 found the same on the V8 model).
+- The real leaders do not stop earlier than the rest: the top 6 and the others both have a median first stop of 15.5 at Monza 2024. The sim is late for both groups by 2.5–3.5 laps, and the order of the stops (the top 6's mean rank among the first stops) is the same with the pit model and with the real plans.
+- In the real race the 3 laps behind cars outside the top 6 are HAM behind STR and OCO and VER behind OCO, Hard starters not yet stopped; the attacker was 1.8–2.8 s/lap faster and passed at once. The sim's front runners meet such cars at 0.3–1 s/lap (V14 §2) and stay behind.
+
+**Pit-model terms by position and by the field's stops** (held-out race log-likelihood, race tyre life integrated out; gain against the V14 §2 terms, 5-fold / 2023 → 2024 / 2024 → 2023):
+
+| term added | gain | coefficient |
+|---|---|---|
+| position ≤ 6 | −1.3 / −0.6 / +0.1 | +0.03 |
+| position ≤ 3 | −2.3 / −0.0 / −0.2 | +0.04 |
+| position / 20 | −0.6 / −0.9 / −0.1 | +0.03 |
+| position ≤ 6 on the first stint | +0.2 / +0.2 / −0.1 | −0.06 |
+| position / 20 after the first stop | +2.3 / −0.1 / +5.0 | −0.58 |
+| share of the field already stopped (the cascade) | −2.8 / −6.4 / −0.3 | +0.11 |
+| the same, first stint only | −8.0 / −5.3 / +0.7 | +0.32 |
+| max(share − 0.5, 0), first stint | −7.6 / −3.0 / +0.9 | +0.88 |
+| share of the cars ahead already stopped, first stint | −3.0 / −1.3 / −0.2 | +0.06 |
+
+No position term and no cascade term holds out of sample. On the first stint the CV residuals do rise with the field's stopped share (observed / expected 0.75–0.86 below half the field, 1.10–1.13 above), but that is the race tyre life again (races where everyone stops early): with the race factor integrated out the term is worse in every split.
+
+**A race-phase pair (better out of sample, not adopted).** On green first-stint laps the CV model under-predicts stops early in the race and over-predicts them late (observed / expected 1.6–2.1 at race fraction 0.05–0.2, 0.66–0.73 at 0.3–0.5); after the first stop it over-predicts late stops (0.64 at 0.7–0.8, 0.36 at 0.8–0.9). Two hinge terms: `first_stint_early` = max(k₁ − race fraction, 0) on the first stint, `later_stint_late` = max(race fraction − k₂, 0) after the first stop.
+
+| terms | gain 5-fold (se) | 2023 → 2024 | 2024 → 2023 | coefficients |
+|---|---|---|---|---|
+| first stint, k₁ 0.25 / 0.3 / 0.4 / 0.45 | +2.2 / +8.5 / +18.6 / +20.7 | +1.5 / +5.4 / +11.5 / +12.3 | +0.6 / +2.5 / +7.1 / +8.5 | 2.3–3.3 |
+| **first stint, k₁ 0.5** | **+21.7 (7.0)** | **+12.6 (4.1)** | +9.1 (4.1) | +2.84 |
+| first stint, k₁ 0.55 / 0.6 / 0.7 / 1.0 | +20.9 / +19.3 / +16.6 / +10.7 | +11.9 / +10.6 / +8.9 / +5.6 | +9.2 / +9.1 / +8.8 / +7.7 | 2.6–1.2 |
+| every stint, k₁ 0.35 | +14.8 | +9.2 | +4.3 | +3.48 |
+| race fraction, linear, first stint | −0.1 | +1.3 | 0.0 | −0.62 |
+| k₁ 0.5 + later stints, k₂ 0.5 | +28.4 | +15.0 | +11.9 | +3.15, −2.22 |
+| **k₁ 0.5 + later stints, k₂ 0.6 (ph2)** | **+37.2 (8.1)**, 31 of 41 races better | **+18.9 (4.4)**, 16/21 | **+15.2 (5.4)**, 14/20 | +3.20, −3.60 |
+| k₁ 0.5 + later stints, k₂ 0.7 (ph70) | +35.8 (7.8) | +18.2 (4.3) | +14.0 (4.6) | +3.04, −3.96 |
+| k₁ 0.5 + stint 2 only, k₂ 0.6 | +24.2 (8.5) | +13.4 (4.6) | +11.8 (5.9) | |
+| ph2 + `stops_so_far ≥ 2` | +35.2 (8.3) | +18.8 (4.4) | +15.6 (6.0) | the new term +0.01 |
+
+Held-out race log-likelihood per lap (5-fold / 2023 → 2024 / 2024 → 2023): 0.091331 / 0.090828 / 0.092417 → 0.090496 / 0.090012 / 0.091705 for ph2. Every knot from 0.3 to 1.0 is better in all three splits, so the gain does not depend on one cut. Without the race tyre life the per-lap CV log-loss is worse in two of three splits (5-fold 0.097510 → 0.097908), so the terms describe stop timing *given* the race's tyre life. Refit of ph2 (newton-cholesky): `stops_so_far` −0.52 → −0.01 (the first-stint term takes over its role), `can_finish` −0.10 → +0.24, `final_laps` −2.37 → −1.85, intercept −6.53 → −7.71; the other terms move by less than 0.25.
+
+**The pit model's replay check** (`simulation_check`, held-out 5-fold models, 100 draws per driver, seed 0):
+
+| | 1 / 2 / 3+ stops % | mean stops | first stop p25 / median / p75 (race fraction) | SC call-lap share % |
+|---|---|---|---|---|
+| real | 40.6 / 48.8 / 8.8 | 1.65 | 0.194 / 0.275 / 0.394 | 71.7 |
+| V14 §2 terms | 42.7 / 46.7 / 10.6 | 1.69 | 0.211 / 0.295 / 0.397 | 61.1 |
+| k₁ 0.5 only | 41.7 / 45.9 / 12.5 | 1.72 | 0.196 / 0.281 / 0.393 | 58.6 |
+| ph2 | 43.5 / 43.2 / 13.3 | 1.72 | 0.196 / 0.282 / 0.397 | 59.1 |
+| ph70 | 42.6 / 44.8 / 12.6 | 1.72 | 0.196 / 0.283 / 0.397 | 59.1 |
+
+The first stop moves onto the real one in every quantile. But earlier first stops bring more third stops. ph2's two-stop share ends 3.5 points further from the real one than the reference (rule: 3.0, `replay_within_real_noise`). With replay seed 1 the reference has 47.2% two-stops and ph2 43.0%, so the miss is not the replay's noise. The SC call-lap share falls to 58.6–59.1%, just above the 58% floor. On the real Monza 2024 states the median first stop does not move (0.377 against a real 0.283), and the one-stop share rises (60.8 → 66.2%, real 47.4%).
+
+**In the simulator** (16 seeds, paired against main):
+
+| | bias, s | MAE, s | passes | early passes | front-6 | front-6 after lap 10 | first stop | 1-stop % | stops / car |
+|---|---|---|---|---|---|---|---|---|---|
+| main (V14 §2) | 4.15 | 7.49 | 30.82 | 11.45 | 68.8 | 42.7 | 18.50 | 45.9 | 1.57 |
+| k₁ 0.5 only | +0.36 (0.14) | +0.04 (0.11) | +0.23 (0.16) | +0.21 (0.06) | −0.39 (0.39) | −0.30 (0.40) | **−0.78 (0.12)** | −1.37 (0.31) | +0.02 |
+| ph2 | −0.19 (0.17) | −0.34 (0.13) | +0.13 (0.17) | +0.15 (0.06) | −0.65 (0.32) | −0.56 (0.33) | **−0.81 (0.14)** | +1.06 (0.25) | −0.01 |
+| ph70 | +0.32 (0.14) | −0.01 (0.12) | +0.23 (0.18) | +0.20 (0.06) | −0.38 (0.40) | −0.28 (0.41) | **−0.78 (0.12)** | −0.88 (0.21) | +0.01 |
+
+ph2 on the scorecard (4 seeds) has 22/22 in tolerance: race time bias 4.27 → 3.98 s, MAE 7.68 → 7.43 s, passes 31.61 → 31.67, 1-stop share 47.1 → 47.4%, SC call-lap share 78.1 → 77.0%. Of the known gaps, first stop 18.50 → 17.75 (still outside, tolerance edge 17.5), early passes 11.43 → 11.56, front-6 close laps 69.7 → 68.6. With the V14 §2 `config/pit_decision_model.json` the candidate code reproduced every golden hash. On the candidate model every `test_policy` seed still held.
+
+**Not adopted.** The first stop moves 0.8 laps earlier (6 se) in every variant, and the held-out gain is large. But no variant passes every rule. ph2 passes the simulator rules and fails the pit model's own replay rule on the two-stop share (3.5 against 3.0). ph70 passes the replay rule but costs +0.32 s of bias (2.3 se) and moves the one-stop share away from the real one. k₁ alone costs +0.36 s. The front-6 close laps barely move (−0.4 to −0.65, at most 2 se), and the early passes rise by 0.15–0.21. Adopting either variant would close part of one known gap and open a new one in the stop-count split.
+
+**Reading.**
+
+- The front-6 excess after lap 10 is mostly not the pit-decision layer: the real stop plans take out 9 of the 31 laps. The rest comes from front runners meeting slower not-yet-stopped cars and staying behind them at 0.3–1 s/lap. That is the pace spread between stints and the pass rate there, not when the cars stop.
+- The real front runners do not stop earlier than the field. Position and cascade terms add nothing out of sample once the race's tyre life is in the model.
+- The late first stop is partly the hazard's race-phase shape: real first stints end earlier in the race than tyre life alone says, and later stints rarely end late. The held-out data support that clearly (+37 ± 8 log-likelihood). The open question is the stop count that comes with it.
+
+**Next.** (1) A race-phase refit that keeps the stop-count split. The third-stop excess (12.5–13.3% against 8.8%) comes with the earlier first stops, and a plain `stops_so_far ≥ 2` term does not take it (coefficient +0.01). The next candidate needs a form that sees the stops still needed (laps left against the next set's target), judged on both the replay rule and the simulator rules. (2) For the front-6 gap: the pass rate of fast front runners behind slower cars on offset strategies (0.3–1 s/lap, V14 §2), with the real-strategy run above as the baseline (35.5 laps after lap 10).

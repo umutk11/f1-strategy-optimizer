@@ -25,9 +25,9 @@ Modes in the study:
 
 ## Study
 
-The study runs on the current main model (a44845e: the V14 §2 pass term and the refitted pit model). It uses fresh seeds from 30 000, which neither the search (0 …) nor the fresh-seed check (10 000 …) used. All gaps are paired on common seeds and given with their SE. Time is LEC's race time, so negative means LEC is faster.
+The study runs on the current main model (a44845e: the V14 §2 pass term and the refitted pit model), which is also the final V14 model: later commits added no core change, so the study was not rerun after the final V14 outputs (2026-12-30). It uses fresh seeds from 30 000, which neither the search (0 …) nor the fresh-seed check (10 000 …) used. All gaps are paired on common seeds and given with their SE. Time is LEC's race time, so negative means LEC is faster.
 
-1. **Plans.** The top 8 policies of `outputs/mc_table_LEC_1000.csv` plus rank 1's fixed base plan `M-H_p26`, in all 4 modes, 1000 races each (36 000 races).
+1. **Plans.** The top 8 policies of `outputs/mc_table_LEC_1000.csv` as it was then (the V13 final run; the V14 rerun's top 5 are `M-H_p22`–`p26~w0n0`, the same rank 1) plus rank 1's fixed base plan `M-H_p26`, in all 4 modes, 1000 races each (36 000 races).
 2. **Best response.** One-stop M-H plans with the first stop on laps 14, 16, … 34, each fixed and with the SC rule (`~w0n0`), against the `data`, `reactive` and `aggressive` rivals, 400 races each (26 400 races). LEC re-optimises against the reactive rivals. The rivals' rules are fixed responses, not strategies that are optimised in turn, so one best-response step is the whole iteration.
 
 Runtime: 62 400 races, about 45 minutes of compute on 3 workers (about 0.13 s of CPU per race). The stored run's wall clock is 52 350 s because the machine was paused overnight during the run.
@@ -92,5 +92,5 @@ Best plan in each mode (by score): `M-H_p28~w0n0` in all three, with `M-H_p26~w0
 - The rules use the stop gain's expected values for the pair: a 3-lap horizon and one-car rejoin cost. The V3 multi-car rejoin projection is not used.
 - Only LEC's rivals react, and only to LEC. The rivals do not react to each other, and their own plans are not optimised. This is a best response to fixed reaction rules, not an equilibrium.
 - A rule moves only a stop the rival still owes before its compound change. Second stops are left to the data model.
-- The candidate list comes from the stored 1000-scenario table (V13 model). The races themselves run on the current model.
+- The candidate list comes from the stored 1000-scenario table of the V13 model. The races themselves run on the current model. The V14 table has the same rank 1 (`M-H_p26~w0n0`), and its other top policies are the SC/VSC rule on laps 22–25; the study's one-stop grid has that rule on laps 22 and 24.
 - The mode is not wired into the dashboard, and it is not wired into the live-strategy work, which lives on another branch.

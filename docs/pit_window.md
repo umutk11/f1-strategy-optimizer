@@ -40,31 +40,33 @@ best lap with its paired standard error.
 
 Output: `outputs/pit_window_<driver>.csv`, one row per plan (`COLUMNS`).
 
-## Result (LEC, V13 model, 200 races per lap, seeds 12,000–12,199)
+## Result (LEC, V14 model, 200 races per lap, seeds 12,000–12,199)
 
-12,000 races in **51 s with 4 workers** (52 s with the setup build; V9 336 s).
+12,000 races in **227 s with 4 workers** (228 s with the setup build, with
+the sensitivity check and the one-process optimiser running alongside on a
+machine about 1.5x slower than on 2026-12-29; V13 51 s, V9 336 s).
 
 | first stop | M-H fixed | M-H + SC rule | | first stop | H-M fixed | H-M + SC rule |
 |---|---|---|---|---|---|---|
-| 12 | +11.2 (0.6) | +11.2 (0.6) | | 27 | +1.6 (0.7) | +1.6 (0.7) |
-| 15 (real) | +7.0 (0.5) | +6.6 (0.5) | | 29 | +1.6 (0.7) | +1.6 (0.7) |
-| 18 | +4.9 (0.6) | +3.3 (0.4) | | 32 | +2.7 (0.7) | +2.1 (0.7) |
-| 21 | +3.3 (0.6) | +1.4 (0.4) | | 35 | +4.4 (0.7) | +3.0 (0.6) |
-| 24 | +2.5 (0.6) | +0.1 (0.2) | | 38 | +6.8 (0.8) | +4.6 (0.7) |
-| 25 | +2.4 (0.5) | +0.05 (0.2) | | 41 | +10.4 (0.8) | +6.9 (0.7) |
-| 26 (recommended) | +2.4 (0.5) | **0** | | | | |
+| 12 | +11.6 (0.6) | +11.6 (0.6) | | 27 | +1.4 (0.6) | +1.4 (0.6) |
+| 15 (real) | +7.5 (0.5) | +7.0 (0.4) | | 29 | +1.3 (0.6) | +1.4 (0.6) |
+| 18 | +5.2 (0.6) | +3.7 (0.4) | | 32 | +2.2 (0.6) | +1.8 (0.6) |
+| 21 | +3.3 (0.6) | +1.4 (0.3) | | 35 | +3.9 (0.6) | +2.6 (0.6) |
+| 24 | +2.7 (0.5) | +0.4 (0.2) | | 38 | +6.5 (0.7) | +4.2 (0.6) |
+| 25 | +2.4 (0.5) | **0** | | 41 | +9.9 (0.7) | +6.4 (0.7) |
+| 26 (recommended) | +2.4 (0.5) | +0.02 (0.15) | | | | |
 
-Seconds against the best lap (M-H + SC rule, lap 26, the recommendation), paired SE in brackets.
+Seconds against the best lap (M-H + SC rule, lap 25), paired SE in brackets.
 
 - **The window is flat only at its late end.** With the SC rule, laps 22–26
-  are within 1 s of the best and laps 23–26 within noise; the best lap is now
-  the recommended lap 26 itself (V9: lap 25, with lap 26 +0.12 s). Hard →
-  Medium on laps 27–30 is about +1.6 s (SE 0.7), just outside noise (V9
-  +0.9 s, within noise).
+  are within 1 s of the best and laps 25–26 within noise; the recommended
+  lap 26 is +0.02 s (SE 0.15) from lap 25, a tie (V13: lap 26 best, lap 25
+  +0.05 s). Hard → Medium on laps 27–31 is about +1.3 to +1.8 s (SE 0.6),
+  just outside noise (V13 +1.6 s).
 - **Earlier is clearly worse in the model.** The curve falls by about 1 s
-  per lap from lap 12 to 22. Ferrari's real stop (lap 15) costs **+6.6 s
-  (SE 0.5)** with the SC rule and +7.0 s fixed (V9 +7.1 / +7.4 s): far outside
-  the noise, not a near tie.
+  per lap from lap 12 to 22. Ferrari's real stop (lap 15) costs **+7.0 s
+  (SE 0.4)** with the SC rule and +7.5 s fixed (V13 +6.6 / +7.0 s, V9
+  +7.1 / +7.4 s): far outside the noise, not a near tie.
 - **The flat part is where the model extrapolates.** Every M-H lap from 22 on
   runs the Medium past its oldest set in the race (21 laps), and the curve is
   still falling at the Medium's stint bound (26): the minimum is a boundary
@@ -74,7 +76,7 @@ Seconds against the best lap (M-H + SC rule, lap 26, the recommendation), paired
   better read as "the model's tyre wear past lap 21 is unverified" than as a
   7 s mistake by Ferrari.
 - **The SC rule is worth most late in a long first stint** (M-H: nothing at
-  lap 12, 2.4 s at lap 26): a later planned stop leaves more laps for a
+  lap 12, 2.3 s at lap 26): a later planned stop leaves more laps for a
   Safety Car to make the stop cheap. On H-M it adds 0–3.5 s, most at the
   late laps for the same reason.
 
