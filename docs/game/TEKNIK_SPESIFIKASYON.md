@@ -2,30 +2,43 @@
 
 | Alan | Değer |
 |---|---|
-| Belge sürümü | 1.0 (2026-12-30) |
-| Hedef okuyucu | Projeyi uygulayacak yapay zekâ ajanı ve proje sahibi |
+| Belge sürümü | 1.1 (2026-12-30): çoklu ajan düzeni |
+| Hedef okuyucu | Projeyi birlikte uygulayacak yapay zekâ ajanları (bir koordinatör, birden çok uygulayıcı) ve proje sahibi |
 | İlk hedef | Oyunun tek makinede, `localhost` üzerinde çalışması |
 | Kapsam dışı | Hosting, yayınlama, kullanıcı hesabı, ödeme, Steam paketi |
 | Durum | Kod yazılmadı. Bu belge uygulamanın başlangıç noktasıdır |
 
 ---
 
-## 0. Ajan için çalışma kuralları
+## 0. Ajanlar için çalışma kuralları
 
-Bu bölüm bağlayıcıdır.
+Bu bölüm bütün ajanlar için bağlayıcıdır. Rolünü ve dosya sınırlarını Bölüm 19'dan, iş paketini Bölüm 16'dan al.
+
+**Ne okumalısın?** Herkes: Bölüm 0, 2, 4, 19 ve kendi iş paketi. Ek olarak:
+
+| Rol | Oku |
+|---|---|
+| `KOORD` | Belgenin tamamı |
+| `RACE` | 3, 5, 6, 15 |
+| `API` | 5.3, 5.8, 13, 14, 15 |
+| `WEB` | 6.2, 12, 13; portre için 11 |
+| `CHAR` | 11, 12.5 |
+| `WORLD` | 7, 8, 10 |
+| `RIVAL` | 7, 8, 9, 10 |
+| `QA` | 15, 16 ve denetlediği paketin bölümleri |
 
 1. **`src/`, `config/`, `data/`, `app/`, `outputs/` ve `tests/` altında değişiklik yapma.** Bunlar araştırma modelidir. Oyun kodu `game/` ve `web/` altına yazılır. Oyun, `src` modüllerini içe aktarabilir.
-2. **Tek seferde tek kilometre taşı uygula** (Bölüm 16). Kabul ölçütleri geçmeden sonrakine başlama. `KAPI` işaretli noktalarda dur ve proje sahibinden onay al.
+2. **Yalnızca sana atanan iş paketini uygula** (Bölüm 16). Paketin bağımlılıkları birleşmeden başlama. Kilometre taşını yalnızca `KOORD` kapatır. `KAPI`, ona bağlı paketleri proje sahibi onaylayana kadar durdurur; bağlı olmayan paketler sürer.
 3. **Etiketlere uy:**
    - `[KARAR]`: Proje sahibi istedi veya onayladı. Sormadan değiştirme.
    - `[VARSAYILAN]`: Bu belgenin önerisi. Uygula. Değiştirmek için gerekçe yaz ve sor.
-   - `[AYAR]`: Denge sayısı. Koda gömme, `game/content/balance.json` dosyasından oku.
+   - `[AYAR]`: Denge sayısı. Koda gömme, `game/content/balance/<alan>.json` dosyasından oku.
    - `[DOĞRULANDI]`: Bu repoda çalıştırılarak denendi (2026-12-30).
 4. **Gerçek F1 adı kullanma.** Takım, pilot, personel, pist, sponsor ve logo kurgusaldır. Gerçek adlar yalnızca `src` ve `data` içinde kalır, API cevabına veya arayüze sızmaz.
 5. **Rastgelelik daima tohumludur.** `random`, `np.random.<fonksiyon>` ve `Math.random()` oyun mantığında yasaktır. Bkz. 5.8.
 6. **Gelecek bilgisini sızdırma.** Oyuncunun henüz bilemeyeceği hiçbir değer (gelecek SC, gizli potansiyel, gerçek parça sonucu) API cevabında bulunmaz.
 7. **Sayıyı açıklanabilir yap.** Oyuncuya gösterilen her toplam, bileşenlerinin listesiyle birlikte döner.
-8. Bu belge ile kod çelişirse kodu incele, farkı bildir ve belgeyi aynı committe güncelle.
+8. Bu belge ile kod çelişirse kodu incele ve farkı `KOORD`'a bildir. Belgeyi yalnızca `KOORD` günceller.
 9. Kod, tanımlayıcılar ve kod yorumları İngilizce; arayüz metinleri i18n dosyalarından Türkçe (varsayılan) ve İngilizce.
 
 ---
@@ -210,18 +223,19 @@ game/
   __init__.py
   requirements.txt
   README.md                 # kurulum ve çalıştırma
-  api/        main.py  routes_race.py  routes_save.py  routes_world.py  schemas.py  jobs.py
-  race/       specs.py  setup_builder.py  core.py  tempo.py  pitcrew.py  incidents.py
+  api/        main.py  routes_race.py  routes_save.py  routes_world.py  routes_characters.py  jobs.py
+              schemas/ (common.py  race.py  world.py  characters.py)
+  race/       specs.py  hooks.py  evaluate.py  rivals.py  setup_builder.py  core.py  tempo.py  pitcrew.py  incidents.py
               resample.py  advice.py  report.py  scenarios.py  session.py
   world/      state.py  season.py  car.py  parts.py  philosophy.py  engines.py  drivers.py
               staff.py  facilities.py  sponsors.py  finance.py  costcap.py  events.py
               principals.py  ai.py  market.py
   characters/ dna.py  names.py
-  content/    balance.json  teams.json  circuits/*.json  scenarios.json  names/*.json
+  content/    balance/ (race.json  world.json  rival.json)  teams.json  circuits/*.json  scenarios.json  names/*.json
               sponsors.json  engines.json  events.json  calibration/monza_like.json
   store/      db.py  migrations.py
   tools/      export_calibration.py  balance_run.py  play_cli.py
-  tests/
+  tests/      race/  api/  world/  rival/  characters/  contract/  fixtures/
 web/
   index.html  package.json  vite.config.ts  tsconfig.json
   src/
@@ -229,7 +243,7 @@ web/
     app/  (router.tsx, theme.css)
     features/ race/  report/  dashboard/  development/  people/  finance/  facilities/  season/
     components/  portrait/  charts/  ui/
-    i18n/  tr.json  en.json
+    i18n/  tr/  en/        # özellik başına bir dosya: race.json, finance.json ...
   e2e/
 docs/game/TEKNIK_SPESIFIKASYON.md
 ```
@@ -249,7 +263,7 @@ npm install
 npm run dev
 ```
 
-- Arayüz: `http://localhost:5173`. Vite, `/api` isteklerini `127.0.0.1:8000` adresine yönlendirir; CORS ayarı gerekmez.
+- Arayüz: `http://localhost:5173`. Vite, `/api` isteklerini `GAME_API_URL` adresine (varsayılan `http://127.0.0.1:8000`) yönlendirir; CORS ayarı gerekmez.
 - Sunucu yalnızca `127.0.0.1` dinler.
 - Windows'ta süreçler `spawn` ile başlar: işçi fonksiyonları modül düzeyinde olmalı, havuz içe aktarma sırasında değil uygulama başlangıcında (`lifespan`) kurulmalı.
 
@@ -592,7 +606,7 @@ Başlangıç değerleri 7.4'teki farkları Monza benzeri pistte verecek şekilde
 | Odaklı | +65 | +35 | +5 | −10 | 95 |
 | Uç | +90 | +30 | −15 | −20 | 85 |
 
-Tablo `straight` odaklı örnektir. Diğer odaklarda sütunlar yer değiştirir: ana, ikincil, nötr, bedel. Her odak için ikincil ve bedel ekseni `balance.json` içinde tanımlıdır.
+Tablo `straight` odaklı örnektir. Diğer odaklarda sütunlar yer değiştirir: ana, ikincil, nötr, bedel. Her odak için ikincil ve bedel ekseni `balance/world.json` içinde tanımlıdır.
 
 **Kural:** uzmanlaşma arttıkça ana eksen büyür, toplam küçülür. İçerik testi bunu denetler.
 
@@ -772,7 +786,7 @@ Türler: `wind_tunnel`, `cfd`, `factory`, `simulator`, `pit_center`, `academy`. 
 
 Seviyeler: **Sade** (aşan harcama engellenir), **Standart** (yukarıdaki), **Gerçekçi** (enflasyon ve raporlama hatası da var).
 
-Gerçek dünya dayanağı (yalnızca bilgi; web aramasından, resmî metin açılamadı): 2026 takım tavanı 215M dolar, pilotlar ve en pahalı üç kişi hariç, amortisman tavan içinde, büyük aşım eşiği %2, motor üreticisi tavanı 130M. Kod bu değerleri değil `balance.json` dosyasını okur.
+Gerçek dünya dayanağı (yalnızca bilgi; web aramasından, resmî metin açılamadı): 2026 takım tavanı 215M dolar, pilotlar ve en pahalı üç kişi hariç, amortisman tavan içinde, büyük aşım eşiği %2, motor üreticisi tavanı 130M. Kod bu değerleri değil `balance/world.json` dosyasını okur.
 
 **Finansal güvenlik:** nakit eksiye düşerse sırayla uyarı, pahalı kredi (Zor'da yok), yönetim müdahalesi (harcama kilidi). İflas ancak 8 hafta üst üste çözülmeyen eksi bakiyede olur.
 
@@ -1047,7 +1061,7 @@ Temel yol `/api/v1`. JSON alanları `snake_case`. Süreler saniye, para M. Hata 
 
 ## 14. Kayıt
 
-SQLite dosyası: `game/.data/game.db` (`.gitignore` içine eklenir).
+SQLite dosyası: `GAME_DB_PATH`, varsayılan `game/.data/game.db` (`.gitignore` içine eklenir).
 
 ```sql
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -1101,85 +1115,161 @@ CREATE TABLE reports(race_id TEXT PRIMARY KEY, report_json TEXT NOT NULL);
 | Haftayı ilerletme | < 300 ms |
 | Yarış ekranı | 60 fps |
 
-İşçi sayısı `max(1, cpu_count - 1)`, en çok 8. Yarış kapanınca bekleyen işler iptal edilir.
+İşçi sayısı `GAME_WORKERS`; verilmezse `max(1, cpu_count - 1)`, en çok 8. Yarış kapanınca bekleyen işler iptal edilir.
 
 ---
 
-## 16. Yol haritası
+## 16. Yol haritası ve iş paketleri
 
 Her taşın sonunda oyun çalışır durumdadır. Süre tahmini bilinçli olarak yoktur.
 
-### W0: İskelet
-- [ ] `game/` ve `web/` dizinleri, bağımlılıklar, çalıştırma komutları, `game/README.md`
-- [ ] `/health` ve onu gösteren boş arayüz
-- [ ] OpenAPI'den tip üretimi (`npm run gen:api`)
-- [ ] Ayrı CI işi, biçim ve lint ayarı
+**Tabloları okuma:**
+- Her satır tek ajanın tek dalda yaptığı bir iş paketidir. Kimlik `W2-B` biçimindedir.
+- **Önce** sütunundaki paketler birleşmeden iş başlamaz. Bağımlılığı kalmayan paketler paralel yürür.
+- `-S` paketi sözleşmedir: `KOORD` tipleri, şemaları ve örnek veriyi yazar, paralel iş ondan sonra açılır.
+- `-Z` paketi birleştirmedir: parçalar birlikte çalıştırılır, taşın kabul ölçütleri denetlenir.
+- Dosya yolları `game/` köküne göredir; arayüz yolları `web/src/` ile başlar. Her paket kendi testlerini de yazar.
 
-**Kabul:** temiz klonda 4.4'teki komutlar çalışır; mevcut testler değişmeden geçer.
+### Taşların sırası
+
+```
+W0 ─┬─ W1 ── W2 ── W3 ── KAPI G1 ─┬─ W5 ── W6 ── KAPI G3 ── W7 ── W8
+    └─ W4 (A-C) ── KAPI G2 ── W4-D ┘
+```
+
+W4-A, B ve C yarış koduna bağlı değildir; W1-W3 ile aynı anda yürüyebilir. W4-D, W3-Z'yi bekler. W5, hem G1 hem W4-D ister.
+
+### W0: İskelet (tek ajan)
+
+| Paket | Rol | İş | Önce |
+|---|---|---|---|
+| W0-A | `KOORD` | Dizinler, bağımlılıklar, `/health`, onu gösteren boş arayüz, npm komutları (`gen:api`, `lint`, `typecheck`, `test`), ortam değişkenleri, ayrı CI işi, biçim/lint, `game/README.md`, Bölüm 19'daki `docs/game/STATUS.md` | — |
+| W0-Z | `QA` | Temiz klonda kurulum denemesi | W0-A |
+
+Paralelleştirme: ortak dosyaların neredeyse tamamı burada doğar, bu yüzden bölünmez.
+
+**Kabul:** temiz klonda 4.4'teki komutlar çalışır; mevcut testler değişmeden geçer; iki kopya farklı portlarda aynı anda açılır.
 
 ### W1: Yarış çekirdeği
-- [ ] `specs`, `setup_builder`, kalibrasyon dışa aktarımı, 1 kurgusal pist (Monza benzeri, 53 tur)
-- [ ] `core`, `session`, `tempo`, `pitcrew`, kurallar
-- [ ] `resample`
-- [ ] `tools/play_cli.py`: terminalde oynanabilir yarış
+
+| Paket | Rol | İş | Dosyalar | Önce |
+|---|---|---|---|---|
+| W1-S | `KOORD` | Veri sınıfları, kanca arayüzü, araç başına oyun durumu (`tempo`, `heat`, `wear_extra`), `RaceSession` imzası | `race/specs.py`, `race/hooks.py`, `content/balance/race.json` | W0-Z |
+| W1-A | `RACE` | Kurulum, kalibrasyon dışa aktarımı, 1 kurgusal pist (Monza benzeri, 53 tur) | `race/setup_builder.py`, `tools/export_calibration.py`, `content/circuits/`, `content/calibration/` | W1-S |
+| W1-B | `RACE` | Tempo, pit ekibi, hamur kuralı ve lastik patlaması; saf fonksiyonlar | `race/tempo.py`, `race/pitcrew.py`, `race/incidents.py` | W1-S |
+| W1-C | `RACE` | Kancalı tur, oturum, komutlar, eşdeğerlik testi | `race/core.py`, `race/session.py` | W1-S |
+| W1-D | `RACE` | Geleceği yeniden örnekleme ve dört çatal testi | `race/resample.py` | W1-S |
+| W1-Z | `RACE` | Terminalde oynanan yarış; tempo denge, yeniden oynatma ve bütünleşme testleri | `tools/play_cli.py`, `tests/race/` | W1-A, B, C, D |
+
+W1-C ve W1-D, W1-A'yı beklemez: `src.race_simulator.build_setup("monza")` ile geliştirilir.
 
 **Kabul:** eşdeğerlik, yeniden oynatma, çatal ve tempo testleri geçer; terminalde yarış bitirilir.
 
 ### W2: Yarış ekranı
-- [ ] Yarış API'si, SQLite kaydı
-- [ ] Pist, animasyon, zamanlama, stint çubukları, pit ve tempo panelleri, olay akışı
-- [ ] `free_race` ve `sc_window` senaryoları
+
+| Paket | Rol | İş | Dosyalar | Önce |
+|---|---|---|---|---|
+| W2-S | `KOORD` | Yarış şemaları, sahte cevap veren uçlar, örnek yarış verisi, arayüz yolları | `api/schemas/`, `tests/fixtures/`, `web/src/app/` | W1-Z |
+| W2-A | `API` | Yarış uçları, SQLite, yeniden oynatarak yükleme | `api/routes_race.py`, `store/` | W2-S |
+| W2-B | `WEB` | Pist, saat, animasyon, kilitlenme (12.4) | `web/src/features/race/track/` | W2-S |
+| W2-C | `WEB` | Zamanlama, stint çubukları, pit ve tempo panelleri, olay akışı | `web/src/features/race/panels/` | W2-S |
+| W2-D | `RACE` | Senaryo altyapısı, `free_race`, `sc_window` | `race/scenarios.py`, `content/scenarios.json` | W2-S |
+| W2-Z | `QA` | Ekranı gerçek API ile birleştirme, uçtan uca test | `web/src/features/race/RacePage.tsx`, `web/e2e/` | W2-A, B, C, D |
+
+W2-B ve W2-C birbirini içe aktarmaz; ortak durum W2-S'nin tanımladığı `web/src/features/race/store.ts` arayüzünden geçer.
 
 **Kabul:** sayfa yenilense de yarış kaldığı yerden sürer; uçtan uca test geçer; 1x yarış 10-15 dakika.
 
 ### W3: Stratejist ve rapor
-- [ ] İş kuyruğu, tavsiye, ön hesap
-- [ ] Karar raporu ekranı
-- [ ] Altı senaryonun tamamı
+
+| Paket | Rol | İş | Dosyalar | Önce |
+|---|---|---|---|---|
+| W3-S | `KOORD` | Tavsiye, rapor ve iş şemaları, örnek veri, `evaluate` imzası | `api/schemas/`, `tests/fixtures/` | W2-Z |
+| W3-A | `RACE` | Ortak çekirdek: planları aynı çatallarda oynatıp eşleştirilmiş fark hesaplama | `race/evaluate.py` | W3-S |
+| W3-B | `RACE` | Stratejist, kişisel eğilim, ön hesap | `race/advice.py` | W3-A |
+| W3-C | `RACE` | Karar anları, kalite/şans ayrımı, etiketler | `race/report.py` | W3-A |
+| W3-D | `API` | Süreç havuzu, iş kuyruğu, iptal, uçlar | `api/jobs.py`, `api/routes_race.py` | W3-S |
+| W3-E | `WEB` | Stratejist paneli ve rapor ekranı | `web/src/features/race/strategist/`, `web/src/features/report/` | W3-S |
+| W3-F | `RACE` | Kalan dört senaryo | `race/scenarios.py`, `content/scenarios.json` | W3-S |
+| W3-Z | `QA` | Birleştirme, performans ölçümü | `web/e2e/`, `tests/contract/` | W3-B, C, D, E, F |
 
 **Kabul:** performans bütçesi tutar; `sc_window` senaryosunda SC'de kalmak "Büyük hata" çıkar; `free_race` içinde 1 tur erken/geç pit çoğunlukla "Yakın karar" çıkar.
 
-> **KAPI G1: Eğlence testi.** Tek yarış yaklaşık 10 kişiye oynatılır. En az 6'sı kendiliğinden ikinci yarışı açmazsa yönetim sistemlerine geçilmez; W1-W3 iyileştirilir.
+> **KAPI G1: Eğlence testi.** Tek yarış yaklaşık 10 kişiye oynatılır. En az 6'sı kendiliğinden ikinci yarışı açmazsa yönetim sistemlerine geçilmez; W1-W3 iyileştirilir. Bu kapı beklenirken W5 paketleri "önden" başlatılmaz.
 
 ### W4: Karakterler
-- [ ] DNA, isimler, SVG parçalar, ifadeler, yaş
-- [ ] `/lab/characters` deneme ekranı: tohum, yaş, rol, ifade, takım rengi
-- [ ] Yarış telsizinde ve raporda portre
 
-**Kabul:** 200 karakterlik sayfada bozuk birleşim yok; proje sahibi tarzı onaylar (**KAPI G2**).
+| Paket | Rol | İş | Dosyalar | Önce |
+|---|---|---|---|---|
+| W4-S | `KOORD` | `FaceDNA` şeması, parça kimlikleri, 20 örnek DNA | `api/schemas/characters.py`, `tests/fixtures/` | W0-Z |
+| W4-A | `CHAR` | DNA ve isim üretimi, uyumsuzluk ve benzerlik kuralları, önizleme ucu | `characters/`, `content/names/`, `api/routes_characters.py` | W4-S |
+| W4-B | `CHAR` | SVG parçalar, ifadeler, yaş, roller | `web/src/components/portrait/` | W4-S |
+| W4-C | `WEB` | `/lab/characters`: tohum, yaş, rol, ifade, takım rengi | `web/src/features/lab/` | W4-A, B |
+| W4-D | `WEB` | Yarış telsizinde ve raporda portre | `web/src/features/race/`, `web/src/features/report/` | G2, W3-Z |
+
+W4-B bölünmez: bütün parçaları tek ajan çizer, yoksa çizgi tarzı tutmaz.
+
+**Kabul:** 200 karakterlik sayfada bozuk birleşim yok; proje sahibi tarzı onaylar (**KAPI G2**, W4-C sonrası).
 
 ### W5: Mini sezon
-- [ ] 6 kurgusal pist (farklı ağırlıklar, 3 hamur), 10 takım, 20 pilot
-- [ ] Takvim, sıralama, puan, posta kutusu, ana ekran
-- [ ] Parça, felsefe seçimi, cost cap (Sade ve Standart), defter
-- [ ] Yan sponsorlar, pit ekibi, stratejist işe alma, form, 6 olay
-- [ ] İki kontrollü araç, çift pit, takım emri, arıza ve kaza
-- [ ] Rakipler için basit kural tabanlı yönetim
 
-Bütçeler yarış sayısına orantılanır.
+| Paket | Rol | İş | Dosyalar | Önce |
+|---|---|---|---|---|
+| W5-S | `KOORD` | Dünya durumu, haftalık adım arayüzü, eylem ve `*View` şemaları, `TeamObservation`, örnek kariyer | `world/state.py`, `api/schemas/world.py`, `content/teams.json`, `content/balance/world.json` | G1, W4-D |
+| W5-A | `WORLD` | Takvim, haftalık döngü, sıralama, puan, dünya → `RaceConfig` dönüşümü | `world/season.py` | W5-S |
+| W5-B | `WORLD` | Araç eksenleri, parçalar, ATR, felsefe seçimi | `world/car.py`, `world/parts.py`, `world/philosophy.py` | W5-S |
+| W5-C | `WORLD` | Defter, cost cap (Sade, Standart), yan sponsorlar | `world/finance.py`, `world/costcap.py`, `world/sponsors.py`, `content/sponsors.json` | W5-S |
+| W5-D | `WORLD` | 20 pilot, form, moral, pit ekibi, stratejist işe alma, 6 olay | `world/drivers.py`, `world/staff.py`, `world/events.py`, `content/events.json` | W5-S |
+| W5-E | `RACE` | 5 yeni kurgusal pist ve 3 hamur (W1'dekiyle toplam 6 pist), iki araç, çift pit, takım emri, arıza, kaza | `race/`, `content/circuits/` | W5-S |
+| W5-F | `API` | Kariyer uçları, kayıt, `expected_revision` | `api/routes_world.py`, `store/` | W5-S |
+| W5-G | `WEB` | Ana ekran, posta kutusu, sezon ekranı | `web/src/features/dashboard/`, `season/` | W5-S |
+| W5-H | `WEB` | Geliştirme, finans ve kişiler ekranları | `web/src/features/development/`, `finance/`, `people/` | W5-S |
+| W5-I | `RIVAL` | Basit kural tabanlı rakip yönetimi | `world/ai.py` | W5-B, C, D |
+| W5-Z | `QA` | Tam sezon, defter ve sızıntı testleri | `tests/contract/`, `web/e2e/` | W5-A, E, F, G, H, I |
+
+Bütçeler yarış sayısına orantılanır. Dünya modülleri birbirinin iç fonksiyonunu çağırmaz; haftalık adımlar `CareerState` üzerinden konuşur ve 7.2'deki sırayla çalışır.
 
 **Kabul:** sezon baştan sona oynanır; aynı tohumda dengeli ve düzlük odaklı geliştirme farklı pistlerde farklı sonuç verir; defter testi geçer.
 
 ### W6: Rakip patronlar ve denge
-- [ ] Kişilik, hedef, puanlama, hafıza
-- [ ] Yarışta kişiliğe göre `RivalRules`
-- [ ] Zorluk seviyeleri, personel rolleri, motor anlaşmaları, transfer pazarı
-- [ ] `balance_run.py` ve kabul ölçütleri
+
+| Paket | Rol | İş | Dosyalar | Önce |
+|---|---|---|---|---|
+| W6-S | `KOORD` | Kişilik, hedef, seçenek, motor ve pazar şemaları | `world/state.py`, `api/schemas/world.py` | W5-Z |
+| W6-A | `RIVAL` | Kişilik, hedef, puanlama, hafıza, zorluk seviyeleri | `world/principals.py`, `world/ai.py`, `content/balance/rival.json` | W6-S |
+| W6-B | `RACE` | Kişilikten `RivalRules` türetme ve rakip temposu | `race/rivals.py` | W6-S |
+| W6-C | `WORLD` | Personel rolleri, motor anlaşmaları, transfer pazarı | `world/staff.py`, `world/engines.py`, `world/market.py`, `content/engines.json` | W6-S |
+| W6-D | `RIVAL` | Paralel denge koşusu ve ölçütleri | `tools/balance_run.py` | W6-S |
+| W6-E | `WEB` | Rakip patronlar, pazar, motor ve personel ekranları | `web/src/features/season/`, `people/`, `development/` | W6-S |
+| W6-Z | `RIVAL` | Bütün parçalarla denge ayarı; tek ajan, yalnızca sayı değiştirir | `content/balance/` | W6-A, B, C, D, E |
 
 **Kabul:** Bölüm 10 ölçütleri geçer; oyuncu patronların tarzını isim görmeden ayırt edebilir (**KAPI G3**).
 
 ### W7: Kariyer
-- [ ] Çok sezon, yaşlanma, regen, emeklilik, tesisler, amortisman, denetim cezaları
-- [ ] 3 yıllık felsefe, büyük kural değişikliği, kural oylaması
-- [ ] 24 yarışlık takvim, yönetim beklentisi, kovulma ve yeni takım
-- [ ] Kalan olaylar, aile bağı, emekli pilotun yeni rolü
+
+| Paket | Rol | İş | Dosyalar | Önce |
+|---|---|---|---|---|
+| W7-S | `KOORD` | Çok sezonlu durum, şema geçişi, kural dönemi şeması | `world/state.py`, `store/migrations.py`, `api/schemas/world.py` | G3 |
+| W7-A | `WORLD` | Yaşlanma, gelişim, regen, emeklilik, yeni rol | `world/drivers.py`, `world/market.py` | W7-S |
+| W7-B | `WORLD` | Tesisler, amortisman, denetim cezaları, Gerçekçi cost cap | `world/facilities.py`, `world/finance.py`, `world/costcap.py` | W7-S |
+| W7-C | `WORLD` | 3 yıllık felsefe, büyük kural değişikliği, kural oylaması, 24 yarışlık takvim, yönetim beklentisi, kovulma ve yeni takım | `world/philosophy.py`, `world/season.py` | W7-S |
+| W7-D | `WORLD` | Kalan olaylar | `world/events.py`, `content/events.json` | W7-S |
+| W7-E | `CHAR` | Aile bağı, yaşlanan portre | `characters/`, `web/src/components/portrait/` | W7-S |
+| W7-F | `RACE` | Takvimin kalan pistleri | `content/circuits/` | W7-S |
+| W7-G | `WEB` | Tesisler ve çok sezonlu ekranlar | `web/src/features/facilities/`, `season/`, `dashboard/` | W7-S |
+| W7-Z | `RIVAL` | 20 sezonluk koşu, yeniden denge | `content/balance/` | W7-A … G |
 
 **Kabul:** 20 sezonluk otomatik koşu hatasız biter; denge ve yetenek ortalaması testleri geçer.
 
 ### W8: Cila
-- [ ] Öğretici, kısayollar, erişilebilirlik, İngilizce metin
-- [ ] İsteğe bağlı 3D garaj
-- [ ] Performans turu
+
+| Paket | Rol | İş | Önce |
+|---|---|---|---|
+| W8-A | `WEB` | Öğretici ve kısayollar | W7-Z |
+| W8-B | `API` | Sunucu performans turu | W7-Z |
+| W8-C | `WEB` | İsteğe bağlı 3D garaj (`web/src/features/garage/`), proje sahibi isterse | W7-Z |
+| W8-D | `WEB` | İngilizce metin, erişilebilirlik, arayüz performansı | W8-A, C |
+| W8-Z | `QA` | Temiz kurulum ve tam oyun turu | W8-A … D |
 
 **Kabul:** yeni oyuncu yardım almadan ilk yarışı bitirir.
 
@@ -1196,6 +1286,7 @@ Yayınlama, Steam ve çekirdeğin başka dile taşınması W8 sonrasında ayrı 
 | Olağan yarışta az karar | Sıkıcı yarış | Senaryolar, tempo, farklı pistler, G1 kapısı |
 | Tek baskın strateji | Tekrar | Tempo ve denge testleri |
 | Kapsam büyümesi | Bitmeyen proje | Taş ve kapı düzeni |
+| Paralel ajanlar aynı dosyayı veya farklı varsayımı kullanır | Çakışma, uyumsuz parçalar | Önce sözleşme, dosya sahipliği, tek koordinatör (Bölüm 19) |
 | `src` değişince oyun bozulur | Kayıtlar tutmaz | Eşdeğerlik testi ve `engine_version` |
 | Tavsiye yavaş kalır | Akış bozulur | Kısmi sonuç, ön hesap, süre bütçesi |
 
@@ -1215,6 +1306,126 @@ Cevap gelene kadar varsayılanı uygula.
 
 ---
 
-## 19. İlk görev
+## 19. Çoklu ajan çalışma düzeni
 
-W0'ı uygula. Başlamadan önce `README.md`, `src/race_simulator.py` (yaklaşık 1529-1880. satırlar), `src/live_strategy.py` ve `src/rival_response.py` dosyalarını oku. W0 kabul ölçütleri geçince dur ve sonucu bildir.
+Bu bölüm belirli bir araca bağlı değildir; ajanlar alt ajan, ayrı oturum veya ayrı makine olabilir.
+
+### 19.1 Roller
+
+Rol bir kişi değil, sorumluluk alanıdır. Aynı ajan farklı zamanlarda farklı rol alabilir, aynı rolde birden çok ajan çalışabilir.
+
+| Rol | Sorumluluk |
+|---|---|
+| `KOORD` | Sözleşmeler, ortak dosyalar, iş dağıtımı, birleştirme, bu belge. **Aynı anda yalnızca bir tane** |
+| `RACE` | Yarış çekirdeği, tavsiye, rapor, pistler |
+| `API` | Uçlar, kayıt, arka plan işleri |
+| `WEB` | Ekranlar |
+| `CHAR` | Karakter üretimi ve portre çizimi |
+| `WORLD` | Yönetim sistemleri |
+| `RIVAL` | Rakip patronlar, denge |
+| `QA` | Birleştirme testleri ve bağımsız inceleme. Kendi yazdığı paketi incelemez |
+
+Önerilen üst sınır: aynı anda **4 uygulayıcı**. Fazlası `KOORD`'un inceleme hızını aşar.
+
+### 19.2 Dosya sahipliği
+
+Bir dosyayı aynı anda yalnızca bir paket değiştirir. Paketin **Dosyalar** sütunu yazma iznidir; listede olmayan dosya salt okunurdur. Pakete ait testler (`game/tests/<alan>/test_<modül>.py`) ve kendi özelliğinin i18n dosyaları izne dahildir. Bir satır klasör veriyorsa ve aynı anda açık başka paket o klasörde tek dosya belirtiyorsa, dosya onu belirten pakete aittir.
+
+**Yalnızca `KOORD` değiştirir:**
+
+- `game/race/specs.py`, `game/race/hooks.py`, `game/world/state.py`, `game/api/schemas/`, `game/api/main.py`
+- `game/requirements.txt`, `web/package.json`, `web/package-lock.json`, `web/vite.config.ts`, `web/tsconfig.json`
+- `web/src/api/generated.ts` (yalnızca `npm run gen:api` ile), `web/src/app/`, `web/src/components/ui/`
+- `game/tests/fixtures/`, CI dosyaları, `.gitignore`, `docs/game/`
+
+Denge dosyaları istisnadır: uygulayıcı yalnızca **kendi modülünün anahtarını** ekleyebilir (`balance/race.json` → `"tempo": {...}`). `-Z` ayar paketleri açıkken başka kimse bu dosyalara dokunmaz.
+
+### 19.3 Önce sözleşme
+
+1. `-S` paketi tipleri, şemaları, fonksiyon imzalarını ve örnek JSON'ları yazar. Gövdeler `NotImplementedError` verir veya örnek veri döner.
+2. Sunucu ve arayüz **aynı** örnek dosyaları kullanır. Sunucu testi, gerçek cevabın şemaya uyduğunu; arayüz testi, örnek veriyle ekranın çizildiğini doğrular.
+3. Uygulayıcı sözleşmenin yetmediğini görürse kendisi değiştirmez. `KOORD`'a şunu yazar: neyi, neden, hangi paketleri etkiler.
+4. `KOORD` değişikliği ayrı commit olarak birleştirir, etkilenen açık paketlere haber verir. Onlar dallarını güncellemeden devam etmez.
+
+### 19.4 Dal ve çalışma alanı
+
+- Entegrasyon dalı: `game/integration` `[VARSAYILAN]`. Proje sahibi veya çalışma ortamı başka dal belirlediyse o geçerlidir. `main` dalına yalnızca proje sahibinin onayıyla birleşir.
+- Her paket kendi dalında (`game/w2-b`) ve **kendi `git worktree` klasöründe** yürür. İki ajan aynı çalışma klasörünü paylaşmaz.
+- Paket dalını entegrasyon dalına yalnızca `KOORD` birleştirir. Kimse başkasının dalına gönderim yapmaz, geçmişi yeniden yazmaz.
+
+```bash
+git worktree add ../f1-w2-b -b game/w2-b game/integration
+```
+
+Aynı makinede çakışmamak için `KOORD` her pakete bir `n` numarası (1, 2, 3 ...) verir:
+
+| Ayar | Değer |
+|---|---|
+| Sunucu portu | `8000 + n` |
+| Arayüz portu | `5173 + n` |
+| `GAME_API_URL` | `http://127.0.0.1:<8000 + n>` |
+| `GAME_DB_PATH` | Kendi worktree klasöründe |
+| `GAME_WORKERS` | Paralel çalışırken 1 |
+
+Performans ölçümü ve uzun denge koşusu tek başına yapılır; başka ajan işlemci kullanırken alınan süre geçersizdir. Ajan yalnızca kendi başlattığı süreçleri kapatır.
+
+### 19.5 Paketin yaşam döngüsü
+
+```
+BEKLIYOR → HAZIR → ATANDI → INCELEMEDE → BIRLESTI
+                      ↘ ENGELLI ↗
+```
+
+Durum `docs/game/STATUS.md` içinde tutulur ve yalnızca `KOORD` yazar: paket, durum, ajan, dal, `n`, not. Yeni bir koordinatör, işi bu dosya ve git geçmişiyle devralabilmelidir.
+
+**Görev metni** (`KOORD` → uygulayıcı). Uygulayıcı önceki konuşmaları bilmez; metin tek başına yeterli olmalıdır:
+
+```
+Paket: W2-B   Rol: WEB   Dal: game/w2-b   n: 2
+Oku: docs/game/TEKNIK_SPESIFIKASYON.md bölüm 0, 2, 4, 12, 13, 19 ve W2
+Amaç: <tek cümle>
+Yazabileceğin dosyalar: <liste>
+Sözleşmeler: <tip/şema/örnek dosya yolları>
+Bitti sayılması için: <ölçütler ve çalıştırılacak komutlar>
+Bu pakette yapma: <komşu paketlerin işi>
+```
+
+**Teslim metni** (uygulayıcı → `KOORD`):
+
+```
+Paket: W2-B   Son commit: <hash>
+Yapılan: <en çok 5 madde>
+Çalıştırılan komutlar ve sonuçları: <gerçek çıktı özeti>
+Yapılmayan / doğrulanmayan: <açıkça>
+Sözleşme isteği veya belgeyle çelişki: <varsa>
+```
+
+### 19.6 Bitti tanımı
+
+Paket şu durumda `INCELEMEDE` olur:
+
+1. İzin verilen dosyaların dışında değişiklik yok (`git diff --name-only <entegrasyon>...HEAD`).
+2. Paketin kendi testleri ve `python -m pytest game/tests` geçiyor; arayüz paketinde `npm run lint`, `npm run typecheck` ve `npm run test` da geçiyor.
+3. Teslim metni yazıldı; geçmeyen test varsa çıktısıyla belirtildi.
+
+`KOORD` veya `QA` komutları **kendisi yeniden çalıştırır**, farkı okur, sonra birleştirir. "Geçti" beyanı tek başına yeterli değildir. Her birleştirmeden sonra bütün oyun testleri entegrasyon dalında koşulur; bozulursa yeni birleştirme durur ve önce o düzeltilir.
+
+### 19.7 Takılma ve anlaşmazlık
+
+- Aynı hatada üç farklı deneme sonuç vermediyse dur, `ENGELLI` bildir: denenenler, çıktı, tahmin.
+- Testi gevşetme, atlama veya silme. Test yanlışsa `KOORD`'a gerekçesiyle bildir.
+- İki paket çelişirse karar sırası: `[KARAR]` → sözleşme → bu belge → `KOORD`. `[KARAR]` değişecekse proje sahibine sorulur.
+- Paket beklenenden büyük çıkarsa kendin bölme; `KOORD` yeni kimlik açar (`W2-B2`).
+
+### 19.8 Tek ajanla çalışma
+
+Paralel ajan yoksa aynı paketler tablo sırasıyla tek tek yapılır. Sözleşme, sahiplik ve bitti tanımı aynı kalır; `QA` incelemesi yeni bir bağlamda yapılır.
+
+---
+
+## 20. İlk görev
+
+1. `KOORD` atanır. Belgenin tamamını, `README.md`, `src/race_simulator.py` (yaklaşık 1480-1880. satırlar), `src/live_strategy.py` ve `src/rival_response.py` dosyalarını okur.
+2. W0-A'yı tek başına uygular. Bu aşamada başka ajan başlatılmaz.
+3. W0-Z geçince W1-S ve W4-S sözleşmelerini yazar.
+4. İlk paralel dalgayı açar: **W1-A, W1-B, W1-C, W1-D**. Yer açıldıkça W4-A ve W4-B başlar.
